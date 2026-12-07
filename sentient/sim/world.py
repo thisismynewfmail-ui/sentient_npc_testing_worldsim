@@ -1,0 +1,253 @@
+"""Server-side voxel world: chunk cache, background generation, edits and persistence."""
+import concurrent.futures as cf
+import multiprocessing
+import os
+import threading
+import time
+
+from ..world import blocks as B
+from ..world import terrain as T
+from ..world.chunk import Chunk, CS, H
+
+
+class World:
+    def __init__(self, save_dir, seed, wm, towns, workers=None, use_processes=True):
+        self.save_dir = save_dir
+        self.chunk_dir = os.path.join(save_dir, "chunks")
+        os.makedirs(self.chunk_dir, exist_ok=True)
+        self.seed = seed
+        self.wm = wm
+        self.towns = towns
+        self.chunks = {}
+        self.pending = {}
+        self.payload_cache = {}
+        self.lock = threading.RLock()
+        self.listeners = []          # callables(x, y, z, bid, meta, cause)
+        self.chunk_listeners = []    # callables(chunk) when a chunk becomes available
+        self.town_overrides = {}     # town id -> {plot key: change}
+        self.generated_count = 0
+        self.gen_time = 0.0
+        n = workers or max(1, min(4, (os.cpu_count() or 2) - 1))
+        self.pool = None
+        self.local_ctx = None
+        if use_processes:
+            try:
+                ctx = multiprocessing.get_context("spawn")
+                self.pool = cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=T.worker_init,
+                                                   initargs=(seed, wm.to_features(), towns))
+                self.pool_kind = "process"
+            except Exception:
+                self.pool = None
+        if self.pool is None:
+            self.local_ctx = T.GenContext(seed, wm, towns)
+            self.pool = cf.ThreadPoolExecutor(max_workers=1)
+            self.pool_kind = "thread"
+        self._gen_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    def _chunk_path(self, cx, cz):
+        return os.path.join(self.chunk_dir, "c.%d.%d.bin" % (cx, cz))
+
+    def _overrides_for(self, cx, cz):
+        if not self.town_overrides:
+            return None
+        x, z = cx * CS + 8, cz * CS + 8
+        out = {}
+        for t in self.towns:
+            if t["id"] in self.town_overrides and (t["x"] - x) ** 2 + (t["z"] - z) ** 2 < (t["r"] * 1.3 + 60) ** 2:
+                out[t["id"]] = self.town_overrides[t["id"]]
+        return out or None
+
+    def _gen_local(self, cx, cz, overrides):
+        with self._gen_lock:
+            self.local_ctx.overrides = overrides or {}
+            return T.generate(self.local_ctx, cx, cz).to_worker()
+
+    def request(self, cx, cz):
+        """Make sure the chunk is loaded or being generated; returns the Chunk if ready."""
+        key = (cx, cz)
+        with self.lock:
+            c = self.chunks.get(key)
+            if c is not None:
+                return c
+            if key in self.pending:
+                return None
+            path = self._chunk_path(cx, cz)
+            if os.path.exists(path):
+                try:
+                    with open(path, "rb") as f:
+                        c = Chunk.from_save(f.read())
+                    c.touched = True
+                    self.chunks[key] = c
+                    self._notify_chunk(c)
+                    return c
+                except Exception:
+                    pass
+            ov = self._overrides_for(cx, cz)
+            t0 = time.time()
+            if self.pool_kind == "process":
+                fut = self.pool.submit(T.worker_generate, cx, cz, ov)
+            else:
+                fut = self.pool.submit(self._gen_local, cx, cz, ov)
+            self.pending[key] = (fut, t0)
+            fut.add_done_callback(lambda f, k=key: self._done(k, f))
+            return None
+
+    def _done(self, key, fut):
+        try:
+            data = fut.result()
+        except Exception as e:
+            print("chunk generation failed", key, e)
+            with self.lock:
+                self.pending.pop(key, None)
+            return
+        c = Chunk.from_worker(data)
+        with self.lock:
+            t0 = self.pending.pop(key, (None, time.time()))[1]
+            if key not in self.chunks:
+                self.chunks[key] = c
+                self.generated_count += 1
+                self.gen_time += time.time() - t0
+        self._notify_chunk(c)
+
+    def _notify_chunk(self, c):
+        for fn in list(self.chunk_listeners):
+            try:
+                fn(c)
+            except Exception as e:
+                print("chunk listener error", e)
+
+    def get_chunk(self, cx, cz):
+        return self.chunks.get((cx, cz))
+
+    def wait_chunk(self, cx, cz, timeout=10.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            c = self.request(cx, cz)
+            if c is not None:
+                return c
+            time.sleep(0.01)
+        return None
+
+    def client_payload(self, cx, cz, wait=2.0):
+        c = self.request(cx, cz)
+        if c is None and wait > 0:
+            end = time.time() + wait
+            while c is None and time.time() < end:
+                time.sleep(0.01)
+                c = self.chunks.get((cx, cz))
+        if c is None:
+            return None
+        key = (cx, cz)
+        cached = self.payload_cache.get(key)
+        if cached and cached[0] == c.version:
+            return cached[1]
+        data = c.to_client()
+        self.payload_cache[key] = (c.version, data)
+        if len(self.payload_cache) > 2048:
+            self.payload_cache.clear()
+        return data
+
+    # -- block access --------------------------------------------------------
+    def get(self, x, y, z):
+        if y < 0 or y >= H:
+            return 0
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return None
+        return c.ids[(((x & 15) << 4) | (z & 15)) * H + y]
+
+    def get_meta(self, x, y, z):
+        if y < 0 or y >= H:
+            return 0
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return 0
+        return c.meta[(((x & 15) << 4) | (z & 15)) * H + y]
+
+    def get_tile(self, x, y, z):
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return None
+        return c.tile(x & 15, y, z & 15)
+
+    def set_tile(self, x, y, z, data):
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return False
+        c.set_tile(x & 15, y, z & 15, data)
+        c.touched = True
+        return True
+
+    def set(self, x, y, z, bid, meta=0, cause=None, tile=None):
+        if y < 1 or y >= H:
+            return False
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return False
+        c.set(x & 15, y, z & 15, bid, meta)
+        if tile is not None:
+            c.set_tile(x & 15, y, z & 15, tile)
+        c.touched = True
+        for fn in list(self.listeners):
+            try:
+                fn(x, y, z, bid, meta, cause)
+            except Exception as e:
+                print("block listener error", e)
+        return True
+
+    def surface_y(self, x, z):
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return None
+        return c.heightmap[((x & 15) << 4) | (z & 15)]
+
+    def solid_at(self, x, y, z):
+        v = self.get(x, y, z)
+        return v is not None and v > 0 and B.SOLID[v]
+
+    # -- persistence ---------------------------------------------------------
+    def save(self):
+        n = 0
+        with self.lock:
+            items = list(self.chunks.items())
+        for key, c in items:
+            if c.touched and c.dirty:
+                tmp = self._chunk_path(*key) + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(c.to_save())
+                os.replace(tmp, self._chunk_path(*key))
+                c.dirty = False
+                n += 1
+        return n
+
+    def unload_far(self, centers, radius_chunks):
+        """Drop untouched chunks far from every centre (touched ones are saved first)."""
+        drop = []
+        with self.lock:
+            for key, c in self.chunks.items():
+                far = True
+                for (cx, cz) in centers:
+                    if abs(key[0] - cx) <= radius_chunks and abs(key[1] - cz) <= radius_chunks:
+                        far = False
+                        break
+                if far:
+                    drop.append(key)
+        for key in drop:
+            c = self.chunks.get(key)
+            if c is None:
+                continue
+            if c.touched and c.dirty:
+                with open(self._chunk_path(*key), "wb") as f:
+                    f.write(c.to_save())
+                c.dirty = False
+            with self.lock:
+                self.chunks.pop(key, None)
+                self.payload_cache.pop(key, None)
+        return len(drop)
+
+    def shutdown(self):
+        try:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            self.pool.shutdown(wait=False)

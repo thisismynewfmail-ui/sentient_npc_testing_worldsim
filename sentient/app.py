@@ -1,0 +1,310 @@
+"""Application: settings, profile, save management, HTTP API and WebSocket dispatch."""
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import traceback
+
+from . import VERSION, GAME_TITLE
+
+DEFAULT_KEYS = {
+    "forward": ["KeyW", "ArrowUp"], "back": ["KeyS", "ArrowDown"], "left": ["KeyA", "ArrowLeft"], "right": ["KeyD", "ArrowRight"],
+    "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["ControlLeft", "KeyC"], "interact": ["KeyE", "Mouse2"],
+    "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
+    "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""],
+    "party": ["KeyP", ""], "journal": ["KeyJ", ""], "market": ["KeyK", ""], "thoughts": ["KeyR", ""], "pause": ["Escape", ""],
+    "screenshot": ["F12", ""], "hotbar1": ["Digit1", ""], "hotbar2": ["Digit2", ""], "hotbar3": ["Digit3", ""],
+    "hotbar4": ["Digit4", ""], "hotbar5": ["Digit5", ""], "hotbar6": ["Digit6", ""], "hotbar7": ["Digit7", ""],
+    "hotbar8": ["Digit8", ""], "hotbar9": ["Digit9", ""], "zoom": ["KeyZ", ""], "walk_toggle": ["CapsLock", ""],
+    "lean_left": ["", ""], "lean_right": ["", ""], "holster": ["KeyH", ""], "sit": ["KeyX", ""],
+}
+
+DEFAULT_SETTINGS = {
+    "controls": {"keys": DEFAULT_KEYS, "sensitivity": 1.0, "invert_y": False, "fov": 90, "toggle_crouch": False,
+                 "toggle_sprint": False, "raw_input": True, "head_bob": True},
+    "graphics": {"view_distance": 7, "clouds": True, "shadows": True, "ambient_occlusion": True, "weather_particles": True,
+                 "npc_detail": "high", "max_fps": 0, "pixel_ratio": 1.0, "fog": True},
+    "gameplay": {"aging": True, "bright_night": False, "time_scale": 1.0, "season_lock": None, "season": None,
+                 "difficulty": "normal", "autosave_minutes": 5, "show_thoughts": True, "subtitles": True, "gore": True,
+                 "romance": True},
+    "audio": {"master": 0.8, "music": 0.5, "effects": 0.8, "voices": 0.8},
+    "llm": {"enabled": True, "endpoint": "http://10.0.0.125:5080/v1", "api_key": "", "model": "", "context": 8192,
+            "max_tokens": 320, "temperature": None, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
+            "use_endpoint_sampling": True, "think": "off", "timeout": 25, "concurrency": 2},
+}
+
+
+def deep_merge(base, over):
+    out = dict(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def safe_name(name):
+    s = re.sub(r"[^A-Za-z0-9 _\-]", "", name or "").strip()
+    return s[:40] or "World"
+
+
+class App:
+    def __init__(self, root, data_dir):
+        self.root = root
+        self.data_dir = data_dir
+        self.save_root = os.path.join(data_dir, "saves")
+        os.makedirs(self.save_root, exist_ok=True)
+        self.settings_path = os.path.join(data_dir, "settings.json")
+        self.profile_path = os.path.join(data_dir, "profile.json")
+        self.settings = deep_merge(DEFAULT_SETTINGS, self._read_json(self.settings_path, {}))
+        # keys missing from older settings files
+        self.settings["controls"]["keys"] = deep_merge(DEFAULT_KEYS, self.settings["controls"].get("keys", {}))
+        self.profile = self._read_json(self.profile_path, {})
+        self.session = None
+        self.clients = []
+        self.lock = threading.RLock()
+        self.job = None          # {"kind": "create"/"load", "progress": 0..1, "label": str, "error": None}
+        from .ai.llm import LLMClient
+        self.llm = LLMClient(self)
+        self.menu_npc = None
+
+    # ------------------------------------------------------------------ files
+    def _read_json(self, path, default):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def _write_json(self, path, data):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, path)
+
+    def save_settings(self):
+        self._write_json(self.settings_path, self.settings)
+
+    def save_profile(self):
+        self._write_json(self.profile_path, self.profile)
+
+    # ------------------------------------------------------------------ saves
+    def list_saves(self):
+        out = []
+        for name in sorted(os.listdir(self.save_root)):
+            meta = self._read_json(os.path.join(self.save_root, name, "world.json"), None)
+            if not meta:
+                continue
+            out.append({"dir": name, "name": meta.get("name", name), "seed": meta.get("seed"), "created": meta.get("created"),
+                        "last_played": meta.get("last_played"), "day": meta.get("day", 0), "label": meta.get("time_label", ""),
+                        "towns": meta.get("towns", 0), "npcs": meta.get("npcs", 0), "size": meta.get("size"),
+                        "player_town": meta.get("player_town"), "version": meta.get("version")})
+        out.sort(key=lambda s: s.get("last_played") or 0, reverse=True)
+        return out
+
+    # ------------------------------------------------------------------ progress
+    def progress(self, label, frac):
+        with self.lock:
+            if self.job:
+                self.job["label"] = label
+                self.job["progress"] = round(float(frac), 3)
+        self.broadcast({"t": "progress", "label": label, "p": round(float(frac), 3)})
+
+    def _run_job(self, kind, fn):
+        def runner():
+            try:
+                fn()
+                with self.lock:
+                    self.job["done"] = True
+                    self.job["progress"] = 1.0
+                self.broadcast({"t": "job_done", "kind": kind, "world": self.session.meta["name"] if self.session else None})
+            except Exception as e:
+                traceback.print_exc()
+                with self.lock:
+                    self.job["error"] = str(e)
+                self.broadcast({"t": "job_error", "kind": kind, "error": str(e)})
+        with self.lock:
+            if self.job and not self.job.get("done") and not self.job.get("error"):
+                return False
+            self.job = {"kind": kind, "progress": 0.0, "label": "Starting", "error": None, "done": False}
+        threading.Thread(target=runner, name="job-" + kind, daemon=True).start()
+        return True
+
+    def new_world(self, params):
+        from .sim.session import create_session
+        name = safe_name(params.get("name") or "New World")
+        d = name
+        k = 2
+        while os.path.exists(os.path.join(self.save_root, d)):
+            d = "%s %d" % (name, k)
+            k += 1
+        seed = params.get("seed")
+        try:
+            seed = int(seed)
+        except (TypeError, ValueError):
+            seed = abs(hash(str(seed) if seed else str(time.time()))) % (2 ** 31) if seed else int(time.time() * 1000) % (2 ** 31)
+        size = int(params.get("size", 4096))
+        size = 2048 if size < 3000 else 4096
+        options = {"party": bool(params.get("party", True)), "player_name": params.get("player_name") or "Wanderer",
+                   "start": params.get("start", "town")}
+
+        def work():
+            self.unload()
+            sess = create_session(self, os.path.join(self.save_root, d), name, seed, size, options, self.progress)
+            self.session = sess
+            sess.start()
+            self.profile["last_world"] = d
+            self.save_profile()
+        return self._run_job("create", work), d
+
+    def load_world(self, dirname):
+        from .sim.session import load_session
+
+        def work():
+            self.unload()
+            sess = load_session(self, os.path.join(self.save_root, dirname), self.progress)
+            self.session = sess
+            sess.start()
+            self.profile["last_world"] = dirname
+            self.save_profile()
+        return self._run_job("load", work)
+
+    def unload(self):
+        s = self.session
+        if s is not None:
+            try:
+                s.stop()
+                s.save()
+            except Exception:
+                traceback.print_exc()
+            s.shutdown()
+            self.session = None
+
+    def delete_world(self, dirname):
+        if self.session and os.path.basename(self.session.dir) == dirname:
+            self.unload()
+        path = os.path.join(self.save_root, safe_name(dirname) if dirname != safe_name(dirname) else dirname)
+        if os.path.isdir(path) and os.path.abspath(path).startswith(os.path.abspath(self.save_root)):
+            shutil.rmtree(path, ignore_errors=True)
+            return True
+        return False
+
+    # ------------------------------------------------------------------ http
+    def http_get(self, path, q):
+        if path == "state":
+            with self.lock:
+                job = dict(self.job) if self.job else None
+            return 200, {"title": GAME_TITLE, "version": VERSION, "session": self.session is not None,
+                         "world": self.session.meta["name"] if self.session else None, "job": job,
+                         "last_world": self.profile.get("last_world")}, "json"
+        if path == "saves":
+            return 200, {"saves": self.list_saves()}, "json"
+        if path == "settings":
+            return 200, self.settings, "json"
+        if path == "profile":
+            return 200, self.profile_view(), "json"
+        if path == "registry":
+            return 200, self.registry(), "json"
+        if path == "llm/probe":
+            return 200, self.llm.probe(force=q.get("force") == "1"), "json"
+        if path == "worldmap.png":
+            if not self.session:
+                return 404, {"error": "no world"}, "json"
+            return 200, self.session.map_png(), "image/png"
+        if path == "worldmap.json":
+            if not self.session:
+                return 404, {"error": "no world"}, "json"
+            return 200, self.session.map_info(), "json"
+        if path == "npc":
+            if not self.session:
+                return 404, {"error": "no world"}, "json"
+            return 200, self.session.npc_detail(q.get("id")), "json"
+        if self.session:
+            res = self.session.http_get(path, q)
+            if res is not None:
+                return res
+        return 404, {"error": "unknown endpoint " + path}, "json"
+
+    def http_post(self, path, body):
+        if path == "new":
+            ok, d = self.new_world(body)
+            return (200 if ok else 409), {"ok": ok, "dir": d}, "json"
+        if path == "load":
+            ok = self.load_world(body.get("dir") or self.profile.get("last_world"))
+            return (200 if ok else 409), {"ok": ok}, "json"
+        if path == "save":
+            if not self.session:
+                return 404, {"error": "no world"}, "json"
+            n = self.session.save()
+            return 200, {"ok": True, "chunks": n}, "json"
+        if path == "quit":
+            self.unload()
+            return 200, {"ok": True}, "json"
+        if path == "delete":
+            return 200, {"ok": self.delete_world(body.get("dir", ""))}, "json"
+        if path == "settings":
+            self.settings = deep_merge(self.settings, body)
+            self.save_settings()
+            if self.session:
+                self.session.apply_settings(self.settings)
+            self.llm.configure()
+            return 200, self.settings, "json"
+        if path == "settings/reset":
+            self.settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+            self.save_settings()
+            return 200, self.settings, "json"
+        if path == "menu_npc/talk":
+            return 200, self.menu_talk(body.get("text", "")), "json"
+        if self.session:
+            res = self.session.http_post(path, body)
+            if res is not None:
+                return res
+        return 404, {"error": "unknown endpoint " + path}, "json"
+
+    def registry(self):
+        from .world import blocks as B
+        from .items import items as I
+        from .items import clothing as C
+        return {"blocks": B.client_registry(), "items": I.client_registry(), "clothes": C.client_templates()}
+
+    # ------------------------------------------------------------------ favourite NPC on the menu
+    def profile_view(self):
+        fav = self.profile.get("favorite")
+        return {"favorite": fav, "last_world": self.profile.get("last_world")}
+
+    def menu_talk(self, text):
+        from .ai.menu_npc import menu_reply
+        return menu_reply(self, text)
+
+    # ------------------------------------------------------------------ websocket
+    def connect(self, ws):
+        conn = {"ws": ws, "id": id(ws), "joined": time.time(), "player": None}
+        with self.lock:
+            self.clients.append(conn)
+        ws.send_json({"t": "hello", "title": GAME_TITLE, "version": VERSION, "session": self.session is not None})
+        return conn
+
+    def disconnect(self, conn):
+        with self.lock:
+            if conn in self.clients:
+                self.clients.remove(conn)
+        if self.session:
+            self.session.on_disconnect(conn)
+
+    def broadcast(self, msg):
+        data = json.dumps(msg, separators=(",", ":"))
+        with self.lock:
+            clients = list(self.clients)
+        for c in clients:
+            c["ws"].send_text(data)
+
+    def on_message(self, conn, msg):
+        t = msg.get("t")
+        if t == "ping":
+            conn["ws"].send_json({"t": "pong", "c": msg.get("c"), "s": time.time()})
+            return
+        if self.session:
+            self.session.on_message(conn, msg)

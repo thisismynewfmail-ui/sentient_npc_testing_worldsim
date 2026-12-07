@@ -1,0 +1,150 @@
+"""The player: body, inventory, outfit, skills, reputation, tags and party."""
+import math
+import random
+
+from ..life.body import Body
+from ..items.inventory import Inventory
+from ..items import items as I
+from ..items import clothing as C
+
+REP_TAGS = ["hero", "friend", "soldier", "enemy", "thug", "musician", "merchant", "thief", "murderer", "healer", "lover",
+            "benefactor", "outsider", "noble_ally", "traitor", "builder", "farmer", "scholar"]
+SKILLS = ["melee", "knife", "firearm", "bow", "unarmed", "stealth", "speech", "trade", "crafting", "smithing", "cooking", "farming",
+          "medicine", "music", "building", "mining", "woodcutting", "fishing", "alchemy", "animal_handling"]
+
+
+class Player:
+    def __init__(self, pid="player", name="Wanderer"):
+        self.id = pid
+        self.name = name
+        self.pos = [0.0, 80.0, 0.0]
+        self.vel = [0.0, 0.0, 0.0]
+        self.yaw = 0.0
+        self.pitch = 0.0
+        self.crouch = False
+        self.sprint = False
+        self.on_ground = False
+        self.body = Body(mass=72.0, height=1.78, fitness=0.6, sex="u", age=28)
+        self.inv = Inventory(36)
+        self.hotbar = 0
+        self.outfit = {}
+        self.wallet = 120.0
+        self.skills = {s: 0.15 for s in SKILLS}
+        self.rep = {}            # civ/town id -> {"score": -100..100, "tags": {tag: weight}}
+        self.tags = {"outsider": 1.0}
+        self.intimacy = {}       # town id -> 0..100 (raised by selling/donating resources)
+        self.party = []          # npc ids following the player
+        self.pets = []
+        self.home = None         # plot key of an owned house
+        self.favorite_npc = None
+        self.stocks = {}         # ticker -> shares
+        self.spawn = None
+        self.gamemode = "survival"
+        self.last_input = 0.0
+        self.noise = 0.0         # how much noise the player makes (for NPC hearing)
+        self.visible = 1.0       # visibility factor (stealth)
+        self.aim_target = None
+        self.weapon_drawn = False
+        self.dead = False
+        self.known_npcs = {}
+
+    def starter_kit(self, culture, rng):
+        add = self.inv.add
+        add(I.make("bread", 4))
+        add(I.make("water_flask", 2))
+        add(I.make("apple", 3))
+        add(I.make("torch", 8))
+        add(I.make("wood_axe"))
+        add(I.make("wood_pickaxe"))
+        add(I.make("dagger"))
+        add(I.make("bandage", 3))
+        add(I.make("seed_flower", 6, g=None))
+        add(I.make("b:planks_oak", 32))
+        add(I.make("b:cobblestone", 16))
+        add(I.make("b:chest", 1))
+        add(I.make("b:door_wood", 2))
+        add(I.make("map_scroll", 1))
+        tags = {"practical": 0.8, "outdoorsy": 0.7, "casual": 0.4}
+        self.outfit = C.make_outfit(rng, rng.choice("mf"), tags, None, culture, 2, "spring", False, quality_bias=-0.8)
+
+    # -- reputation --------------------------------------------------------
+    def rep_entry(self, key):
+        r = self.rep.get(key)
+        if r is None:
+            r = {"score": 0.0, "tags": {}}
+            self.rep[key] = r
+        return r
+
+    def add_rep(self, keys, delta, tag=None, weight=0.1):
+        for key in keys:
+            if not key:
+                continue
+            r = self.rep_entry(key)
+            r["score"] = max(-100.0, min(100.0, r["score"] + delta))
+            if tag:
+                r["tags"][tag] = min(1.0, r["tags"].get(tag, 0.0) + weight)
+        if tag:
+            self.tags[tag] = min(1.0, self.tags.get(tag, 0.0) + weight * 0.5)
+
+    def standing(self, key):
+        r = self.rep.get(key)
+        if not r:
+            return "stranger"
+        s = r["score"]
+        if s <= -60:
+            return "hunted"
+        if s <= -25:
+            return "hated"
+        if s < 15:
+            return "neutral"
+        if s < 50:
+            return "accepted"
+        return "beloved"
+
+    # -- equipment ---------------------------------------------------------
+    def held(self):
+        return self.inv.slots[self.hotbar]
+
+    def modesty(self):
+        return C.modesty_state(self.outfit)
+
+    def armed(self):
+        h = self.held()
+        if not h:
+            return 0.0
+        d = I.get(h["k"])
+        if d and d.get("weapon") and d["cat"] == "weapon":
+            return 1.0 if "firearm" in d["tags"] else 0.6
+        return 0.0
+
+    # -- serialisation -------------------------------------------------------
+    def to_json(self):
+        return {"id": self.id, "name": self.name, "pos": self.pos, "yaw": self.yaw, "pitch": self.pitch, "body": self.body.to_json(),
+                "inv": self.inv.to_json(), "hotbar": self.hotbar, "outfit": self.outfit, "wallet": self.wallet, "skills": self.skills,
+                "rep": self.rep, "tags": self.tags, "intimacy": self.intimacy, "party": self.party, "pets": self.pets,
+                "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
+                "gamemode": self.gamemode, "known_npcs": self.known_npcs}
+
+    @classmethod
+    def from_json(cls, d):
+        p = cls(d.get("id", "player"), d.get("name", "Wanderer"))
+        p.pos = list(d.get("pos", p.pos))
+        p.yaw = d.get("yaw", 0.0)
+        p.pitch = d.get("pitch", 0.0)
+        if "body" in d:
+            p.body = Body.from_json(d["body"])
+        if "inv" in d:
+            p.inv = Inventory.from_json(d["inv"])
+        for k in ("hotbar", "outfit", "wallet", "skills", "rep", "tags", "intimacy", "party", "pets", "home", "favorite_npc",
+                  "stocks", "spawn", "gamemode", "known_npcs"):
+            if k in d:
+                setattr(p, k, d[k])
+        return p
+
+    def hud(self):
+        b = self.body
+        return {"health": round(b.health(), 3), "hunger": round(1 - b.hunger, 3), "thirst": round(1 - b.thirst, 3),
+                "energy": round(b.energy, 3), "stamina": round(b.stamina, 3), "temp": round(b.temp, 1), "bleed": round(b.total_bleed(), 2),
+                "pain": round(b.pain, 2), "bac": round(b.bac, 3), "nausea": round(b.nausea, 2), "wallet": round(self.wallet, 2),
+                "conscious": round(b.consciousness, 2), "breath": round(b.breath, 2), "alive": b.alive, "hr": round(b.hr),
+                "spo2": round(b.spo2), "modesty": self.modesty(), "god": b.god}

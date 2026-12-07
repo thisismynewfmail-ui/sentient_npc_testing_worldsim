@@ -578,7 +578,8 @@ class WorldMap:
     # ------------------------------------------------------------------
     def to_features(self):
         return {"seed": self.seed, "size": self.size, "rivers": self.rivers, "lakes": self.lakes,
-                "roads": self.roads, "sites": self.sites, "grid_cell": self.grid_cell}
+                "roads": self.roads, "sites": self.sites, "grid_cell": self.grid_cell,
+                "grid": ({"G": self.grid["G"], "h": list(self.grid["h"]), "b": list(self.grid["b"])} if self.grid else None)}
 
     @classmethod
     def from_features(cls, f):
@@ -588,6 +589,9 @@ class WorldMap:
         wm.roads = [dict(r, pts=[tuple(p) for p in r["pts"]]) for r in f["roads"]]
         wm.sites = [dict(s) for s in f["sites"]]
         wm.grid_cell = f.get("grid_cell", 16)
+        g = f.get("grid")
+        if g:
+            wm.grid = {"G": g["G"], "h": g["h"], "b": g["b"]}
         wm.rebuild_index()
         return wm
 

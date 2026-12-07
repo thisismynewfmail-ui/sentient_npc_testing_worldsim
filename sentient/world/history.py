@@ -543,6 +543,20 @@ class History:
             if p["died"] is None and py - p["born"] > 95:
                 p["died"] = p["born"] + r.randint(60, 95)
 
+    def to_json(self):
+        return {"seed": self.seed, "years": self.years, "civs": self.civs, "towns": self.towns, "events": self.events,
+                "persons": self.persons, "present_year": self.present_year, "n_civs": self.n_civs}
+
+    @classmethod
+    def from_json(cls, d, wm):
+        h = cls(d["seed"], wm, d.get("years", 520), d.get("n_civs"))
+        h.civs = d["civs"]
+        h.towns = d["towns"]
+        h.events = d["events"]
+        h.persons = d["persons"]
+        h.present_year = d.get("present_year", h.present_year)
+        return h
+
     def civ(self, cid):
         if cid is None:
             return None

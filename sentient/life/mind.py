@@ -1,0 +1,293 @@
+"""The mind: needs, emotions (with sources), mood, memories, relationships and thoughts.
+
+Emotions are discrete and decay over time; every contribution records its
+source (who / what, where, why) so the NPC can report it ("I'm uneasy -
+Jorek grabbed my arm in the middle of the market") and the brain can act on
+it (leave, confront, hide, seek comfort).  Appraisal follows the OCC idea:
+an event is judged against goals (needs), standards (values, culture,
+modesty, privacy) and attitudes (relationships).
+"""
+import math
+import random
+
+from ..core.rng import clamp
+
+NEEDS = ["social", "fun", "comfort", "safety", "purpose", "affection", "spirituality", "beauty", "privacy", "autonomy", "money"]
+EMOTIONS = ["joy", "sadness", "anger", "fear", "disgust", "surprise", "shame", "embarrassment", "affection", "trust", "boredom",
+            "curiosity", "pride", "guilt", "jealousy", "loneliness", "contentment", "discomfort", "attraction", "anxiety", "grief",
+            "gratitude", "hope"]
+VALENCE = {"joy": 1, "sadness": -1, "anger": -0.8, "fear": -1, "disgust": -0.8, "surprise": 0.1, "shame": -0.9, "embarrassment": -0.6,
+           "affection": 0.9, "trust": 0.5, "boredom": -0.4, "curiosity": 0.3, "pride": 0.7, "guilt": -0.7, "jealousy": -0.7,
+           "loneliness": -0.7, "contentment": 0.8, "discomfort": -0.6, "attraction": 0.5, "anxiety": -0.7, "grief": -1, "gratitude": 0.8,
+           "hope": 0.6}
+AROUSAL = {"joy": 0.5, "sadness": -0.4, "anger": 0.9, "fear": 0.9, "disgust": 0.4, "surprise": 0.8, "shame": 0.3, "embarrassment": 0.5,
+           "affection": 0.2, "trust": -0.2, "boredom": -0.6, "curiosity": 0.4, "pride": 0.4, "guilt": 0.1, "jealousy": 0.6,
+           "loneliness": -0.3, "contentment": -0.4, "discomfort": 0.4, "attraction": 0.5, "anxiety": 0.7, "grief": -0.2, "gratitude": 0.2,
+           "hope": 0.3}
+HALF_LIFE = {"surprise": 15, "anger": 240, "fear": 120, "joy": 300, "sadness": 900, "disgust": 200, "shame": 400, "embarrassment": 180,
+             "grief": 6000, "guilt": 1500, "affection": 600, "trust": 3000, "pride": 600}
+
+
+class Mind:
+    def __init__(self, rng=None):
+        self.needs = {n: 0.7 for n in NEEDS}
+        self.emotions = {}            # name -> intensity
+        self.sources = {}             # name -> list of {src, why, w, t, where}
+        self.memories = []            # episodic memories
+        self.rel = {}                 # other id -> relationship
+        self.thoughts = []            # recent thoughts [(t, text)]
+        self.beliefs = {}             # topic -> stance -1..1
+        self.goals = []               # long term goals
+        self.opinions = {}            # thing -> -1..1 (places, items, styles)
+        self.favorites = {}           # kind -> item description (favourite stick, special rock, song...)
+        self.stress = 0.1
+        self.rng = rng or random.Random()
+
+    # ------------------------------------------------------------------ emotions
+    def feel(self, emo, amount, src=None, why="", where=None, t=0.0):
+        if amount == 0:
+            return
+        cur = self.emotions.get(emo, 0.0)
+        new = clamp(cur + amount * (1.0 - cur * 0.5) if amount > 0 else cur + amount)
+        self.emotions[emo] = new
+        lst = self.sources.setdefault(emo, [])
+        lst.append({"src": src, "why": why, "w": round(amount, 3), "t": round(t, 1), "where": where})
+        if len(lst) > 6:
+            del lst[0]
+        if emo in ("fear", "anger", "anxiety", "shame", "discomfort"):
+            self.stress = clamp(self.stress + amount * 0.3)
+
+    def decay(self, dt):
+        for k in list(self.emotions.keys()):
+            hl = HALF_LIFE.get(k, 400)
+            self.emotions[k] *= 0.5 ** (dt / hl)
+            if self.emotions[k] < 0.01:
+                del self.emotions[k]
+                self.sources.pop(k, None)
+        self.stress = max(0.0, self.stress - dt * 0.0015)
+
+    def mood(self):
+        v = a = 0.0
+        for k, x in self.emotions.items():
+            v += VALENCE.get(k, 0) * x
+            a += AROUSAL.get(k, 0) * x
+        nv = sum((self.needs[n] - 0.5) for n in self.needs) / len(self.needs)
+        return clamp(0.5 + v * 0.35 + nv * 0.4), clamp(0.35 + a * 0.4)
+
+    def dominant(self, n=3):
+        return sorted(((k, round(v, 3)) for k, v in self.emotions.items() if v > 0.05), key=lambda kv: -kv[1])[:n]
+
+    def expression(self):
+        """Facial expression for the client: (name, intensity)."""
+        dom = self.dominant(1)
+        if not dom:
+            v, a = self.mood()
+            return ("content", 0.3) if v > 0.55 else ("neutral", 0.0) if v > 0.4 else ("sad", 0.3)
+        k, x = dom[0]
+        mapping = {"joy": "happy", "contentment": "content", "affection": "smitten", "attraction": "smitten", "sadness": "sad",
+                   "grief": "crying", "loneliness": "sad", "anger": "angry", "jealousy": "angry", "fear": "scared", "anxiety": "worried",
+                   "disgust": "disgusted", "discomfort": "uneasy", "surprise": "surprised", "shame": "ashamed", "embarrassment": "blushing",
+                   "guilt": "ashamed", "boredom": "bored", "curiosity": "curious", "pride": "proud", "trust": "content",
+                   "gratitude": "happy", "hope": "content"}
+        return mapping.get(k, "neutral"), x
+
+    # ------------------------------------------------------------------ needs
+    def tick_needs(self, dt_hours, ctx):
+        """Psychological needs decay per game hour; ctx carries situation flags."""
+        n = self.needs
+        n["social"] = clamp(n["social"] - 0.035 * dt_hours * (1.4 if ctx.get("extravert") else 0.8) + (0.25 * dt_hours if ctx.get("socialising") else 0))
+        n["fun"] = clamp(n["fun"] - 0.03 * dt_hours + (0.3 * dt_hours if ctx.get("leisure") else 0) - (0.02 * dt_hours if ctx.get("working") else 0))
+        n["comfort"] = clamp(n["comfort"] + (0.2 if ctx.get("sitting") or ctx.get("sleeping") else -0.02) * dt_hours
+                             - (0.1 * dt_hours if ctx.get("cold") or ctx.get("wet") else 0))
+        n["safety"] = clamp(n["safety"] + (0.15 * dt_hours if not ctx.get("threat") else -0.6 * dt_hours))
+        n["purpose"] = clamp(n["purpose"] - 0.02 * dt_hours + (0.2 * dt_hours if ctx.get("working") else 0))
+        n["affection"] = clamp(n["affection"] - 0.02 * dt_hours + (0.3 * dt_hours if ctx.get("with_loved") else 0))
+        n["spirituality"] = clamp(n["spirituality"] - 0.01 * dt_hours * ctx.get("piety", 0.5) + (0.4 * dt_hours if ctx.get("praying") else 0))
+        n["beauty"] = clamp(n["beauty"] * 0.98 + ctx.get("beauty", 0.4) * 0.02)
+        n["privacy"] = clamp(n["privacy"] + (0.1 if ctx.get("private") else -0.015) * dt_hours)
+        n["autonomy"] = clamp(n["autonomy"] + 0.01 * dt_hours - (0.05 * dt_hours if ctx.get("ordered") else 0))
+        n["money"] = clamp(ctx.get("money_ok", 0.5))
+        if n["social"] < 0.25:
+            self.feel("loneliness", 0.02 * dt_hours * 10, None, "no one to talk to")
+        if n["fun"] < 0.2:
+            self.feel("boredom", 0.02 * dt_hours * 10, None, "nothing interesting is happening")
+
+    # ------------------------------------------------------------------ relationships
+    def rel_of(self, oid):
+        r = self.rel.get(oid)
+        if r is None:
+            r = {"like": 0.0, "trust": 0.3, "attraction": 0.0, "romance": 0.0, "familiarity": 0.0, "fear": 0.0, "respect": 0.3,
+                 "kin": None, "tags": [], "last": 0.0, "n": 0}
+            self.rel[oid] = r
+        return r
+
+    def adjust(self, oid, **kw):
+        r = self.rel_of(oid)
+        for k, v in kw.items():
+            if k in ("like",):
+                r[k] = clamp(r[k] + v, -1.0, 1.0)
+            elif k in r and isinstance(r[k], float):
+                r[k] = clamp(r[k] + v)
+        r["n"] += 1
+        tags = set(r["tags"])
+        if r["like"] > 0.45 and r["familiarity"] > 0.3:
+            tags.add("friend")
+        if r["like"] < -0.4:
+            tags.add("enemy" if r["like"] < -0.65 else "rival")
+            tags.discard("friend")
+        if r["romance"] > 0.55:
+            tags.add("love")
+        r["tags"] = sorted(tags)
+        return r
+
+    # ------------------------------------------------------------------ memory & thoughts
+    def remember(self, t, kind, text, who=None, where=None, valence=0.0, importance=0.3):
+        self.memories.append({"t": round(t, 1), "kind": kind, "text": text, "who": who, "where": where, "v": round(valence, 2),
+                              "imp": round(importance, 2)})
+        if len(self.memories) > 90:
+            # forget the least important old memories first
+            self.memories.sort(key=lambda m: m["imp"] + (m["t"] / 1e7))
+            self.memories = self.memories[-80:]
+            self.memories.sort(key=lambda m: m["t"])
+
+    def recall(self, who=None, kind=None, n=5):
+        out = [m for m in reversed(self.memories) if (who is None or m["who"] == who) and (kind is None or m["kind"] == kind)]
+        return out[:n]
+
+    def think(self, t, text):
+        if self.thoughts and self.thoughts[-1][1] == text:
+            return
+        self.thoughts.append((round(t, 1), text))
+        if len(self.thoughts) > 24:
+            del self.thoughts[0]
+
+    def explain(self, emo):
+        srcs = self.sources.get(emo) or []
+        return [s["why"] for s in srcs[-3:] if s.get("why")]
+
+    def to_json(self):
+        return {"needs": {k: round(v, 3) for k, v in self.needs.items()}, "emotions": {k: round(v, 3) for k, v in self.emotions.items()},
+                "sources": self.sources, "memories": self.memories, "rel": self.rel, "thoughts": self.thoughts, "beliefs": self.beliefs,
+                "goals": self.goals, "opinions": self.opinions, "favorites": self.favorites, "stress": round(self.stress, 3)}
+
+    @classmethod
+    def from_json(cls, d):
+        m = cls()
+        if not d:
+            return m
+        m.needs.update(d.get("needs", {}))
+        m.emotions = d.get("emotions", {})
+        m.sources = d.get("sources", {})
+        m.memories = d.get("memories", [])
+        m.rel = d.get("rel", {})
+        m.thoughts = [tuple(x) for x in d.get("thoughts", [])]
+        m.beliefs = d.get("beliefs", {})
+        m.goals = d.get("goals", [])
+        m.opinions = d.get("opinions", {})
+        m.favorites = d.get("favorites", {})
+        m.stress = d.get("stress", 0.1)
+        return m
+
+
+# ---------------------------------------------------------------------------
+# appraisal helpers used by perception and the brain
+def appraise_touch(npc, ev, toucher, privacy, now):
+    """Interpret a touch sensation.  Returns (reaction, intensity) and updates emotions.
+
+    reaction: 'welcome', 'tolerate', 'uncomfortable', 'violated', 'pain'
+    """
+    m = npc.mind
+    kind = ev["kind"]
+    region = ev["region"]
+    intimate = ev["intimate"]
+    inten = ev["intensity"]
+    who = toucher.get("id") if toucher else None
+    name = toucher.get("name", "someone") if toucher else "something"
+    rel = m.rel_of(who) if who else None
+    love = rel["romance"] if rel else 0.0
+    like = rel["like"] if rel else 0.0
+    partner = rel is not None and ("love" in rel["tags"] or rel.get("kin") == "spouse")
+    modest = npc.values.get("modesty", 0.5)
+    public = privacy in ("outdoors", "public", "staff")
+    where = privacy
+    if kind in ("pain", "impact", "hit"):
+        m.feel("fear", 0.25 * inten, who, "%s hurt my %s" % (name, region.replace("_", " ")), where, now)
+        m.feel("anger", 0.35 * inten * (0.5 + npc.tags.get("aggressive", 0)), who, "%s attacked me" % name, where, now)
+        if who:
+            m.adjust(who, like=-0.25, trust=-0.3, fear=0.2)
+        return "pain", inten
+    welcome = 0.1 + like * 0.4 + love * 0.6 + rel["trust"] * 0.2 if rel else -0.2
+    if kind in ("hug", "caress", "kiss", "hold_hand"):
+        welcome -= 0.1
+    if intimate:
+        # touching chest/pelvis/buttocks is only welcome from a partner, and never in public for most people
+        welcome = (love * 0.9 + (0.3 if partner else -0.6)) - (modest * 0.8 + 0.4 if public else 0.0)
+    if region in ("hands", "upper_arms", "back", "forearms") and not intimate:
+        welcome += 0.25
+    if welcome > 0.35:
+        m.feel("affection", 0.2 * inten + 0.05, who, "%s %s me" % (name, {"hug": "hugged", "kiss": "kissed"}.get(kind, "touched")), where, now)
+        m.feel("joy", 0.1, who, "a tender moment", where, now)
+        m.adjust(who, like=0.03, romance=0.02 if love > 0.3 else 0.0, familiarity=0.02)
+        m.needs["affection"] = clamp(m.needs["affection"] + 0.1)
+        return "welcome", welcome
+    if welcome > -0.05:
+        m.feel("surprise", 0.15, who, "%s touched me" % name, where, now)
+        return "tolerate", welcome
+    if intimate or welcome < -0.45:
+        why = "%s touched my %s%s" % (name, region.replace("_", " "), " in public" if public else "")
+        m.feel("disgust", min(1.0, 0.45 + inten * 0.5), who, why, where, now)
+        m.feel("discomfort", min(1.0, 0.5 + inten * 0.4), who, why, where, now)
+        m.feel("anger", 0.3 * (0.5 + npc.tags.get("aggressive", 0) + npc.tags.get("proud", 0) * 0.3), who, why, where, now)
+        m.feel("fear", 0.15 * (0.5 + npc.tags.get("anxious", 0)), who, why, where, now)
+        if public:
+            m.feel("embarrassment", 0.3, who, "it happened in front of everyone", where, now)
+        if who:
+            m.adjust(who, like=-0.35, trust=-0.4, romance=-0.2, fear=0.1)
+        m.remember(now, "violation", why, who, where, -0.9, 0.9)
+        return "violated", -welcome
+    m.feel("discomfort", 0.3, who, "%s touched me without asking" % name, where, now)
+    if who:
+        m.adjust(who, like=-0.08, trust=-0.1)
+    return "uncomfortable", -welcome
+
+
+def appraise_sight(npc, seen, now):
+    """React emotionally to what is in view.  seen: list of percept dicts."""
+    m = npc.mind
+    for s in seen:
+        k = s["kind"]
+        if k == "weapon_aimed":
+            m.feel("fear", 0.4 + 0.3 * (1 - npc.stats.get("courage", 0.5)), s.get("id"), "%s is pointing a weapon at me" % s.get("name", "someone"),
+                   None, now)
+            m.feel("anger", 0.15 * npc.tags.get("aggressive", 0.2), s.get("id"), "being threatened", None, now)
+        elif k == "corpse":
+            m.feel("fear", 0.3, s.get("id"), "I saw a body", None, now)
+            m.feel("disgust", 0.25, s.get("id"), "the sight of death", None, now)
+            if s.get("kin") or s.get("loved"):
+                m.feel("grief", 0.9, s.get("id"), "%s is dead" % s.get("name"), None, now)
+        elif k == "person":
+            r = m.rel.get(s["id"])
+            if r:
+                if r["like"] < -0.35:
+                    m.feel("anger" if npc.tags.get("aggressive", 0) > 0.4 else "sadness", 0.02 + 0.04 * -r["like"], s["id"],
+                           "%s is here and I can't stand them" % s.get("name"), None, now)
+                elif "love" in r["tags"]:
+                    m.feel("affection", 0.03, s["id"], "seeing %s" % s.get("name"), None, now)
+                    m.feel("joy", 0.02, s["id"], "%s is near" % s.get("name"), None, now)
+                elif r["like"] > 0.4:
+                    m.feel("joy", 0.015, s["id"], "a friend is nearby", None, now)
+                if r.get("fear", 0) > 0.4:
+                    m.feel("fear", 0.05, s["id"], "%s frightens me" % s.get("name"), None, now)
+            if s.get("immodest", 0) > 0.45 and s.get("public"):
+                prude = npc.values.get("modesty", 0.5)
+                if prude > 0.5:
+                    m.feel("embarrassment", 0.05 * prude, s["id"], "%s is barely dressed in public" % s.get("name"), None, now)
+                    m.feel("disgust", 0.03 * prude, s["id"], "such shamelessness", None, now)
+                else:
+                    m.feel("surprise", 0.05, s["id"], "%s is going about undressed" % s.get("name"), None, now)
+            if s.get("armed") and s.get("hostile_rep"):
+                m.feel("fear", 0.08, s["id"], "%s is armed and has a bad name" % s.get("name"), None, now)
+        elif k == "fire":
+            m.feel("fear", 0.25, None, "fire!", None, now)
+        elif k == "beauty":
+            m.feel("contentment", 0.01 * s.get("v", 0.5), None, "a lovely place", None, now)

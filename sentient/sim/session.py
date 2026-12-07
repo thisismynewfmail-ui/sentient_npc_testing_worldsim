@@ -1,0 +1,838 @@
+"""A running world: creation, loading, the simulation loop and the client protocol."""
+import json
+import math
+import os
+import pickle
+import queue
+import random
+import threading
+import time
+import traceback
+import zlib
+
+from .. import VERSION
+from ..core.rng import hash64, clamp
+from ..world import blocks as B
+from ..world.genesis import create_world
+from ..world.worldmap import WorldMap, map_png_bytes, BIOMES, BIOME_INFO
+from ..world.history import History
+from ..world.chunk import CS, H
+from ..items import items as I
+from ..items import clothing as C
+from .world import World
+from .clock import Clock
+from .player import Player
+from .entities import EntityManager
+
+TICK = 0.05
+b = B.bid
+
+
+def _dump(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def _load(path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def facing_from_yaw(yaw):
+    dx, dz = -math.sin(yaw), -math.cos(yaw)
+    if abs(dx) > abs(dz):
+        return 1 if dx > 0 else 3
+    return 0 if dz < 0 else 2
+
+
+# ---------------------------------------------------------------------------
+def create_session(app, save_dir, name, seed, size, options, progress):
+    os.makedirs(save_dir, exist_ok=True)
+    progress("Shaping the land", 0.02)
+    wm, hist, dt = create_world(seed, size, progress=lambda l, f: progress(l, 0.02 + 0.45 * f))
+    meta = {"name": name, "seed": seed, "size": size, "created": time.time(), "last_played": time.time(), "version": VERSION,
+            "towns": len(hist.towns), "options": options}
+    sess = Session(app, save_dir, meta, wm, hist, fresh=True)
+    sess.genesis(options, progress)
+    sess.save()
+    return sess
+
+
+def load_session(app, save_dir, progress):
+    progress("Reading the chronicle", 0.05)
+    meta = _load(os.path.join(save_dir, "world.json"))
+    if not meta:
+        raise RuntimeError("missing world.json in " + save_dir)
+    with open(os.path.join(save_dir, "map.json"), "r", encoding="utf-8") as f:
+        wm = WorldMap.from_features(json.load(f))
+    progress("Recalling history", 0.25)
+    hist = History.from_json(_load(os.path.join(save_dir, "history.json")), wm)
+    sess = Session(app, save_dir, meta, wm, hist, fresh=False)
+    progress("Waking the world", 0.6)
+    sess.restore(progress)
+    progress("Ready", 1.0)
+    return sess
+
+
+# ---------------------------------------------------------------------------
+class Session:
+    def __init__(self, app, save_dir, meta, wm, hist, fresh):
+        self.app = app
+        self.dir = save_dir
+        self.meta = meta
+        self.seed = meta["seed"]
+        self.wm = wm
+        self.hist = hist
+        self.towns = hist.towns
+        self.town_by_id = {t["id"]: t for t in self.towns}
+        self.clock = Clock(meta.get("clock", {}).get("t", 0.0)) if not fresh else Clock(0.0)
+        if not fresh and meta.get("clock"):
+            self.clock = Clock.from_json(meta["clock"])
+        self.world = World(save_dir, self.seed, wm, self.towns)
+        self.world.listeners.append(self._on_block)
+        self.world.chunk_listeners.append(self._on_chunk)
+        self.player = Player()
+        self.entities = EntityManager(self)
+        self.inbox = queue.Queue()
+        self.running = False
+        self.thread = None
+        self.tick_n = 0
+        self.rng = random.Random(hash64(self.seed, "session"))
+        self.outbox_blocks = []
+        self.lock = threading.RLock()
+        self.perf = {"tick_ms": 0.0, "ticks": 0}
+        self.last_save = time.time()
+        self.subsystems = []          # objects with step(dt) / to_json / etc. registered by later modules
+        self.chunk_hooks = []         # callables(chunk) run in the game thread when chunks arrive
+        self._chunk_q = queue.Queue()
+        self.chat_log = []
+        self.apply_settings(app.settings)
+        self._init_subsystems(fresh)
+
+    # ------------------------------------------------------------------ subsystems
+    def _init_subsystems(self, fresh):
+        from .weather import Weather
+        from .towns import TownRegistry
+        from .npcs import NPCManager
+        from ..econ.market import Economy
+        from .director import Director
+        from .creatures import CreatureManager
+        self.weather = Weather(self)
+        self.townreg = TownRegistry(self)
+        self.economy = Economy(self)
+        self.npcs = NPCManager(self)
+        self.creatures = CreatureManager(self)
+        self.director = Director(self)
+        self.subsystems = [self.weather, self.townreg, self.economy, self.npcs, self.creatures, self.director]
+
+    def apply_settings(self, s):
+        g = s.get("gameplay", {})
+        self.clock.bright_night = bool(g.get("bright_night", False))
+        self.clock.scale = float(g.get("time_scale", 1.0) or 1.0)
+        sl = g.get("season_lock")
+        self.clock.season_lock = int(sl) if sl not in (None, "", "none") else None
+        so = g.get("season")
+        self.clock.season_override = int(so) if so not in (None, "", "none") else None
+        self.aging = bool(g.get("aging", True))
+        self.view_distance = int(s.get("graphics", {}).get("view_distance", 7))
+
+    # ------------------------------------------------------------------ genesis / persistence
+    def genesis(self, options, progress):
+        rng = random.Random(hash64(self.seed, "genesis"))
+        progress("Planning towns", 0.5)
+        self.townreg.genesis(lambda l, f: progress(l, 0.5 + 0.2 * f))
+        progress("Economy", 0.72)
+        self.economy.genesis()
+        progress("Raising the people", 0.74)
+        self.npcs.genesis(lambda l, f: progress(l, 0.74 + 0.2 * f))
+        progress("Choosing where you wake", 0.95)
+        town = self.townreg.start_town(rng, options.get("start"))
+        self.player = Player(name=options.get("player_name", "Wanderer"))
+        self.player.starter_kit(town["culture"] if town else "hearth", rng)
+        if town:
+            x, y, z = self.townreg.spawn_point(town)
+        else:
+            x, z = self.wm.size // 2, self.wm.size // 2
+            y = self.wm.column(x, z)[0] + 1
+        self.player.pos = [x + 0.5, y + 0.05, z + 0.5]
+        self.player.spawn = list(self.player.pos)
+        self.meta["player_town"] = town["name"] if town else None
+        self.meta["start_town"] = town["id"] if town else None
+        if options.get("party", True) and town:
+            self.npcs.create_party(town, self.player, rng)
+        self.director.genesis()
+        _dump(os.path.join(self.dir, "map.json"), self.wm.to_features())
+        _dump(os.path.join(self.dir, "history.json"), self.hist.to_json())
+        progress("World ready", 1.0)
+
+    def restore(self, progress):
+        pdata = _load(os.path.join(self.dir, "player.json"))
+        if pdata:
+            self.player = Player.from_json(pdata)
+        self.entities.load(_load(os.path.join(self.dir, "entities.json"), []))
+        for sub in self.subsystems:
+            if hasattr(sub, "restore"):
+                sub.restore()
+
+    def save(self):
+        with self.lock:
+            self.meta["last_played"] = time.time()
+            self.meta["clock"] = self.clock.to_json()
+            self.meta["day"] = self.clock.day
+            self.meta["time_label"] = self.clock.label()
+            self.meta["npcs"] = self.npcs.count() if hasattr(self, "npcs") else 0
+            self.meta["version"] = VERSION
+            _dump(os.path.join(self.dir, "world.json"), self.meta)
+            _dump(os.path.join(self.dir, "player.json"), self.player.to_json())
+            _dump(os.path.join(self.dir, "entities.json"), self.entities.to_json())
+            for sub in self.subsystems:
+                if hasattr(sub, "save"):
+                    try:
+                        sub.save()
+                    except Exception:
+                        traceback.print_exc()
+            n = self.world.save()
+        self.last_save = time.time()
+        return n
+
+    # ------------------------------------------------------------------ loop
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.thread = threading.Thread(target=self._loop, name="game", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.running = False
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=5)
+
+    def shutdown(self):
+        for sub in self.subsystems:
+            if hasattr(sub, "shutdown"):
+                try:
+                    sub.shutdown()
+                except Exception:
+                    traceback.print_exc()
+        self.world.shutdown()
+
+    def _loop(self):
+        nxt = time.perf_counter()
+        while self.running:
+            now = time.perf_counter()
+            if now < nxt:
+                time.sleep(min(0.01, nxt - now))
+                continue
+            nxt += TICK
+            if now - nxt > 0.5:
+                nxt = now + TICK  # we fell far behind: drop ticks instead of spiralling
+            t0 = time.perf_counter()
+            try:
+                self._tick(TICK)
+            except Exception:
+                traceback.print_exc()
+            ms = (time.perf_counter() - t0) * 1000
+            self.perf["tick_ms"] = self.perf["tick_ms"] * 0.95 + ms * 0.05
+            self.perf["ticks"] += 1
+
+    def _tick(self, dt):
+        self.tick_n += 1
+        # inbound messages
+        while True:
+            try:
+                conn, msg = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._handle(conn, msg)
+            except Exception:
+                traceback.print_exc()
+        # chunks that arrived from the generators
+        while True:
+            try:
+                ch = self._chunk_q.get_nowait()
+            except queue.Empty:
+                break
+            for fn in self.chunk_hooks:
+                try:
+                    fn(ch)
+                except Exception:
+                    traceback.print_exc()
+        self.clock.advance(dt)
+        p = self.player
+        # player physiology
+        env = self.weather.env_at(p.pos) if hasattr(self, "weather") else {}
+        env["warmth"] = C.outfit_warmth(p.outfit)
+        env["exertion"] = 0.8 if p.sprint else 0.15
+        if p.body.god:
+            p.body.hunger = p.body.thirst = 0.0
+        ev = p.body.tick(dt * self.clock.scale, env, game_hours=dt * self.clock.scale / 50.0)
+        for e in ev:
+            self.notify("body", e)
+        self.entities.step(dt)
+        self._pickups()
+        for sub in self.subsystems:
+            try:
+                sub.step(dt)
+            except Exception:
+                traceback.print_exc()
+        # outbound
+        if self.outbox_blocks:
+            blocks, self.outbox_blocks = self.outbox_blocks, []
+            self.app.broadcast({"t": "blocks", "list": blocks})
+        if self.tick_n % 2 == 0:
+            self._send_entities()
+        if self.tick_n % 10 == 0:
+            self.app.broadcast({"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
+        if self.tick_n % 200 == 0:
+            self._maintain_chunks()
+        autosave = self.app.settings.get("gameplay", {}).get("autosave_minutes", 5)
+        if autosave and time.time() - self.last_save > autosave * 60:
+            try:
+                self.save()
+                self.notify("system", "World saved")
+            except Exception:
+                traceback.print_exc()
+
+    def _on_chunk(self, ch):
+        self._chunk_q.put(ch)
+
+    def _maintain_chunks(self):
+        centers = [(int(self.player.pos[0]) >> 4, int(self.player.pos[2]) >> 4)]
+        centers += self.npcs.active_chunk_centers()
+        self.world.unload_far(centers, max(10, self.view_distance + 4))
+
+    # ------------------------------------------------------------------ protocol
+    def on_message(self, conn, msg):
+        self.inbox.put((conn, msg))
+
+    def on_disconnect(self, conn):
+        pass
+
+    def send(self, conn, msg):
+        if conn and conn.get("ws"):
+            conn["ws"].send_json(msg)
+
+    def notify(self, kind, text, extra=None):
+        m = {"t": "notify", "kind": kind, "text": text}
+        if extra:
+            m.update(extra)
+        self.app.broadcast(m)
+
+    def _handle(self, conn, msg):
+        t = msg.get("t")
+        h = getattr(self, "_m_" + str(t), None)
+        if h is not None:
+            return h(conn, msg)
+        for sub in self.subsystems:
+            fn = getattr(sub, "on_message", None)
+            if fn and fn(conn, msg):
+                return
+        return None
+
+    def _m_join(self, conn, msg):
+        conn["player"] = self.player.id
+        self.send(conn, {"t": "welcome", "world": self.meta["name"], "seed": self.seed, "size": self.wm.size,
+                         "player": self.player_state(), "clock": self.clock.state(), "weather": self.weather.state(self.player.pos),
+                         "sea": 47, "height": H, "view": self.view_distance, "favorite": self.player.favorite_npc})
+        self.send(conn, {"t": "inv", "inv": self.player.inv.to_json(), "outfit": self.player.outfit, "hotbar": self.player.hotbar,
+                         "wallet": self.player.wallet})
+        for sub in self.subsystems:
+            fn = getattr(sub, "on_join", None)
+            if fn:
+                fn(conn)
+
+    def player_state(self):
+        p = self.player
+        return {"id": p.id, "name": p.name, "pos": p.pos, "yaw": p.yaw, "pitch": p.pitch, "hud": p.hud(), "party": p.party,
+                "tags": p.tags, "home": p.home, "gamemode": p.gamemode}
+
+    def _m_input(self, conn, msg):
+        p = self.player
+        pos = msg.get("p")
+        if not pos or len(pos) != 3:
+            return
+        x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
+        if not all(math.isfinite(v) for v in (x, y, z)):
+            return
+        # basic validation: no teleporting (except admin noclip), not inside solid blocks
+        dx, dy, dz = x - p.pos[0], y - p.pos[1], z - p.pos[2]
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        admin = bool(msg.get("noclip"))
+        if dist > 12 and not admin and not msg.get("respawn"):
+            self.send(conn, {"t": "correct", "pos": p.pos})
+            return
+        p.pos = [x, max(-10.0, min(H + 40.0, y)), z]
+        p.yaw = float(msg.get("yaw", p.yaw))
+        p.pitch = float(msg.get("pitch", p.pitch))
+        p.crouch = bool(msg.get("crouch"))
+        p.sprint = bool(msg.get("sprint"))
+        p.on_ground = bool(msg.get("ground"))
+        p.noise = 0.0 if p.crouch else (1.0 if p.sprint else 0.45) * (1.0 if msg.get("moving") else 0.05)
+        if msg.get("fall", 0) > 3.5 and not admin:
+            self._fall_damage(float(msg["fall"]))
+        if msg.get("submerged") is not None:
+            p.body.wet = max(p.body.wet, 1.0 if msg.get("submerged") else p.body.wet)
+
+    def _fall_damage(self, h):
+        p = self.player
+        dmg = (h - 3.2) * 5.0
+        if dmg <= 0:
+            return
+        part = random.choice(["l_shin", "r_shin", "l_foot", "r_foot", "l_thigh", "r_thigh"])
+        ev = p.body.hit(part, dmg, "fall")
+        self.notify("damage", "You land hard%s." % (" and hear a crack" if any(e.startswith("fracture") for e in ev) else ""))
+
+    def _m_hotbar(self, conn, msg):
+        i = int(msg.get("i", 0))
+        if 0 <= i < 9:
+            self.player.hotbar = i
+
+    def _m_chat(self, conn, msg):
+        text = str(msg.get("text", ""))[:400]
+        if not text:
+            return
+        if text.startswith("/"):
+            return self._command(conn, text)
+        self.chat_log.append(("player", text, self.clock.t))
+        self.app.broadcast({"t": "chat", "from": self.player.name, "text": text})
+        self.npcs.hear_speech(self.player.id, self.player.pos, text)
+
+    def _command(self, conn, text):
+        parts = text[1:].split()
+        cmd = parts[0].lower() if parts else ""
+        if cmd == "time" and len(parts) > 1:
+            try:
+                hour = float(parts[1])
+                day = self.clock.day
+                self.clock.t = ((day + hour / 24.0) - 0.25) * 1200.0
+            except ValueError:
+                pass
+        elif cmd == "give" and len(parts) > 1:
+            n = int(parts[2]) if len(parts) > 2 else 1
+            if I.get(parts[1]):
+                self.player.inv.add(I.make(parts[1], n))
+                self.push_inventory(conn)
+        elif cmd == "heal":
+            self.player.body.full_heal()
+        elif cmd == "tp" and len(parts) > 3:
+            self.player.pos = [float(parts[1]), float(parts[2]), float(parts[3])]
+            self.send(conn, {"t": "correct", "pos": self.player.pos})
+        elif cmd == "save":
+            self.save()
+        self.notify("system", "Command: " + text)
+
+    # -- block interaction ---------------------------------------------------
+    def _reach_ok(self, x, y, z, reach=6.5):
+        p = self.player
+        ex, ey, ez = p.pos[0], p.pos[1] + 1.62, p.pos[2]
+        return (x + 0.5 - ex) ** 2 + (y + 0.5 - ey) ** 2 + (z + 0.5 - ez) ** 2 <= reach * reach
+
+    def _m_dig(self, conn, msg):
+        x, y, z = int(msg["x"]), int(msg["y"]), int(msg["z"])
+        if not self._reach_ok(x, y, z):
+            return
+        bid = self.world.get(x, y, z)
+        if not bid or bid == b("bedrock") or B.IS_LIQUID[bid]:
+            return
+        meta = self.world.get_meta(x, y, z)
+        held = self.player.held()
+        tool = I.get(held["k"]).get("tool") if held and I.get(held["k"]) else None
+        self.break_block(x, y, z, cause=("player", self.player.id), tool=tool, actor_pos=self.player.pos)
+        if held and tool:
+            held["d"] = held.get("d", tool.get("dur", 100)) - 1
+            if held["d"] <= 0:
+                self.player.inv.slots[self.player.hotbar] = None
+                self.notify("item", "Your %s breaks." % I.get(held["k"])["name"])
+            self.push_inventory(conn)
+
+    def break_block(self, x, y, z, cause=None, tool=None, actor_pos=None, drop=True):
+        bid = self.world.get(x, y, z)
+        if not bid:
+            return []
+        meta = self.world.get_meta(x, y, z)
+        tile = self.world.get_tile(x, y, z)
+        drops = block_drops(bid, meta, tile, tool, self.rng) if drop else []
+        shape = B.SHAPE[bid]
+        # paired blocks
+        if shape == "door":
+            oy = y - 1 if meta & 16 else y + 1
+            if self.world.get(x, oy, z) == bid:
+                self.world.set(x, oy, z, 0, 0, cause)
+        if shape == "bed":
+            f = meta & 3
+            dx, dz = B.DIRS[f]
+            ox, oz = (x - dx, z - dz) if meta & 4 else (x + dx, z + dz)
+            if self.world.get(ox, y, oz) == bid:
+                self.world.set(ox, y, oz, 0, 0, cause)
+        # containers spill their contents
+        if tile and tile.get("inv"):
+            for it in tile["inv"]:
+                if it:
+                    drops.append(it)
+        self.world.set(x, y, z, 0, 0, cause)
+        # things standing on top fall off (flowers, torches, crops, snow)
+        above = self.world.get(x, y + 1, z)
+        if above and (B.SHAPE[above] in ("cross", "crop", "torch", "candle", "layer", "carpet", "lantern") or above == b("sugarcane")):
+            self.break_block(x, y + 1, z, cause, None, actor_pos)
+        owner = tile.get("owner") if tile else None
+        for it in drops:
+            self.entities.drop(it, (x + 0.5, y + 0.4, z + 0.5), owner=owner)
+        for sub in self.subsystems:
+            fn = getattr(sub, "on_block_broken", None)
+            if fn:
+                fn(x, y, z, bid, meta, tile, cause)
+        return drops
+
+    def _m_place(self, conn, msg):
+        p = self.player
+        slot = p.hotbar
+        held = p.inv.slots[slot]
+        if not held:
+            return
+        d = I.get(held["k"])
+        if not d or not d.get("block"):
+            return self.use_item(conn, held, msg)
+        x, y, z = int(msg["x"]), int(msg["y"]), int(msg["z"])
+        if not self._reach_ok(x, y, z):
+            return
+        bid = d["block"]
+        ok = self.place_block(x, y, z, bid, held, p.yaw, msg.get("face", 1), actor=("player", p.id), actor_pos=p.pos,
+                              hit=msg.get("hit"))
+        if ok:
+            held["n"] -= 1
+            if held["n"] <= 0:
+                p.inv.slots[slot] = None
+            self.push_inventory(conn)
+
+    def place_block(self, x, y, z, bid, inst, yaw, face, actor=None, actor_pos=None, hit=None):
+        cur = self.world.get(x, y, z)
+        if cur is None or (cur != 0 and not B.REPLACEABLE[cur]):
+            return False
+        shape = B.SHAPE[bid]
+        # never place a solid block inside a person
+        if B.SOLID[bid] and shape not in ("carpet", "layer", "torch", "sign", "painting", "banner", "door") and actor_pos is not None:
+            px, py, pz = actor_pos
+            if abs(x + 0.5 - px) < 0.8 and abs(z + 0.5 - pz) < 0.8 and py - 0.1 < y + 1 and py + 1.8 > y:
+                return False
+        if hasattr(self, "npcs") and B.SOLID[bid] and self.npcs.occupies(x, y, z):
+            return False
+        f = facing_from_yaw(yaw)
+        meta = 0
+        if shape == "stairs":
+            meta = f
+            if hit and hit[1] - y > 0.5 and face not in (1,):
+                meta |= 4
+        elif shape == "slab":
+            meta = 1 if (hit and hit[1] - y > 0.5 and face != 1) or face == 0 else 0
+        elif shape in ("chair", "pew", "sofa", "station", "bench") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None:
+            meta = (f + 2) & 3
+        elif shape in ("torch", "ladder", "sign", "painting", "banner"):
+            # face: 0 bottom,1 top,2 north,3 south,4 west,5 east (three.js-free convention used by the client)
+            meta = {2: 0, 3: 2, 4: 3, 5: 1}.get(face, 0)
+            if shape == "torch" and face == 1:
+                meta = 4
+            if shape == "ladder" and face in (0, 1):
+                return False
+        elif shape == "door":
+            if self.world.get(x, y + 1, z) not in (0,) and not (self.world.get(x, y + 1, z) and B.REPLACEABLE[self.world.get(x, y + 1, z)]):
+                return False
+            meta = f
+            self.world.set(x, y, z, bid, meta, actor)
+            self.world.set(x, y + 1, z, bid, meta | 16, actor)
+            self._after_place(x, y, z, bid, meta, actor)
+            return True
+        elif shape == "bed":
+            dx, dz = B.DIRS[f]
+            hx, hz = x + dx, z + dz
+            hcur = self.world.get(hx, y, hz)
+            if hcur is None or (hcur != 0 and not B.REPLACEABLE[hcur]):
+                return False
+            self.world.set(x, y, z, bid, f, actor)
+            self.world.set(hx, y, hz, bid, f | 4, actor)
+            self._after_place(x, y, z, bid, f, actor)
+            return True
+        elif shape == "gate":
+            meta = 1 if f in (1, 3) else 0
+        elif bid in B.LOG.values():
+            meta = 0 if face in (0, 1) else (1 if face in (4, 5) else 2)
+        elif shape == "pipe":
+            meta = 0 if face in (0, 1) else (1 if face in (4, 5) else 2)
+        tile = None
+        if B.CONTAINER[bid] and not B.IS_STATION[bid]:
+            tile = {"type": "chest", "inv": [None] * B.CONTAINER[bid], "owner": actor[1] if actor else None}
+        if B.IS_STATION[bid]:
+            tile = {"type": "station", "station": B.BLOCKS[bid]["name"], "tier": 1, "owner": actor[1] if actor else None, "inv": []}
+        if bid == b("flower") and inst and inst.get("g"):
+            tile = {"type": "flower", "genome": inst["g"], "color": inst.get("col")}
+        if shape == "sign":
+            tile = {"type": "sign", "text": (inst or {}).get("text", "")}
+        if B.SHAPE[bid] == "crop":
+            meta = 0
+        self.world.set(x, y, z, bid, meta, actor, tile=tile)
+        self._after_place(x, y, z, bid, meta, actor)
+        return True
+
+    def _after_place(self, x, y, z, bid, meta, actor):
+        for sub in self.subsystems:
+            fn = getattr(sub, "on_block_placed", None)
+            if fn:
+                fn(x, y, z, bid, meta, actor)
+
+    def _on_block(self, x, y, z, bid, meta, cause):
+        self.outbox_blocks.append([x, y, z, bid, meta])
+        tile = self.world.get_tile(x, y, z)
+        if tile and tile.get("type") in ("sign", "flower", "station"):
+            self.outbox_blocks[-1].append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"),
+                                           "station": tile.get("station")})
+
+    # -- items -----------------------------------------------------------------
+    def push_inventory(self, conn=None):
+        p = self.player
+        msg = {"t": "inv", "inv": p.inv.to_json(), "outfit": p.outfit, "hotbar": p.hotbar, "wallet": round(p.wallet, 2)}
+        if conn:
+            self.send(conn, msg)
+        else:
+            self.app.broadcast(msg)
+
+    def _pickups(self):
+        p = self.player
+        if not p.body.alive:
+            return
+        for e in self.entities.near((p.pos[0], p.pos[1] + 0.5, p.pos[2]), 1.6):
+            if e.pickup_delay > 0:
+                continue
+            left = p.inv.add(e.item)
+            if left is None:
+                self.entities.remove(e.id)
+                if e.owner and e.owner != p.id:
+                    self.npcs.witness_theft(p.id, e.owner, e.item, p.pos)
+                self.app.broadcast({"t": "pickup", "id": e.id, "by": p.id, "k": e.item["k"], "n": e.item["n"]})
+                self.push_inventory()
+            else:
+                e.item = left
+
+    def use_item(self, conn, inst, msg=None):
+        d = I.get(inst["k"])
+        if not d:
+            return
+        p = self.player
+        if d.get("food") or d.get("potion"):
+            ev = p.body.consume(d.get("food"), d.get("potion"))
+            inst["n"] -= 1
+            if inst["n"] <= 0:
+                p.inv.slots[p.hotbar] = None
+            self.push_inventory(conn)
+            self.notify("eat", "You %s the %s." % ("drink" if "drink" in d["tags"] or d["cat"] == "potion" else "eat", d["name"]))
+            return
+        for sub in self.subsystems:
+            fn = getattr(sub, "use_item", None)
+            if fn and fn(conn, inst, msg):
+                return
+
+    def _m_use(self, conn, msg):
+        held = self.player.held()
+        if held:
+            self.use_item(conn, held, msg)
+
+    def _m_inv(self, conn, msg):
+        """Inventory operations: move a->b, drop slot, equip/unequip clothing."""
+        p = self.player
+        op = msg.get("op")
+        if op == "move":
+            p.inv.move(int(msg["a"]), int(msg["b"]), msg.get("n"))
+        elif op == "drop":
+            i = int(msg["a"])
+            it = p.inv.take_slot(i, msg.get("n"))
+            if it:
+                self._throw(it)
+        elif op == "equip":
+            i = int(msg["a"])
+            it = p.inv.slots[i]
+            if it and it["k"].startswith("cloth:"):
+                slot = it.get("slot")
+                old = p.outfit.get(slot)
+                p.outfit[slot] = it
+                p.inv.slots[i] = old
+        elif op == "unequip":
+            slot = msg.get("slot")
+            it = p.outfit.pop(slot, None)
+            if it:
+                left = p.inv.add(it)
+                if left:
+                    self._throw(left)
+        elif op == "drop_outfit":
+            it = p.outfit.pop(msg.get("slot"), None)
+            if it:
+                self._throw(it)
+        elif op == "sort":
+            items = sorted(p.inv.items()[0:0] + [s for s in p.inv.slots[9:] if s], key=lambda s: (I.get(s["k"]) or {}).get("cat", "z") + s["k"])
+            p.inv.slots[9:] = (items + [None] * 27)[:27]
+        self.push_inventory(conn)
+
+    def _throw(self, it):
+        p = self.player
+        dx, dz = -math.sin(p.yaw), -math.cos(p.yaw)
+        self.entities.drop(it, (p.pos[0] + dx * 0.6, p.pos[1] + 1.4, p.pos[2] + dz * 0.6), (dx * 4.5, 2.5, dz * 4.5), owner=None,
+                           delay=1.2, thrown_by=p.id)
+
+    def _m_respawn(self, conn, msg):
+        p = self.player
+        p.body.full_heal()
+        p.body.hunger = p.body.thirst = 0.2
+        if p.spawn:
+            p.pos = list(p.spawn)
+        self.send(conn, {"t": "correct", "pos": p.pos, "respawn": True})
+
+    # ------------------------------------------------------------------ snapshots
+    def _send_entities(self):
+        p = self.player
+        lst = [e.snapshot() for e in self.entities.near(p.pos, 64)][:200]
+        lst += self.npcs.snapshots(p.pos)
+        lst += self.creatures.snapshots(p.pos)
+        self.app.broadcast({"t": "ents", "list": lst, "tick": self.tick_n})
+
+    # ------------------------------------------------------------------ http extras
+    def http_get(self, path, q):
+        for sub in self.subsystems:
+            fn = getattr(sub, "http_get", None)
+            if fn:
+                r = fn(path, q)
+                if r is not None:
+                    return r
+        if path == "perf":
+            return 200, self.perf_info(), "json"
+        return None
+
+    def http_post(self, path, body):
+        for sub in self.subsystems:
+            fn = getattr(sub, "http_post", None)
+            if fn:
+                r = fn(path, body)
+                if r is not None:
+                    return r
+        return None
+
+    def perf_info(self):
+        return {"tick_ms": round(self.perf["tick_ms"], 2), "ticks": self.perf["ticks"], "chunks": len(self.world.chunks),
+                "pending": len(self.world.pending), "gen": self.world.generated_count,
+                "gen_ms": round(1000 * self.world.gen_time / max(1, self.world.generated_count), 1),
+                "pool": self.world.pool_kind, "entities": len(self.entities.items)}
+
+    def map_png(self):
+        if not hasattr(self, "_map_png"):
+            grid = self.wm.grid
+            towns = [{"x": t["x"], "z": t["z"], "type": t["type"], "destroyed": t["destroyed"]} for t in self.towns]
+            self._map_png = map_png_bytes(grid, towns) if grid else b""
+        return self._map_png
+
+    def map_info(self):
+        return {"size": self.wm.size, "towns": [{"id": t["id"], "name": t["name"], "x": t["x"], "z": t["z"], "type": t["type"],
+                                                 "culture": t["culture"], "civ": t["civ"], "destroyed": t["destroyed"], "r": t["r"],
+                                                 "pop": len(self.npcs.by_town.get(t["id"], [])) if hasattr(self, "npcs") else 0}
+                                                for t in self.towns],
+                "roads": [{"pts": r["pts"], "mat": r["mat"]} for r in self.wm.roads],
+                "rivers": [{"pts": r["pts"], "w": r["w"]} for r in self.wm.rivers],
+                "civs": [{"id": c["id"], "name": c["name"], "color": c["color"], "culture": c["culture"], "fallen": c.get("fallen")}
+                         for c in self.hist.civs],
+                "player": self.player.pos}
+
+    def npc_detail(self, nid):
+        return self.npcs.detail(nid) if hasattr(self, "npcs") else {"error": "no npcs"}
+
+
+# ---------------------------------------------------------------------------
+ORE_DROPS = {"coal_ore": ("coal", 1, 1), "iron_ore": ("raw_iron", 1, 1), "copper_ore": ("raw_copper", 1, 1), "tin_ore": ("raw_tin", 1, 1),
+             "gold_ore": ("raw_gold", 3, 1), "silver_ore": ("raw_silver", 3, 1), "saltpeter_ore": ("saltpeter", 1, 2),
+             "sulfur_ore": ("sulfur", 1, 2), "gem_ore": (None, 3, 1)}
+CROP_PRODUCE = {"crop_wheat": ("wheat", "seed_wheat"), "crop_carrot": ("carrot", "seed_carrot"), "crop_potato": ("potato", "seed_potato"),
+                "crop_flax": ("flax_fiber", "seed_flax"), "crop_cabbage": ("cabbage", "seed_cabbage"), "crop_grape": ("grapes", "seed_grape"),
+                "crop_hops": ("hops", "seed_hops"), "crop_cotton": ("cotton_boll", "seed_cotton"), "crop_barley": ("barley", "seed_barley"),
+                "crop_tomato": ("tomato", "seed_tomato"), "crop_coffee": ("coffee_beans", "seed_coffee"),
+                "crop_tobacco": ("tobacco_leaf", "seed_tobacco")}
+
+
+def block_drops(bid, meta, tile, tool, rng):
+    name = B.block_name(bid)
+    tkind = tool.get("kind") if tool else None
+    tier = tool.get("tier", 0) if tool else -1
+    out = []
+    if name in ORE_DROPS:
+        key, need, n = ORE_DROPS[name]
+        if tkind == "pickaxe" and tier >= need - 1:
+            if key is None:
+                key = rng.choice(["gem_ruby", "gem_sapphire", "gem_emerald", "gem_amethyst", "gem_topaz", "gem_quartz", "gem_quartz",
+                                  "gem_diamond" if rng.random() < 0.15 else "gem_quartz"])
+            out.append(I.make(key, n + (1 if rng.random() < 0.25 else 0)))
+        return out
+    if name in ("stone", "deepslate"):
+        if tkind == "pickaxe":
+            out.append(I.make("b:cobblestone"))
+        elif rng.random() < 0.5:
+            out.append(I.make("rock"))
+        return out
+    if name == "grass" or name == "podzol" or name == "mycelium":
+        return [I.make("b:dirt")]
+    if name == "tall_grass" or name == "fern":
+        if rng.random() < 0.12:
+            return [I.make(rng.choice(["seed_wheat", "seed_barley", "seed_flax"]))]
+        return []
+    if name.startswith("leaves_"):
+        r = rng.random()
+        if r < 0.08:
+            kind = name.split("_", 1)[1]
+            sap = "sapling_" + (kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark") else "oak")
+            out.append(I.make(sap, 1, g=None))
+        elif r < 0.25:
+            out.append(I.make("stick", 1))
+        if name == "leaves_oak" and rng.random() < 0.04:
+            out.append(I.make("apple"))
+        return out
+    if name in CROP_PRODUCE:
+        prod, seed = CROP_PRODUCE[name]
+        stage = meta & 7
+        if stage >= 7:
+            out.append(I.make(prod, 1 + rng.randint(0, 2)))
+            out.append(I.make(seed, 1 + rng.randint(0, 1)))
+        else:
+            out.append(I.make(seed, 1))
+        return out
+    if name == "flower":
+        g = tile.get("genome") if tile else None
+        return [I.make("flower_item", 1, g=g, col=(tile or {}).get("color"), hue=meta)]
+    if name in ("glass", "glass_tinted", "glass_blue", "stained_glass", "ice", "window_frame") and tkind != "shears":
+        return []
+    if name in ("snow_layer",):
+        return []
+    if name == "gravel":
+        return [I.make("flint" if rng.random() < 0.1 else "b:gravel")]
+    if name == "clay":
+        return [I.make("clay_ball", 4)]
+    if name in ("berry_bush",):
+        return [I.make("berries", 2 + rng.randint(0, 2))]
+    if name in ("mushroom_red",):
+        return [I.make("mushroom_red_item")]
+    if name in ("mushroom_brown",):
+        return [I.make("mushroom_brown_item")]
+    if name in ("glow_mushroom",):
+        return [I.make("glowcap")]
+    if name in ("dead_bush",):
+        return [I.make("stick", rng.randint(1, 2))]
+    if name == "hay_bale":
+        return [I.make("wheat", 9)]
+    if name == "melon":
+        return [I.make("melon_slice", 3 + rng.randint(0, 4))]
+    if name == "beehive":
+        return [I.make("honeycomb", 1 + rng.randint(0, 2))]
+    if name == "scrap_heap":
+        return [I.make("scrap_metal", 2 + rng.randint(0, 3))] + ([I.make("gear")] if rng.random() < 0.2 else [])
+    key = "b:" + name
+    if I.get(key):
+        return [I.make(key)]
+    return []
