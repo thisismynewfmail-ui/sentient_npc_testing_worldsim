@@ -53,8 +53,8 @@ BIOME_CULTURE = {
     "swamp": ["verdant"], "wasteland": ["ashen"], "beach": ["meridian", "sun", "hearth"], "river": ["hearth", "meridian"],
 }
 
-TOWN_RADIUS = {"hamlet": 26, "camp": 28, "village": 40, "monastery": 34, "fortress": 46, "mining": 44, "fishing": 40,
-               "farm": 44, "town": 58, "industrial": 64, "city": 82, "metropolis": 112, "ruins": 40}
+TOWN_RADIUS = {"hamlet": 32, "camp": 30, "village": 52, "monastery": 42, "fortress": 56, "mining": 52, "fishing": 52,
+               "farm": 56, "town": 68, "industrial": 74, "city": 92, "metropolis": 118, "ruins": 46}
 SIM_NPCS = {"hamlet": (5, 9), "camp": (6, 12), "village": (12, 20), "monastery": (6, 11), "fortress": (12, 18),
             "mining": (10, 18), "fishing": (10, 18), "farm": (10, 18), "town": (22, 34), "industrial": (24, 36),
             "city": (36, 56), "metropolis": (56, 84), "ruins": (0, 0)}

@@ -1,0 +1,43 @@
+"""World genesis: terrain map, centuries of history, town sites and roads."""
+import math
+import time
+
+from .worldmap import WorldMap
+from .history import History
+
+
+def fit_radii(towns):
+    """Shrink town radii so the flattened cores of neighbouring towns never overlap."""
+    living = [t for t in towns]
+    for _ in range(3):
+        changed = False
+        for i, a in enumerate(living):
+            for b in living[i + 1:]:
+                d = math.hypot(a["x"] - b["x"], a["z"] - b["z"])
+                if d > 420:
+                    continue
+                s = a["r"] + b["r"]
+                if 0.9 * s > d * 0.97:
+                    k = (d * 0.97) / (0.9 * s)
+                    a["r"] = max(22, int(a["r"] * k))
+                    b["r"] = max(22, int(b["r"] * k))
+                    changed = True
+        if not changed:
+            break
+
+
+def create_world(seed, size=4096, progress=None, years=520):
+    t0 = time.time()
+    wm = WorldMap(seed, size)
+    wm.build(progress=progress)
+    hist = History(seed, wm, years=years)
+    hist.run(progress=progress)
+    fit_radii(hist.towns)
+    for t in hist.towns:
+        wm.set_site_radius(t["site"], t["r"], keep_water=False)
+    if progress:
+        progress("Laying roads", 0.5)
+    wm.make_roads([t for t in hist.towns if not t["destroyed"]])
+    if progress:
+        progress("World ready", 1.0)
+    return wm, hist, time.time() - t0

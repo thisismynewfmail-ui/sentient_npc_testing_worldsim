@@ -311,7 +311,7 @@ class HouseEngine(Furnisher):
         if self.w < 7 or self.d < 7:
             self.floors = 1
         self.floors = max(1, min(self.floors, 6))
-        self.base = 3 if (self.p.get("stilts") and self.kind in ("house", "shop", "workshop", "shack", "farmhouse")) else 0
+        self.base = 3 if (self.p.get("stilts") and self.kind in ("house", "shack", "farmhouse")) else 0
         self.bp = Blueprint(self.w, self.d, self.kind)
         self.plans = []
         self.door_x = self.w // 2
