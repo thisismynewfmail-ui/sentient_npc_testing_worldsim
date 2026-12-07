@@ -13,7 +13,10 @@ byte whose meaning depends on the block shape:
   liquid  : bits0-2 level (0 = source, 1..7 flowing distance), bit3 falling
   layer   : bits0-2 snow layers-1 (0..7)
   crop    : bits0-2 growth stage
-  chair/station/furniture/ladder/torch/sign : bits0-1 facing
+  chair/station/furniture : bits0-1 = direction the front faces (a chair: the
+            direction the sitter looks)
+  ladder/torch/sign/banner/painting : bits0-1 = direction the object faces,
+            i.e. away from the wall that supports it
   gate/floodgate : bit2 open, bit0 axis for gates
   carpet/wool/neon : colour is in the block id itself
 
@@ -652,7 +655,8 @@ def collision_boxes(block_id, meta, neighbor=None):
             return ((a, a, 0.0, b, b, 1.0),)
         return ((a, 0.0, a, b, 1.0, b),)
     if shape == "ladder":
-        return (_side_box(meta & 3, _PANEL),)
+        # meta = direction the ladder faces; the panel rests against the wall behind it
+        return (_side_box((meta + 2) & 3, _PANEL),)
     if shape == "door":
         f = meta & 3
         if meta & 4:  # open: panel swings to the hinge side

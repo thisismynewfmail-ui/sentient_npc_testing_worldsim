@@ -1,0 +1,510 @@
+"""Town registry: every building's meaning in world space, ownership, development and construction.
+
+The registry turns town plans into a *directory*: for every building its
+door, rooms (with privacy), beds, stations, counters, seats, storage and
+other anchors in world coordinates, its owner and residents, its beauty
+score (aesthetics network) and price.  Towns keep a stockpile and treasury,
+accumulate development from work, trade and player donations, and start
+construction projects on empty lots (or new lots at the edge) when they
+need housing or a missing store - designs come from NPC architects scored by
+the beauty network.  Construction progresses block by block, both in loaded
+chunks (NPC builders place blocks) and in the background (progress counters
+the chunk generator honours).
+"""
+import concurrent.futures as cf
+import json
+import math
+import multiprocessing
+import os
+import random
+import threading
+import time
+
+from ..core.rng import hash64, clamp
+from ..world import blocks as B
+from ..build.city_engine import plan_town, plot_blueprint, STORES, TownPlanner
+from ..build.blueprint import rotate_xz, rotate_meta
+from ..build.aesthetics import Aesthetics
+from ..world.chunk import CS
+
+RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
+
+
+def _anchor_world(a, ox, oy, oz, rot, w, d):
+    def tw(p):
+        rx, rz = rotate_xz(p[0], p[2], w, d, rot)
+        return [ox + rx, oy + p[1], oz + rz]
+    out = {"k": a["kind"], "p": tw(a["pos"])}
+    if "face" in a:
+        out["f"] = (a["face"] + rot) & 3
+    for key, short in (("stand", "s"), ("customer", "c"), ("outside", "o"), ("inside", "i"), ("foot", "ft"), ("top", "tp"),
+                       ("table", "tb"), ("desk", "dk")):
+        if key in a:
+            out[short] = tw(a[key])
+    for key in ("station", "slot", "room", "text", "unit", "main", "stall", "throne", "worship", "loot", "undead", "open_air",
+                "crop", "down", "kind2", "audience", "student"):
+        if key in a:
+            out[key] = a[key]
+    return out
+
+
+def town_directory(town, seed, aest_json=None):
+    """Worker-safe: plan a town and describe all its buildings in world coordinates."""
+    aest = Aesthetics.from_json(aest_json) if aest_json else None
+    plan = plan_town(town, seed)
+    y = plan["y"]
+    out = []
+    for i, pl in enumerate(plan["plots"]):
+        key = "%s:%d" % (town["id"], i)
+        entry = {"key": key, "kind": pl.get("kind"), "store": pl.get("store"), "label": pl.get("label"), "name": pl.get("name"),
+                 "district": pl.get("district"), "tier": pl.get("tier", 1), "rot": pl.get("rot", 0), "x0": pl["x0"], "z0": pl["z0"],
+                 "x1": pl["x1"], "z1": pl["z1"], "y": y, "owner_family": pl.get("owner_family"), "status": "built",
+                 "owner": None, "residents": [], "anchors": [], "rooms": [], "beauty": 0.0, "value": 0.0}
+        if not pl.get("spec"):
+            entry["status"] = "lot"
+            entry["value"] = 30.0 + 40.0 * pl.get("tier", 1)
+            out.append(entry)
+            continue
+        if pl["spec"].get("ruined"):
+            entry["status"] = "ruin"
+        bp = plot_blueprint(pl)
+        rot = pl["rot"]
+        w, d = bp.w, bp.d
+        ox, oz = pl["x0"], pl["z0"]
+        entry["anchors"] = [_anchor_world(a, ox, y, oz, rot, w, d) for a in bp.anchors]
+        rooms = []
+        for r in bp.rooms:
+            ax, az = rotate_xz(r["x0"], r["z0"], w, d, rot)
+            bx, bz = rotate_xz(r["x1"], r["z1"], w, d, rot)
+            rooms.append({"n": r["name"], "x0": ox + min(ax, bx), "z0": oz + min(az, bz), "x1": ox + max(ax, bx), "z1": oz + max(az, bz),
+                          "y": y + r["y"], "priv": r["privacy"], "unit": r.get("unit")})
+        entry["rooms"] = rooms
+        entry["floors"] = bp.meta.get("floors", 1)
+        entry["beds"] = bp.meta.get("beds", 0)
+        entry["units"] = bp.meta.get("units")
+        door = [a for a in entry["anchors"] if a["k"] == "door" and a.get("main")]
+        if door:
+            entry["door"] = door[0]["p"]
+            entry["outside"] = door[0].get("o")
+        if aest is not None and pl["kind"] not in ("plaza", "field", "graveyard", "garden", "camp"):
+            try:
+                entry["beauty"] = aest.score(bp) if pl["kind"] in ("house", "shop", "workshop", "tavern", "manor", "farmhouse", "shack",
+                                                                     "temple", "townhall", "library", "school", "clinic", "bank",
+                                                                     "exchange", "guardhouse", "guildhall", "music_hall") else 0.5
+            except Exception:
+                entry["beauty"] = 0.4
+        area = (pl["x1"] - pl["x0"] + 1) * (pl["z1"] - pl["z0"] + 1) * entry["floors"]
+        entry["value"] = round(area * (2.0 + 4.0 * pl.get("tier", 1)) * (0.6 + entry["beauty"]) * (0.5 + town.get("wealth", 0.4)), 1)
+        out.append(entry)
+    return town["id"], out
+
+
+class TownRegistry:
+    def __init__(self, session):
+        self.s = session
+        self.dir = os.path.join(session.dir, "towns")
+        os.makedirs(self.dir, exist_ok=True)
+        self.buildings = {}      # tid -> [entries]
+        self.by_key = {}
+        self.state = {}          # tid -> dynamic state
+        self.aest = None
+        self.grid = {}           # (x//32, z//32) -> [building keys]
+        self.timer = 0.0
+        self.rng = random.Random(hash64(session.seed, "towns"))
+
+    # ------------------------------------------------------------------ genesis
+    def genesis(self, progress):
+        s = self.s
+        progress("Teaching the eye for beauty", 0.0)
+        self.aest = Aesthetics(seed=s.seed)
+        self.aest.train(seed=s.seed, n_per=2, epochs=50)
+        aj = self.aest.to_json()
+        towns = s.towns
+        results = {}
+        done = 0
+        try:
+            ctx = multiprocessing.get_context("spawn")
+            n = max(1, min(4, (os.cpu_count() or 2) - 1))
+            with cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx) as ex:
+                futs = [ex.submit(town_directory, t, s.seed, aj) for t in towns]
+                for f in cf.as_completed(futs):
+                    tid, ent = f.result()
+                    results[tid] = ent
+                    done += 1
+                    if done % 8 == 0:
+                        progress("Surveying towns (%d/%d)" % (done, len(towns)), done / len(towns))
+        except Exception as e:
+            print("parallel town survey unavailable (%s); surveying sequentially" % e)
+            for t in towns:
+                if t["id"] in results:
+                    continue
+                tid, ent = town_directory(t, s.seed, aj)
+                results[tid] = ent
+                done += 1
+                if done % 8 == 0:
+                    progress("Surveying towns (%d/%d)" % (done, len(towns)), done / len(towns))
+        for t in towns:
+            self.buildings[t["id"]] = results.get(t["id"], [])
+            self.state[t["id"]] = self._new_state(t)
+        self._index()
+        self.save()
+
+    def _new_state(self, t):
+        r = random.Random(hash64(self.s.seed, "townstate", t["id"]))
+        pop = t.get("sim_npcs", 0)
+        wealth = t.get("wealth", 0.4)
+        return {"id": t["id"], "stock": {k: round(r.uniform(10, 60) * (0.5 + wealth) * (1 + pop / 30.0), 1) for k in RES},
+                "treasury": round(200 + 2000 * wealth * (1 + pop / 20.0), 1), "dev": 0.0, "level": 1, "projects": [],
+                "overrides": {}, "happiness": 0.6, "unrest": t.get("unrest", 0.0), "fame": t.get("fame", 0.0), "tax": 0.08,
+                "demand": {}, "donations": 0.0, "history": [], "built": 0, "next_plot": 0}
+
+    def _index(self):
+        self.by_key = {}
+        self.grid = {}
+        for tid, lst in self.buildings.items():
+            for e in lst:
+                self.by_key[e["key"]] = e
+                for gx in range(e["x0"] // 32, e["x1"] // 32 + 1):
+                    for gz in range(e["z0"] // 32, e["z1"] // 32 + 1):
+                        self.grid.setdefault((gx, gz), []).append(e["key"])
+
+    # ------------------------------------------------------------------ persistence
+    def save(self):
+        if self.aest:
+            with open(os.path.join(self.dir, "aesthetics.json"), "w", encoding="utf-8") as f:
+                json.dump(self.aest.to_json(), f)
+        for tid, lst in self.buildings.items():
+            path = os.path.join(self.dir, "%s.json" % tid)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"buildings": lst, "state": self.state.get(tid)}, f, separators=(",", ":"))
+            os.replace(tmp, path)
+
+    def restore(self):
+        try:
+            with open(os.path.join(self.dir, "aesthetics.json"), "r", encoding="utf-8") as f:
+                self.aest = Aesthetics.from_json(json.load(f))
+        except (OSError, ValueError):
+            self.aest = Aesthetics(seed=self.s.seed)
+        for t in self.s.towns:
+            path = os.path.join(self.dir, "%s.json" % t["id"])
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                self.buildings[t["id"]] = d.get("buildings", [])
+                self.state[t["id"]] = d.get("state") or self._new_state(t)
+            except (OSError, ValueError):
+                tid, ent = town_directory(t, self.s.seed, None)
+                self.buildings[tid] = ent
+                self.state[tid] = self._new_state(t)
+        self._index()
+        # dynamic overrides go to the chunk generator
+        for tid, st in self.state.items():
+            if st.get("overrides"):
+                self.s.world.town_overrides[tid] = st["overrides"]
+        self.s.chunk_hooks.append(self.apply_constructions)
+
+    # ------------------------------------------------------------------ queries
+    def town(self, tid):
+        return self.s.town_by_id.get(tid)
+
+    def building_at(self, x, z, y=None):
+        for key in self.grid.get((int(x) // 32, int(z) // 32), ()):
+            e = self.by_key[key]
+            if e["x0"] <= x <= e["x1"] and e["z0"] <= z <= e["z1"]:
+                return e
+        return None
+
+    def room_at(self, x, y, z):
+        e = self.building_at(x, z)
+        if not e:
+            return None, None
+        for r in e.get("rooms", []):
+            if r["x0"] <= x <= r["x1"] and r["z0"] <= z <= r["z1"] and r["y"] - 1 <= y <= r["y"] + 3:
+                return e, r
+        return e, None
+
+    def privacy_at(self, x, y, z):
+        """'outdoors', 'public', 'home', 'staff' or 'private' (bedrooms, baths)."""
+        e, r = self.room_at(x, y, z)
+        if e is None:
+            return "outdoors"
+        if r is None:
+            return "public" if e.get("kind") not in ("house", "shack", "farmhouse", "manor") else "home"
+        return r["priv"]
+
+    def town_at(self, x, z):
+        best = None
+        for t in self.s.towns:
+            d = math.hypot(t["x"] - x, t["z"] - z)
+            if d < t["r"] * 1.1 and (best is None or d < best[0]):
+                best = (d, t)
+        return best[1] if best else None
+
+    def stores(self, tid, store=None):
+        return [e for e in self.buildings.get(tid, []) if e.get("store") and (store is None or e["store"] == store)
+                and e["status"] == "built"]
+
+    def anchors(self, e, kind):
+        return [a for a in e.get("anchors", []) if a["k"] == kind]
+
+    def start_town(self, rng, mode=None):
+        towns = [t for t in self.s.towns if not t["destroyed"] and t["type"] in ("town", "village", "farm", "fishing")
+                 and t["culture"] != "ashen"]
+        if mode == "city":
+            towns = [t for t in self.s.towns if t["type"] in ("city", "metropolis")] or towns
+        if not towns:
+            towns = [t for t in self.s.towns if not t["destroyed"]] or self.s.towns
+        towns.sort(key=lambda t: t["id"])
+        return rng.choice(towns) if towns else None
+
+    def spawn_point(self, town):
+        plan = plan_town(town, self.s.seed)
+        y = plan["y"]
+        cx, cz = plan["cx"], plan["cz"]
+        plaza = [p for p in plan["plots"] if p.get("kind") == "plaza"]
+        best = None
+        for (x, z) in plan["streets"]:
+            d = (x - cx) ** 2 + (z - cz) ** 2
+            if best is None or d < best[0]:
+                best = (d, x, z)
+        if best:
+            return best[1], y + 1, best[2]
+        if plaza:
+            p = plaza[0]
+            return (p["x0"] + p["x1"]) // 2, y + 1, p["z0"]
+        return cx, y + 1, cz
+
+    # ------------------------------------------------------------------ ownership
+    def claim(self, key, npc_id, role="owner"):
+        e = self.by_key.get(key)
+        if not e:
+            return False
+        if role == "owner":
+            if e.get("owner") and e["owner"] != npc_id:
+                return False
+            e["owner"] = npc_id
+            for a in e["anchors"]:
+                if a["k"] == "station" and not a.get("owner"):
+                    a["owner"] = npc_id
+                    break
+        elif role == "resident":
+            if npc_id not in e["residents"]:
+                e["residents"].append(npc_id)
+        return True
+
+    def claim_station(self, e, station, npc_id):
+        """Exactly one owner per profession block."""
+        for a in e["anchors"]:
+            if a["k"] == "station" and a.get("station") == station:
+                if a.get("owner") in (None, npc_id):
+                    a["owner"] = npc_id
+                    return a
+        return None
+
+    def free_beds(self, e):
+        used = {r for r in e.get("bed_owner", {}).values()}
+        return [a for a in e["anchors"] if a["k"] == "bed" and a.get("slot", 0) < 10]
+
+    # ------------------------------------------------------------------ development & construction
+    def donate(self, tid, res, amount, by="player"):
+        st = self.state.get(tid)
+        if not st:
+            return 0.0
+        st["stock"][res] = st["stock"].get(res, 0.0) + amount
+        gain = amount * {"food": 0.6, "wood": 1.0, "stone": 1.0, "ore": 1.4, "cloth": 1.1, "goods": 1.5, "luxury": 2.5, "fuel": 0.7}.get(res, 1.0)
+        st["dev"] += gain
+        st["donations"] += gain
+        return gain
+
+    def step(self, dt):
+        self.timer += dt
+        if self.timer < 5.0:
+            return
+        gdt = self.timer * self.s.clock.scale
+        self.timer = 0.0
+        for t in self.s.towns:
+            if t["destroyed"]:
+                continue
+            st = self.state.get(t["id"])
+            if not st:
+                continue
+            pop = max(1, len(self.s.npcs.by_town.get(t["id"], [])) if hasattr(self.s, "npcs") else t.get("sim_npcs", 5))
+            # development from everyday work (scaled by population and happiness)
+            st["dev"] += pop * 0.002 * gdt * (0.5 + st["happiness"])
+            self._maybe_start_project(t, st)
+
+    def _maybe_start_project(self, t, st):
+        if st["projects"] or st["dev"] < 60 + 25 * st["level"]:
+            return
+        lots = [e for e in self.buildings.get(t["id"], []) if e["status"] == "lot"]
+        if not lots:
+            return
+        need = self._needs(t, st)
+        if not need:
+            return
+        kind, store = need
+        lot = min(lots, key=lambda e: math.hypot((e["x0"] + e["x1"]) / 2 - t["x"], (e["z0"] + e["z1"]) / 2 - t["z"]))
+        info = STORES.get(store) if store else None
+        bkind = info["kind"] if info else kind
+        w = max(7, min(12, lot["x1"] - lot["x0"] - 1 if lot["rot"] in (0, 2) else lot["z1"] - lot["z0"] - 1))
+        dd = max(7, min(11, (lot["z1"] - lot["z0"] + 1 if lot["rot"] in (0, 2) else lot["x1"] - lot["x0"] + 1) - 3))
+        spec = {"kind": bkind, "culture": t["culture"], "tier": lot.get("tier", 1), "tech": t.get("tech", 0.4), "w": w, "d": dd,
+                "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2,
+                "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None}
+        if self.aest and bkind in ("house", "shop", "workshop"):
+            spec, sc = self.aest.design(spec, self.rng, tries=6)
+        st["dev"] -= 60 + 25 * st["level"]
+        st["level"] += 1
+        proj = {"key": lot["key"], "spec": spec, "progress": 0, "started": self.s.clock.t, "builders": [], "store": store,
+                "kind": bkind}
+        st["projects"].append(proj)
+        lot["status"] = "construction"
+        lot["kind"] = bkind
+        lot["store"] = store
+        self._sync_override(t["id"], proj, lot)
+        st["history"].append({"t": self.s.clock.t, "text": "Work began on a new %s" % (info["label"].lower() if info else bkind)})
+        if hasattr(self.s, "npcs"):
+            self.s.npcs.broadcast_project(t["id"], proj, lot)
+
+    def _needs(self, t, st):
+        have = {e.get("store") for e in self.buildings.get(t["id"], []) if e.get("store")}
+        planner = TownPlanner(t, self.s.seed)
+        for store in planner.demand():
+            if store not in have and not STORES[store].get("mega"):
+                return ("shop", store)
+        homeless = st.get("homeless", 0)
+        if homeless > 0 or self.rng.random() < 0.5:
+            return ("house", None)
+        return None
+
+    def _sync_override(self, tid, proj, lot):
+        st = self.state[tid]
+        plot = {"x0": lot["x0"], "z0": lot["z0"], "x1": lot["x1"], "z1": lot["z1"], "rot": lot["rot"], "spec": proj["spec"]}
+        # lots keep their original footprint; the blueprint footprint is placed inside with a front setback
+        bw, bd = proj["spec"]["w"], proj["spec"]["d"]
+        fw, fd = (bw, bd) if lot["rot"] in (0, 2) else (bd, bw)
+        rot = lot["rot"]
+        sb = 2
+        if rot == 0:
+            ox, oz = lot["x0"] + (lot["x1"] - lot["x0"] + 1 - fw) // 2, lot["z0"] + sb
+        elif rot == 2:
+            ox, oz = lot["x0"] + (lot["x1"] - lot["x0"] + 1 - fw) // 2, lot["z1"] - sb - fd + 1
+        elif rot == 1:
+            ox, oz = lot["x1"] - sb - fw + 1, lot["z0"] + (lot["z1"] - lot["z0"] + 1 - fd) // 2
+        else:
+            ox, oz = lot["x0"] + sb, lot["z0"] + (lot["z1"] - lot["z0"] + 1 - fd) // 2
+        plot.update({"x0": ox, "z0": oz, "x1": ox + fw - 1, "z1": oz + fd - 1})
+        proj["plot"] = plot
+        st["overrides"][proj["key"]] = {"spec": proj["spec"], "progress": proj["progress"], "x0": plot["x0"], "z0": plot["z0"],
+                                        "x1": plot["x1"], "z1": plot["z1"], "rot": rot, "kind": proj["kind"]}
+        self.s.world.town_overrides[tid] = st["overrides"]
+
+    def project_blueprint(self, proj):
+        bp = proj.get("_bp")
+        if bp is None:
+            bp = plot_blueprint(proj["plot"])
+            proj["_bp"] = bp
+        return bp
+
+    def advance_project(self, tid, proj, n_blocks, place=True):
+        """Builders lay n blocks in construction order; returns blocks placed in loaded chunks."""
+        bp = self.project_blueprint(proj)
+        order = bp.ordered()
+        plot = proj["plot"]
+        y = plan_town(self.town(tid), self.s.seed)["y"] if "y" not in proj else proj["y"]
+        proj["y"] = y
+        placed = []
+        w = self.s.world
+        for i in range(proj["progress"], min(len(order), proj["progress"] + n_blocks)):
+            x, yy, z, bid, meta = order[i]
+            rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
+            wx, wy, wz = plot["x0"] + rx, y + yy, plot["z0"] + rz
+            if place and w.get(wx, wy, wz) is not None:
+                w.set(wx, wy, wz, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0, ("construction", tid))
+                placed.append((wx, wy, wz, bid))
+        proj["progress"] = min(len(order), proj["progress"] + n_blocks)
+        st = self.state[tid]
+        if proj["key"] in st["overrides"]:
+            st["overrides"][proj["key"]]["progress"] = proj["progress"]
+        if proj["progress"] >= len(order):
+            self._complete(tid, proj)
+        return placed
+
+    def _complete(self, tid, proj):
+        st = self.state[tid]
+        st["projects"] = [p for p in st["projects"] if p is not proj]
+        lot = self.by_key.get(proj["key"])
+        t = self.town(tid)
+        bp = self.project_blueprint(proj)
+        plot = proj["plot"]
+        y = proj.get("y", 64)
+        if lot is not None:
+            lot["status"] = "built"
+            lot["anchors"] = [_anchor_world(a, plot["x0"], y, plot["z0"], plot["rot"], bp.w, bp.d) for a in bp.anchors]
+            lot["rooms"] = []
+            for r in bp.rooms:
+                ax, az = rotate_xz(r["x0"], r["z0"], bp.w, bp.d, plot["rot"])
+                bx, bz = rotate_xz(r["x1"], r["z1"], bp.w, bp.d, plot["rot"])
+                lot["rooms"].append({"n": r["name"], "x0": plot["x0"] + min(ax, bx), "z0": plot["z0"] + min(az, bz),
+                                     "x1": plot["x0"] + max(ax, bx), "z1": plot["z0"] + max(az, bz), "y": y + r["y"],
+                                     "priv": r["privacy"], "unit": r.get("unit")})
+            door = [a for a in lot["anchors"] if a["k"] == "door" and a.get("main")]
+            if door:
+                lot["door"] = door[0]["p"]
+                lot["outside"] = door[0].get("o")
+            lot["beds"] = bp.meta.get("beds", 0)
+            lot["floors"] = bp.meta.get("floors", 1)
+            lot["beauty"] = self.aest.score(bp) if self.aest else 0.5
+            lot["name"] = proj["spec"].get("name") or lot.get("name")
+            lot["label"] = STORES[proj["store"]]["label"] if proj.get("store") else lot.get("label")
+        st["built"] += 1
+        st["history"].append({"t": self.s.clock.t, "text": "A new %s was completed" % (lot.get("label") or proj["kind"]).lower()})
+        proj.pop("_bp", None)
+        if hasattr(self.s, "npcs"):
+            self.s.npcs.on_building_complete(tid, lot)
+        self.s.notify("town", "%s: a new %s stands complete." % (t["name"], (lot.get("label") or proj["kind"]).lower()))
+
+    def apply_constructions(self, chunk):
+        """A saved chunk loaded from disk may predate background construction progress: replay it."""
+        if not chunk.touched:
+            return
+        x0, z0 = chunk.cx * CS, chunk.cz * CS
+        for tid, st in self.state.items():
+            for proj in st.get("projects", []):
+                plot = proj.get("plot")
+                if not plot or plot["x1"] + 20 < x0 or plot["x0"] - 20 > x0 + 15 or plot["z1"] + 20 < z0 or plot["z0"] - 20 > z0 + 15:
+                    continue
+                bp = self.project_blueprint(proj)
+                y = proj.get("y")
+                if y is None:
+                    continue
+                for (x, yy, z, bid, meta) in bp.ordered()[:proj["progress"]]:
+                    rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
+                    wx, wz = plot["x0"] + rx, plot["z0"] + rz
+                    if x0 <= wx < x0 + CS and z0 <= wz < z0 + CS:
+                        if chunk.get(wx - x0, y + yy, wz - z0) != bid:
+                            chunk.set(wx - x0, y + yy, wz - z0, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0)
+
+    # ------------------------------------------------------------------ http
+    def http_get(self, path, q):
+        if path == "towns":
+            out = []
+            for t in self.s.towns:
+                st = self.state.get(t["id"], {})
+                out.append({"id": t["id"], "name": t["name"], "type": t["type"], "culture": t["culture"], "x": t["x"], "z": t["z"],
+                            "level": st.get("level"), "dev": round(st.get("dev", 0), 1), "treasury": round(st.get("treasury", 0)),
+                            "projects": len(st.get("projects", [])), "happiness": st.get("happiness"),
+                            "buildings": len(self.buildings.get(t["id"], []))})
+            return 200, {"towns": out}, "json"
+        if path == "town":
+            tid = q.get("id")
+            t = self.town(tid)
+            if not t:
+                return 404, {"error": "no town"}, "json"
+            st = dict(self.state.get(tid, {}))
+            st["projects"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in st.get("projects", [])]
+            return 200, {"town": {k: v for k, v in t.items() if k not in ("events",)}, "state": st,
+                         "buildings": [{k: v for k, v in e.items() if k != "anchors"} for e in self.buildings.get(tid, [])],
+                         "lore": [self.s.hist.events[i] for i in t.get("events", [])[-12:] if 0 <= i < len(self.s.hist.events)]}, "json"
+        return None
