@@ -937,8 +937,174 @@ class SpecialBuilder(MegaBase):
 
     def build(self):
         fn = {"mine": self._mine, "docks": self._docks, "windmill": self._windmill, "lighthouse": self._lighthouse,
-              "deep_hall": self._deep_hall, "watermill": self._watermill}[self.kind]
+              "deep_hall": self._deep_hall, "watermill": self._watermill, "crypt": self._crypt, "shrine": self._shrine,
+              "watchtower": self._watchtower}[self.kind]
         return fn()
+
+    def _crypt(self):
+        """Mausoleum over a two-level descent into a burial hall where the dead rest (and sometimes rise)."""
+        bp = self.bp
+        p = self.p
+        w, d = 7, 7
+        self.w, self.d = w, d
+        bp.w, bp.d = w, d
+        wall = b("stone_bricks") if self.rng.random() < 0.6 else b("mossy_stone_bricks")
+        self._small_shell(w, d, 5, wall, b("stone_bricks"))
+        bp.phase = PH_ROOF
+        bp.fill(1, 6, 1, w - 2, 6, d - 2, wall)
+        bp.set(3, 7, 3, b("statue"), N_)
+        self.door(3, 1, 0, N_, main=True, door=B.DOOR["iron"])
+        sx, sz = 1, 3
+        levels = 2
+        bottom = -levels * STOREY
+        bp.phase = PH_INTERIOR
+        for k in range(levels):
+            f = bottom + k * STOREY
+            for x in range(sx - 1, sx + 5):
+                for z in range(sz - 1, sz + 3):
+                    for y in range(f, f + 4):
+                        bp.set(x, y, z, b("stone_bricks"))
+        for k in range(levels):
+            f = bottom + k * STOREY
+            for z in (sz, sz + 1):
+                for y in range(f + 1, f + 4):
+                    bp.clear(sx, y, z)
+        for k in range(levels):
+            stair_flight(bp, sx, sz, bottom + k * STOREY, B.STAIRS["stone"], b("stone_bricks"))
+        for (x, z) in ((sx + 1, sz - 1), (sx + 2, sz - 1), (sx + 3, sz - 1), (sx + 1, sz + 2), (sx + 2, sz + 2),
+                       (sx + 3, sz + 2), (sx + 1, sz), (sx + 4, sz), (sx + 4, sz + 1)):
+            if 1 <= x <= w - 2:
+                bp.set(x, 1, z, b("iron_bars"))
+        f = bottom
+        hx0, hx1, hz0, hz1 = -9, sx - 1, -2, 9
+        for x in range(hx0, hx1 + 1):
+            for z in range(hz0, hz1 + 1):
+                bp.set(x, f, z, b("stone_bricks") if (x + z) % 3 else b("cracked_stone_bricks"))
+                for y in range(f + 1, f + 4):
+                    bp.clear(x, y, z)
+                bp.set(x, f + 4, z, b("stone_bricks"))
+        for z in (sz, sz + 1):
+            for y in range(f + 1, f + 4):
+                bp.clear(sx, y, z)
+        plan = Plan(w, d)
+        for x in range(hx0, hx1 + 1):
+            for z in range(hz0, hz1 + 1):
+                plan.mark(x, z, "free")
+        plan.mark(hx1, sz + 1, "res")
+        plan.entries = [(hx1, sz + 1)]
+        names = list(self.spec.get("graves") or [])
+        rng = self.rng
+        n = 0
+        for z in range(hz0, hz1 + 1, 2):
+            for x in (hx0, hx0 + 1):
+                if plan.free(x, z):
+                    before = plan.reach()
+                    if self._fits(plan, before, [(x, z)]):
+                        self._put(plan, x, z, f + 1, b("chest") if (x + z) % 4 == 0 else b("gravestone"), E_)
+                        if (x + z) % 4 == 0:
+                            bp.anchor("storage", x, f + 1, z, block=b("chest"), loot="crypt", stand=(x + 1, f + 1, z))
+                            bp.tile(x, f + 1, z, {"type": "chest", "loot": "crypt", "inv": []})
+                        else:
+                            text = names.pop(0) if names else rng.choice(["Unnamed", "Here lies a stranger", "Rest uneasy"])
+                            bp.tile(x, f + 1, z, {"type": "grave", "text": text})
+                        n += 1
+        for x in range(hx0 + 2, hx1, 3):
+            bp.set(x, f + 3, (hz0 + hz1) // 2, b("lantern"))
+        for i in range(6):
+            x, z = rng.randint(hx0 + 2, hx1 - 1), rng.randint(hz0, hz1)
+            if plan.free(x, z) and bp.get(x, f + 1, z) in (None, 0):
+                bp.set(x, f + 1, z, b("bone_block") if rng.random() < 0.3 else b("candle"))
+                plan.mark(x, z, "used")
+        bp.anchor("haunt", (hx0 + hx1) // 2, f + 1, (hz0 + hz1) // 2, undead=True)
+        bp.anchor("stairs", sx, 1, sz + 1, face=E_, stand=(sx, 1, sz + 1), floor=0, kind2="descent", down=True)
+        bp.room("crypt", hx0, hz0, hx1, hz1, f + 1, "public", floor=-levels)
+        return self.finish(floors=1, top=7, door=(3, 1, 0), storey_h=STOREY, depth=levels)
+
+    def _shrine(self):
+        """A ring of standing stones around an altar."""
+        bp = self.bp
+        w, d = self.w, self.d
+        rng = self.rng
+        bp.phase = PH_FLOOR
+        bp.air(0, 1, 0, w - 1, 6, d - 1)
+        cx, cz = w // 2, d // 2
+        r = min(w, d) // 2 - 1
+        for x in range(w):
+            for z in range(d):
+                if (x - cx) ** 2 + (z - cz) ** 2 <= r * r:
+                    bp.set(x, 0, z, b("gravel") if (x + z) % 3 else b("mossy_cobblestone"))
+        for a in range(0, 360, 45):
+            x = cx + int(round(r * math.cos(math.radians(a))))
+            z = cz + int(round(r * math.sin(math.radians(a))))
+            hgt = rng.randint(2, 3)
+            for y in range(1, hgt + 1):
+                bp.set(x, y, z, b("mossy_stone_bricks") if rng.random() < 0.4 else b("stone_bricks"))
+        bp.set(cx, 1, cz, b("altar"))
+        bp.set(cx, 2, cz, b("candle"))
+        bp.anchor("altar", cx, 1, cz, stand=(cx, 1, cz - 1), block=b("altar"), shrine=True)
+        bp.anchor("door", cx, 1, 0, face=N_, outside=(cx, 1, -1), inside=(cx, 1, 1), main=True, open_air=True)
+        bp.room("shrine", 0, 0, w - 1, d - 1, 1, "public", floor=0)
+        return self.finish(floors=1, top=4, door=(cx, 1, 0), storey_h=4)
+
+    def _watchtower(self):
+        """Three-storey lookout with a crenellated top, reachable by the shared switchback stairwell."""
+        bp = self.bp
+        p = self.p
+        w, d = 7, 7
+        self.w, self.d = w, d
+        bp.w, bp.d = w, d
+        floors = 3
+        wall = b("cobblestone") if self.cult not in ("hearth", "verdant") else B.PLANKS["oak"]
+        top = floors * STOREY
+        bp.phase = PH_FOUND
+        bp.air(0, 1, 0, w - 1, top + 4, d - 1)
+        bp.fill(0, -1, 0, w - 1, -1, d - 1, b("cobblestone"))
+        for k in range(floors + 1):
+            bp.fill(0, k * STOREY, 0, w - 1, k * STOREY, d - 1, B.PLANKS["oak"] if k else b("cobblestone"))
+        bp.phase = PH_WALL
+        for k in range(floors):
+            box_walls(bp, 0, k * STOREY + 1, 0, w - 1, k * STOREY + 3, d - 1, wall)
+            bp.set(0, k * STOREY + 2, 1, B.FENCE["oak"])
+            bp.set(w - 1, k * STOREY + 2, 1, B.FENCE["oak"])
+        for x in range(w):
+            for z in (0, d - 1):
+                if x % 2 == 0:
+                    bp.set(x, top + 1, z, wall)
+        for z in range(d):
+            for x in (0, w - 1):
+                if z % 2 == 0:
+                    bp.set(x, top + 1, z, wall)
+        self.door(3, 1, 0, N_, main=True)
+        bp.phase = PH_INTERIOR
+        sx, sz = 1, 3
+        for k in range(floors):
+            stair_flight(bp, sx, sz, k * STOREY, B.STAIRS["oak"], B.PLANKS["oak"])
+            for x in range(sx + 1, sx + 5):
+                if x <= w - 2:
+                    for yy in range(k * STOREY + 1, k * STOREY + 4):
+                        bp.set(x, yy, sz - 1, wall)
+                        bp.set(x, yy, sz + 2, wall)
+            for z in (sz, sz + 1):
+                for yy in range(k * STOREY + 1, k * STOREY + 4):
+                    bp.set(sx + 4, yy, z, wall)
+        # the last flight reaches the roof deck; rail the opening there
+        for (x, z) in ((sx + 1, sz), (sx + 1, sz - 1), (sx + 2, sz - 1), (sx + 3, sz - 1), (sx + 4, sz), (sx + 4, sz + 1),
+                       (sx + 2, sz + 2), (sx + 3, sz + 2)):
+            if 1 <= x <= w - 2 and 1 <= z <= d - 2:
+                bp.set(x, top + 1, z, B.FENCE["oak"])
+        plan = self.plan_for(1, 1, w - 2, d - 2, [(3, 1)])
+        for x in range(sx + 1, sx + 5):
+            for z in (sz - 1, sz, sz + 1, sz + 2):
+                if 1 <= x <= w - 2 and 1 <= z <= d - 2:
+                    plan.mark(x, z, "wall")
+        plan.mark(sx, sz, "res")
+        plan.mark(sx, sz + 1, "res")
+        self._place_item(plan, 1, 1, w - 2, d - 2, 0, b("chest"), kind="storage")
+        bp.set(5, 3, 1, b("lantern"))
+        bp.anchor("lookout", 3, top + 1, 1, stand=(3, top + 1, 1))
+        bp.anchor("stairs", sx + 1, 1, sz, face=E_, stand=(sx, 1, sz), floor=0, kind2="stairwell", floors=floors + 1)
+        bp.room("tower", 1, 1, w - 2, d - 2, 1, "public", floor=0)
+        return self.finish(floors=floors, top=top + 1, door=(3, 1, 0), storey_h=STOREY)
 
     def _small_shell(self, w, d, h, wall, floor, roof=True):
         bp = self.bp
@@ -1594,7 +1760,7 @@ class OpenBuilder(MegaBase):
 
 TOWER_KINDS = {"apartment", "office", "bank_hq", "hotel", "hospital", "barracks"}
 HALL_KINDS = {"factory", "cathedral", "palace", "longhall", "market_hall", "warehouse_big", "stables"}
-SPECIAL_KINDS = {"mine", "docks", "windmill", "lighthouse", "deep_hall", "watermill"}
+SPECIAL_KINDS = {"mine", "docks", "windmill", "lighthouse", "deep_hall", "watermill", "crypt", "shrine", "watchtower"}
 OPEN_KINDS = {"plaza", "graveyard", "field", "camp", "garden"}
 MEGA_KINDS = TOWER_KINDS | HALL_KINDS | SPECIAL_KINDS | OPEN_KINDS
 
