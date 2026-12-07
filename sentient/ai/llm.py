@@ -159,6 +159,17 @@ class LLMClient:
             return None
         if self.available is False and time.time() - self.last_probe < 60:
             return None
+        if self.available is None or (self.available is False and time.time() - self.last_probe >= 60):
+            # find out quickly whether the endpoint is there before committing to a long request
+            try:
+                self._http("GET", self.base() + "/models", timeout=3)
+                self.available = True
+            except Exception as e:
+                self.available = False
+                self.last_probe = time.time()
+                with self.lock:
+                    self.stats["last_error"] = "unreachable: %s" % str(e)[:160]
+                return None
         t0 = time.time()
         with self.lock:
             self.stats["requests"] += 1

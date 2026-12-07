@@ -1,0 +1,2489 @@
+"""NPC manager: lifecycle, background simulation, active AI context, interactions.
+
+Lifecycle (every NPC, no exceptions)
+  genesis   - generated within the lore at world creation, written to npcs/<id>.json
+  active    - fully spawned the first time the player comes near (and every time after):
+              perception, emotions, utility AI, pathing, physics, animation
+  background- when the player is away the NPC keeps living in a background worker
+              process (schedules, work, money, relationships, romance, births,
+              ageing, deaths, travel - including travelling toward the player)
+  dead      - the record stays as part of history; belongings and home pass on
+"""
+import concurrent.futures as cf
+import json
+import math
+import multiprocessing
+import os
+import random
+import threading
+import time
+import traceback
+
+from ..core.rng import hash64, clamp
+from ..world import blocks as B
+from ..items import items as I
+from ..items import clothing as C
+from ..life.npc import NPC, make_npc, make_child, YEAR
+from ..life.persona import attraction as persona_attraction
+from ..life.mind import appraise_touch, appraise_sight
+from ..ai import nav
+from ..ai import perception as P
+from ..ai import social as SOC
+from ..ai import combat as CB
+from ..ai.brain import Brain
+from ..ai import actions as A
+from ..ai.swarm import Swarm
+from . import background as BG
+
+ACTIVE_RADIUS = 72.0
+RELEASE_RADIUS = 104.0
+MAX_ACTIVE = 48
+b = B.bid
+
+STATION_PROF = {k: prof for k, label, prof, store, col, motif in B.STATION_DEFS}
+GENERIC_JOBS = {"field": "farmer", "guardroom": "guard", "mine": "miner", "pier": "fisher", "barracks": "soldier", "nave": "priest",
+                "classroom": "teacher", "library": "librarian", "ward": "doctor", "factory_floor": "laborer", "warehouse": "laborer",
+                "office": "clerk", "executive": "executive", "stable": "animal_trainer"}
+
+
+def _sched_for(rng, prof, tags):
+    wake = 6.0 + tags.get("lazy", 0) * 2.0 - tags.get("hardworking", 0) * 0.8 + rng.uniform(-0.4, 0.4)
+    bed = 21.5 + tags.get("impulsive", 0) * 1.5 + tags.get("outgoing", 0) * 0.8 + rng.uniform(-0.5, 0.5)
+    work = (8.0, 17.0)
+    if prof in ("barkeep", "musician", "cook"):
+        work = (13.0, 23.0)
+        bed = max(bed, 23.5)
+        wake = max(wake, 8.5)
+    elif prof in ("baker",):
+        work = (5.0, 13.0)
+        wake = 4.5
+        bed = 20.5
+    elif prof in ("guard", "soldier"):
+        work = (rng.choice([(6.0, 14.0), (14.0, 22.0)]))
+    elif prof in ("farmer", "shepherd", "beekeeper"):
+        work = (6.0, 16.0)
+        wake = min(wake, 5.5)
+    elif prof in ("executive", "banker", "stockbroker", "clerk"):
+        work = (9.0, 18.0)
+    return {"wake": round(wake, 2), "bed": round(min(bed, 24.5), 2), "work": work}
+
+
+class NPCManager:
+    def __init__(self, session):
+        self.s = session
+        self.dir = os.path.join(session.dir, "npcs")
+        os.makedirs(self.dir, exist_ok=True)
+        self.index = {}          # id -> summary
+        self.by_town = {}        # tid -> [ids]
+        self.active = {}         # id -> NPC
+        self.brains = {}         # id -> Brain
+        self.next_id = 1
+        self.rng = random.Random(hash64(session.seed, "npcs"))
+        self.swarm = Swarm()
+        self.noises = []
+        self.convos = {}
+        self.timer = 0.0
+        self.bg_timer = 0.0
+        self.bg_cursor = 0
+        self.bg_pool = None
+        self.bg_futures = {}
+        self.bg_lock = threading.Lock()
+        self.vendors = {}        # building key -> npc id currently serving
+        self.engaged = {}        # npc id -> until time (stopped to talk to the player)
+        self.player_chat = {}
+        self.events = []
+        self.light_cache = {}
+        self.light_t = 0.0
+        self.birth_q = []
+        self.debug_all = False
+        self.stats = {"activated": 0, "released": 0, "births": 0, "deaths": 0, "bg_jobs": 0, "bg_ms": 0.0, "llm": 0}
+
+    # ================================================================== genesis
+    def new_id(self):
+        i = "n%d" % self.next_id
+        self.next_id += 1
+        return i
+
+    def genesis(self, progress):
+        s = self.s
+        hist = s.hist
+        towns = [t for t in s.towns if not t["destroyed"]]
+        for k, t in enumerate(towns):
+            try:
+                self._populate_town(t, hist)
+            except Exception:
+                traceback.print_exc()
+            if k % 6 == 0:
+                progress("Raising the people of %s" % t["name"], k / max(1, len(towns)))
+        self._scenario_npcs(hist)
+        self.save(full=True)
+
+    def _populate_town(self, t, hist):
+        rng = random.Random(hash64(self.s.seed, "pop", t["id"]))
+        reg = self.s.townreg
+        blds = reg.buildings.get(t["id"], [])
+        target = max(3, int(t.get("sim_npcs", 8)))
+        fams = list(t.get("families") or ["Smith"])
+        # --- homes: every bed anchor intended for residents
+        homes = []
+        for e in blds:
+            if e["status"] != "built":
+                continue
+            beds = [a for a in e["anchors"] if a["k"] == "bed" and a.get("slot", 0) < 10]
+            if beds:
+                homes.append((e, beds))
+        rng.shuffle(homes)
+        # --- jobs: stations and generic workplaces
+        jobs = []
+        for e in blds:
+            if e["status"] != "built":
+                continue
+            for a in e["anchors"]:
+                if a["k"] == "station":
+                    jobs.append({"key": e["key"], "station": a.get("station"), "prof": STATION_PROF.get(a.get("station"), "merchant"),
+                                 "anchor": a["p"], "owner_family": e.get("owner_family"), "store": e.get("store")})
+            for r in e.get("rooms", []):
+                prof = GENERIC_JOBS.get(r["n"])
+                if prof and not any(j["key"] == e["key"] and j["prof"] == prof for j in jobs):
+                    jobs.append({"key": e["key"], "station": None, "prof": prof, "anchor": [(r["x0"] + r["x1"]) // 2, r["y"], (r["z0"] + r["z1"]) // 2],
+                                 "owner_family": None, "store": e.get("store")})
+            if e.get("kind") == "field":
+                jobs.append({"key": e["key"], "station": None, "prof": "farmer", "anchor": e.get("door") or [e["x0"], e["y"] + 1, e["z0"]],
+                             "owner_family": None, "store": None})
+        # owners first (families named on the shop sign get their shop)
+        rng.shuffle(jobs)
+        jobs.sort(key=lambda j: 0 if j["owner_family"] else 1)
+        created = []
+        job_i = 0
+        hi = 0
+        while len(created) < target and hi < len(homes) + 4:
+            if hi < len(homes):
+                e, beds = homes[hi]
+            else:
+                e, beds = (homes[hi % len(homes)] if homes else (None, []))
+            hi += 1
+            fam = rng.choice(fams)
+            # the household: couple + children, a single adult, or elders
+            roll = rng.random()
+            members = []
+            if roll < 0.55:
+                a1 = clamp(rng.gauss(36, 10), 19, 70)
+                a2 = clamp(a1 + rng.gauss(0, 4), 18, 75)
+                members = [("f", a1, "parent"), ("m", a2, "parent")]
+                for k in range(rng.choice([0, 1, 1, 2, 2, 3])):
+                    ca = rng.uniform(0.5, max(1.0, min(a1, a2) - 18))
+                    members.append((rng.choice("mf"), ca, "child"))
+            elif roll < 0.8:
+                members = [(rng.choice("mf"), clamp(rng.gauss(30, 11), 18, 80), "single")]
+            else:
+                a1 = rng.uniform(58, 84)
+                members = [("f", a1, "parent"), ("m", a1 + rng.uniform(-3, 5), "parent")]
+            ids = []
+            for sex, age, role in members:
+                if len(created) >= target:
+                    break
+                job = None
+                if age >= 16 and role != "child":
+                    if job_i < len(jobs):
+                        job = jobs[job_i]
+                        job_i += 1
+                    elif rng.random() < 0.5:
+                        job = {"key": None, "station": None, "prof": rng.choice(["laborer", "builder", "farmer", "lumberjack", "fisher", "hunter"]),
+                               "anchor": None, "owner_family": None, "store": None}
+                last = (job or {}).get("owner_family") or fam
+                nid = self.new_id()
+                prof = job["prof"] if job else None
+                d = make_npc(rng, nid, t, hist, sex=sex, age=age, last=last, profession=prof)
+                d["sched"] = _sched_for(rng, prof, d["tags"])
+                if e is not None:
+                    bed = beds[len(ids) % len(beds)] if beds else None
+                    d["home"] = {"key": e["key"], "bed": bed["p"] if bed else None, "stand": bed.get("s") if bed else None}
+                if job:
+                    d["job"] = {"key": job["key"], "station": job["station"], "anchor": job["anchor"], "store": job["store"]}
+                    if job["key"] and job["station"]:
+                        be = reg.by_key.get(job["key"])
+                        if be is not None:
+                            a = reg.claim_station(be, job["station"], nid)
+                            if a is not None and not be.get("owner"):
+                                be["owner"] = nid
+                if e is not None:
+                    reg.claim(e["key"], nid, "resident")
+                    if not e.get("owner") and role in ("parent", "single"):
+                        e["owner"] = nid
+                d["loc"] = {"kind": "home", "key": e["key"] if e else None}
+                ids.append((nid, role, d))
+                created.append(d)
+            # family ties
+            parents = [x for x in ids if x[1] == "parent"]
+            kids = [x for x in ids if x[1] == "child"]
+            if len(parents) == 2:
+                p1, p2 = parents[0][2], parents[1][2]
+                p1["family"]["spouse"] = p2["id"]
+                p2["family"]["spouse"] = p1["id"]
+                for a_, b_ in ((p1, p2), (p2, p1)):
+                    a_.setdefault("mind", {}).setdefault("rel", {})[b_["id"]] = {"like": round(rng.uniform(0.3, 0.9), 3), "trust": 0.7,
+                                                                                  "attraction": round(rng.uniform(0.3, 0.8), 3),
+                                                                                  "romance": round(rng.uniform(0.45, 0.95), 3), "familiarity": 1.0,
+                                                                                  "fear": 0.0, "respect": 0.6, "kin": "spouse",
+                                                                                  "tags": ["love", "spouse"], "last": 0.0, "n": 50}
+                    a_["orientation"] = "hetero" if a_["sex"] != b_["sex"] else a_.get("orientation", "homo")
+            for k_id, _, kd in kids:
+                kd["last"] = parents[0][2]["last"] if parents else kd["last"]
+                kd["name"] = "%s %s" % (kd["first"], kd["last"])
+                for p_id, _, pd in parents:
+                    pd["family"]["children"].append(k_id)
+                    kd["family"]["mother" if pd["sex"] == "f" else "father"] = p_id
+                    for a_, b_, kin in ((pd, kd, "child"), (kd, pd, "mother" if pd["sex"] == "f" else "father")):
+                        a_.setdefault("mind", {}).setdefault("rel", {})[b_["id"]] = {"like": 0.7, "trust": 0.8, "attraction": 0.0, "romance": 0.0,
+                                                                                      "familiarity": 1.0, "fear": 0.0, "respect": 0.5, "kin": kin,
+                                                                                      "tags": ["family"], "last": 0.0, "n": 40}
+                kd["family"]["siblings"] = [x[0] for x in kids if x[0] != k_id]
+        for d in created:
+            self._register(d)
+            self._write(d)
+
+    def _scenario_npcs(self, hist):
+        """Pre-generated characters with backstories: nobles of the barony, a scheming villain and a traitor, a bank CEO."""
+        rng = random.Random(hash64(self.s.seed, "scenarios"))
+        s = self.s
+        reg = s.townreg
+        living = [t for t in s.towns if not t["destroyed"]]
+        caps = [t for t in living if t.get("capital") and t["culture"] in ("aurelian", "hearth", "stone", "frost", "sun")]
+        if caps:
+            cap = rng.choice(caps)
+            baron = self._special(rng, cap, hist, "noble", "baron", sex=rng.choice("mf"), age=rng.uniform(38, 62), tier=4)
+            baron["title"] = "Baron" if baron["sex"] == "m" else "Baroness"
+            baron["name"] = "%s %s %s" % (baron["title"], baron["first"], baron["last"])
+            baron["backstory"] += " Holder of the barony around %s, they demand tribute, labour and loyalty from the common folk." % cap["name"]
+            villain = self._special(rng, cap, hist, "noble", "villain", age=rng.uniform(30, 55), tier=3)
+            villain["backstory"] += " Behind a courteous smile, %s schemes to seize the barony from %s." % (villain["first"], baron["first"])
+            villain["tags"]["greedy"] = 0.9
+            villain["tags"]["secretive"] = 0.9
+            villain["stats"]["self_control"] = 0.8
+            villain.setdefault("mind", {}).setdefault("rel", {})[baron["id"]] = {"like": -0.7, "trust": 0.1, "attraction": 0.0, "romance": 0.0,
+                                                                                 "familiarity": 0.8, "fear": 0.1, "respect": 0.3, "kin": None,
+                                                                                 "tags": ["rival"], "last": 0.0, "n": 30}
+            traitor = self._special(rng, cap, hist, "guard", "traitor", age=rng.uniform(25, 45), tier=2)
+            traitor["backstory"] += " Sworn to protect %s, %s secretly takes coin from %s." % (baron["first"], traitor["first"], villain["first"])
+            for d in (baron, villain, traitor):
+                self._register(d)
+                self._write(d)
+            s.meta["scenario"] = {"barony": cap["id"], "baron": baron["id"], "villain": villain["id"], "traitor": traitor["id"]}
+        hq = None
+        for t in living:
+            for e in reg.buildings.get(t["id"], []):
+                if e.get("kind") == "bank_hq":
+                    hq = (t, e)
+                    break
+            if hq:
+                break
+        if hq is None:
+            banks = [(t, e) for t in living for e in reg.buildings.get(t["id"], []) if e.get("store") == "bank"]
+            hq = rng.choice(banks) if banks else None
+        if hq:
+            t, e = hq
+            ceo = self._special(rng, t, hist, "executive", "ceo", sex=rng.choice("mf"), age=rng.uniform(31, 48), tier=4)
+            ceo["backstory"] = ("%s %s became chief executive of %s in 2020, the youngest in the bank's history. Brilliant, guarded and "
+                                "lonelier than anyone suspects, %s works late in the executive suite at the top of the tower."
+                                % (ceo["first"], ceo["last"], e.get("name") or "the bank", ceo["first"]))
+            ceo["tags"]["romantic"] = max(0.5, ceo["tags"].get("romantic", 0))
+            for a in e["anchors"]:
+                if a["k"] == "station" and a.get("station") == "ceo_desk":
+                    ceo["job"] = {"key": e["key"], "station": "ceo_desk", "anchor": a["p"], "store": e.get("store")}
+                    a["owner"] = ceo["id"]
+            e["owner"] = ceo["id"]
+            ceo["sched"] = {"wake": 5.5, "bed": 23.5, "work": (7.0, 21.0)}
+            self._register(ceo)
+            self._write(ceo)
+            s.meta.setdefault("scenario", {})["ceo"] = ceo["id"]
+
+    def _special(self, rng, t, hist, prof, role, sex=None, age=None, tier=3):
+        nid = self.new_id()
+        d = make_npc(rng, nid, t, hist, sex=sex, age=age, profession=prof, wealth_tier=tier, role=role)
+        d["sched"] = _sched_for(rng, prof, d["tags"])
+        reg = self.s.townreg
+        homes = [e for e in reg.buildings.get(t["id"], []) if e.get("kind") in ("manor", "palace", "house", "apartment") and e["status"] == "built"]
+        homes.sort(key=lambda e: -(e.get("tier", 1) * 10 + e.get("beauty", 0)))
+        if homes:
+            e = homes[0]
+            beds = [a for a in e["anchors"] if a["k"] == "bed"]
+            d["home"] = {"key": e["key"], "bed": beds[0]["p"] if beds else None, "stand": beds[0].get("s") if beds else None}
+            reg.claim(e["key"], nid, "resident")
+        d["loc"] = {"kind": "home", "key": (d.get("home") or {}).get("key")}
+        return d
+
+    def create_party(self, town, player, rng):
+        """The player starts with a small party of adventurers (and a pet, handled by the creature manager)."""
+        hist = self.s.hist
+        party = []
+        roles = [("guard", {"courage": 0.8}), ("doctor", {}), ("hunter", {})]
+        for prof, boost in roles[:2 + (1 if rng.random() < 0.5 else 0)]:
+            nid = self.new_id()
+            d = make_npc(rng, nid, town, hist, age=rng.uniform(20, 40), profession=prof, wealth_tier=2, role="party")
+            d["stats"].update(boost)
+            d["sched"] = _sched_for(rng, prof, d["tags"])
+            d["party"] = True
+            d.setdefault("mind", {}).setdefault("rel", {})[player.id] = {"like": 0.55, "trust": 0.6, "attraction": 0.0, "romance": 0.0,
+                                                                         "familiarity": 0.6, "fear": 0.0, "respect": 0.5, "kin": None,
+                                                                         "tags": ["friend", "party"], "last": 0.0, "n": 10}
+            d["pos"] = [player.pos[0] + rng.uniform(-2, 2), player.pos[1], player.pos[2] + rng.uniform(-2, 2)]
+            d["loc"] = {"kind": "party", "key": None}
+            d["backstory"] += " They joined you on the road, swearing to see the journey through."
+            self._register(d)
+            self._write(d)
+            party.append(nid)
+        player.party = party
+        self.s.creatures.spawn_pet(player, rng)
+
+    # ================================================================== registry & files
+    def _summary(self, d):
+        tags = d.get("tags", {})
+        mind = d.get("mind") or {}
+        rel = mind.get("rel", {})
+        top = sorted(rel.items(), key=lambda kv: -(abs(kv[1].get("like", 0)) + kv[1].get("romance", 0)))[:12]
+        return {"id": d["id"], "name": d["name"], "first": d["first"], "town": d.get("town"), "sex": d["sex"], "age": d.get("age", 30),
+                "prof": d.get("profession"), "home": (d.get("home") or {}).get("key"), "job": (d.get("job") or {}).get("key"),
+                "alive": d.get("state") != "dead", "state": d.get("state", "background"), "loc": d.get("loc") or {"kind": "home", "key": None},
+                "wallet": d.get("wallet", 0.0), "tags": {k: tags.get(k, 0.0) for k in ("hardworking", "lazy", "outgoing", "greedy", "pious",
+                                                                                       "impulsive", "aggressive", "romantic", "adventurous",
+                                                                                       "community", "flirtatious", "kind", "shy")},
+                "sc": d.get("stats", {}).get("self_control", 0.5), "courage": d.get("stats", {}).get("courage", 0.5),
+                "loyal": d.get("values", {}).get("loyalty", 0.5), "orient": d.get("orientation", "hetero"),
+                "needs": {"hunger": 0.2, "thirst": 0.2, "energy": 0.8, "social": 0.6, "fun": 0.6, "affection": 0.6, "purpose": 0.6},
+                "rel": {k: [round(v.get("like", 0), 3), round(v.get("romance", 0), 3), round(v.get("attraction", 0), 3)] for k, v in top},
+                "partner": (d.get("family") or {}).get("spouse"), "preg": (d.get("body") or {}).get("pregnant"),
+                "kin": [x for x in [(d.get("family") or {}).get("mother"), (d.get("family") or {}).get("father")] if x] +
+                       list((d.get("family") or {}).get("children", [])) + list((d.get("family") or {}).get("siblings", [])),
+                "sched": d.get("sched"), "role": d.get("role"), "party": d.get("party", False), "fav": d.get("favorite", False),
+                "fert": d.get("phen", {}).get("health", {}).get("fertility", 0.5), "travel": None, "pos": d.get("pos"),
+                "culture": d.get("culture"), "wants_player": 0.0}
+
+    def _register(self, d):
+        sm = self._summary(d)
+        self.index[d["id"]] = sm
+        if sm["town"]:
+            self.by_town.setdefault(sm["town"], []).append(d["id"])
+
+    def _path(self, nid):
+        return os.path.join(self.dir, nid + ".json")
+
+    def _write(self, d):
+        dd = dict(d)
+        dd.pop("phen", None)  # recomputed from genome and age on load
+        tmp = self._path(d["id"]) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dd, f, separators=(",", ":"))
+        os.replace(tmp, self._path(d["id"]))
+
+    def load_record(self, nid):
+        if nid in self.active:
+            return self.active[nid].to_json()
+        try:
+            with open(self._path(nid), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def count(self):
+        return sum(1 for s in self.index.values() if s["alive"])
+
+    def save(self, full=False):
+        for n in list(self.active.values()):
+            n.d["habits"] = self.brains[n.id].to_json() if n.id in self.brains else n.d.get("habits")
+            self._write(n.to_json())
+        idx = {"next_id": self.next_id, "index": self.index, "stats": self.stats}
+        tmp = os.path.join(self.dir, "_index.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(idx, f, separators=(",", ":"))
+        os.replace(tmp, os.path.join(self.dir, "_index.json"))
+
+    def restore(self):
+        try:
+            with open(os.path.join(self.dir, "_index.json"), "r", encoding="utf-8") as f:
+                idx = json.load(f)
+        except (OSError, ValueError):
+            idx = {"index": {}}
+        self.index = idx.get("index", {})
+        self.next_id = idx.get("next_id", len(self.index) + 1)
+        self.stats.update(idx.get("stats", {}))
+        self.by_town = {}
+        for nid, sm in self.index.items():
+            if sm.get("town"):
+                self.by_town.setdefault(sm["town"], []).append(nid)
+            if sm.get("state") == "active":
+                sm["state"] = "background"
+
+    def shutdown(self):
+        if self.bg_pool:
+            try:
+                self.bg_pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                self.bg_pool.shutdown(wait=False)
+
+    # ================================================================== activation
+    def active_chunk_centers(self):
+        return [(int(n.pos[0]) >> 4, int(n.pos[2]) >> 4) for n in self.active.values() if n.d.get("party")]
+
+    def _spawn_pos(self, sm):
+        """Turn an abstract background location into a world position."""
+        reg = self.s.townreg
+        loc = sm.get("loc") or {}
+        kind = loc.get("kind")
+        if kind == "party" and sm.get("pos"):
+            return sm["pos"]
+        if kind in ("travel",) and sm.get("pos"):
+            return sm["pos"]
+        key = loc.get("key")
+        e = reg.by_key.get(key) if key else None
+        rec_home = sm.get("home")
+        if kind == "home" and rec_home:
+            e = reg.by_key.get(rec_home)
+        if kind == "work" and sm.get("job"):
+            e = reg.by_key.get(sm["job"])
+        if e is not None:
+            stands = [a.get("s") for a in e.get("anchors", []) if a.get("s")]
+            if kind == "home":
+                stands = [a.get("s") for a in e["anchors"] if a["k"] == "bed" and a.get("s")] or stands
+            if kind == "work":
+                stands = [a.get("s") for a in e["anchors"] if a["k"] in ("station", "counter") and a.get("s")] or stands
+            if stands:
+                st = self.rng.choice(stands)
+                return [st[0] + 0.5, st[1] + 0.02, st[2] + 0.5]
+            if e.get("outside"):
+                o = e["outside"]
+                return [o[0] + 0.5, o[1] + 0.02, o[2] + 0.5]
+        t = self.s.town_by_id.get(sm.get("town"))
+        if t:
+            x, y, z = reg.spawn_point(t)
+            return [x + self.rng.uniform(-3, 3) + 0.5, y + 0.02, z + self.rng.uniform(-3, 3) + 0.5]
+        return None
+
+    def _activation_pass(self):
+        p = self.s.player
+        px, pz = p.pos[0], p.pos[2]
+        cand = []
+        for t in self.s.towns:
+            if math.hypot(t["x"] - px, t["z"] - pz) > t["r"] * 1.3 + ACTIVE_RADIUS:
+                continue
+            for nid in self.by_town.get(t["id"], []):
+                sm = self.index.get(nid)
+                if not sm or not sm["alive"] or nid in self.active:
+                    continue
+                if sm.get("loc", {}).get("kind") == "travel" and sm.get("travel"):
+                    continue
+                pos = sm.get("pos") if sm.get("state") == "background" and sm.get("pos_valid") else None
+                if pos is None:
+                    e = self.s.townreg.by_key.get(sm.get("home") if sm["loc"].get("kind") == "home" else (sm["loc"].get("key") or sm.get("home") or ""))
+                    if e:
+                        pos = [(e["x0"] + e["x1"]) / 2.0, e["y"], (e["z0"] + e["z1"]) / 2.0]
+                    else:
+                        pos = [t["x"], 64, t["z"]]
+                d = math.hypot(pos[0] - px, pos[2] - pz)
+                if d < ACTIVE_RADIUS:
+                    cand.append((d, nid))
+        # party members and travellers arriving near the player
+        for nid in p.party:
+            if nid not in self.active and nid in self.index and self.index[nid]["alive"]:
+                cand.append((0.0, nid))
+        for nid, sm in self.index.items():
+            if sm.get("travel") and sm["travel"].get("to_player") and sm["alive"] and nid not in self.active:
+                tp = sm.get("pos")
+                if tp and math.hypot(tp[0] - px, tp[2] - pz) < ACTIVE_RADIUS:
+                    cand.append((1.0, nid))
+        cand.sort()
+        for d, nid in cand:
+            if len(self.active) >= MAX_ACTIVE:
+                break
+            self.activate(nid)
+
+    def activate(self, nid):
+        sm = self.index.get(nid)
+        if sm is None or nid in self.active:
+            return None
+        d = self.load_record(nid)
+        if d is None:
+            return None
+        pos = self._spawn_pos(sm)
+        if pos is None:
+            return None
+        cx, cz = int(pos[0]) >> 4, int(pos[2]) >> 4
+        if self.s.world.get_chunk(cx, cz) is None:
+            self.s.world.request(cx, cz)
+            return None
+        # apply background changes recorded in the summary
+        d["age"] = sm.get("age", d.get("age"))
+        d["wallet"] = sm.get("wallet", d.get("wallet", 0))
+        d["loc"] = sm.get("loc")
+        npc = NPC(d)
+        npc.refresh_phenotype()
+        for k in ("hunger", "thirst", "energy"):
+            if k in sm.get("needs", {}):
+                setattr(npc.body, k, sm["needs"][k])
+        for k in ("social", "fun", "affection", "purpose"):
+            if k in sm.get("needs", {}):
+                npc.mind.needs[k] = sm["needs"][k]
+        for oid, (lk, rm, at) in (sm.get("rel") or {}).items():
+            r = npc.mind.rel_of(oid)
+            r["like"], r["romance"], r["attraction"] = lk, rm, max(r.get("attraction", 0), at)
+        if sm.get("preg") and not npc.body.pregnant:
+            npc.body.pregnant = sm["preg"]
+        # land on a safe standable cell
+        cell = nav.nearest_standable(self.s.world, int(math.floor(pos[0])), int(math.floor(pos[1])), int(math.floor(pos[2])), 3)
+        if cell:
+            pos = [cell[0] + 0.5, (nav.surface(self.s.world, *cell) or cell[1]) + 0.01, cell[2] + 0.5]
+        npc.pos = pos
+        npc.state = "active"
+        first = not d.get("spawned")
+        if first:
+            d["spawned"] = self.s.clock.t
+        self.active[nid] = npc
+        self.brains[nid] = Brain(npc)
+        sm["state"] = "active"
+        self.stats["activated"] += 1
+        npc.closes_doors = npc.tags.get("neat", 0) > 0.2 or npc.tags.get("disciplined", 0) > 0.3
+        npc.next_think = self.s.clock.t + self.rng.uniform(0.1, 1.5)
+        return npc
+
+    def release(self, nid):
+        npc = self.active.pop(nid, None)
+        if npc is None:
+            return
+        br = self.brains.pop(nid, None)
+        if br:
+            br.finish(self, interrupted=True)
+            npc.d["habits"] = br.to_json()
+        npc.state = "background"
+        sm = self.index.get(nid)
+        e = self.s.townreg.building_at(npc.pos[0], npc.pos[2])
+        kind = "street"
+        if e is not None:
+            if e["key"] == sm.get("home"):
+                kind = "home"
+            elif e["key"] == sm.get("job"):
+                kind = "work"
+            else:
+                kind = "visit"
+        npc.d["loc"] = {"kind": kind if not npc.d.get("party") else "party", "key": e["key"] if e else None}
+        self._write(npc.to_json())
+        if sm is not None:
+            sm.update(self._summary(npc.d))
+            sm["needs"] = {"hunger": npc.body.hunger, "thirst": npc.body.thirst, "energy": npc.body.energy,
+                           "social": npc.mind.needs["social"], "fun": npc.mind.needs["fun"], "affection": npc.mind.needs["affection"],
+                           "purpose": npc.mind.needs["purpose"]}
+            sm["pos"] = list(npc.pos)
+            sm["pos_valid"] = True
+            sm["state"] = "background"
+        self.stats["released"] += 1
+
+    # ================================================================== main loop
+    def step(self, dt):
+        s = self.s
+        now = s.clock.t
+        self.timer += dt
+        self.swarm.step(dt)
+        if self.timer >= 1.0:
+            self.timer = 0.0
+            self._activation_pass()
+            p = s.player
+            for nid in list(self.active):
+                n = self.active[nid]
+                if n.d.get("party") and nid in p.party:
+                    continue
+                if math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2]) > RELEASE_RADIUS:
+                    self.release(nid)
+            self.noises = [x for x in self.noises if now - x.t < 6.0]
+            if now - self.light_t > 5:
+                self.light_cache = {}
+                self.light_t = now
+        gh = dt * s.clock.scale / 50.0
+        for nid, n in list(self.active.items()):
+            try:
+                self._update_npc(n, dt, gh, now)
+            except Exception:
+                traceback.print_exc()
+        self._background(dt)
+        while self.birth_q:
+            ev = self.birth_q.pop(0)
+            self._birth(ev)
+
+    def _update_npc(self, n, dt, gh, now):
+        if not n.alive:
+            if n.state != "dead":
+                self._death(n, n.body.cause_of_death or "unknown")
+            return
+        env = self.s.weather.env_at(n.pos)
+        env["warmth"] = C.outfit_warmth(n.outfit)
+        env["exertion"] = 0.75 if n.anim == "run" else (0.3 if n.anim in ("work", "hammer", "chop", "mine", "build", "farm") else 0.08)
+        if n.is_god():
+            n.body.hunger = n.body.thirst = 0.0
+            n.body.energy = max(n.body.energy, 0.5)
+        evs = n.body.tick(dt * self.s.clock.scale, env, gh)
+        for e in evs:
+            if e == "death":
+                self._death(n, n.body.cause_of_death)
+                return
+            if e == "faint":
+                self.say(n, None)
+                n.anim = "faint"
+            if e == "vomit":
+                n.anim = "vomit"
+                self.s.app.broadcast({"t": "fx", "kind": "vomit", "id": n.id})
+        n.mind.decay(dt)
+        # ageing (toggle: with ageing off people still grow up to 25, then stop)
+        if self.s.aging or n.age < 25.0:
+            n.age += dt * self.s.clock.scale / YEAR
+            if n.age >= 25.0 and not self.s.aging:
+                n.age = 25.0
+        if int(now) % 5 == 0 and int(now - dt) % 5 != 0:
+            ctx_flags = self._need_ctx(n)
+            n.mind.tick_needs(5 * self.s.clock.scale / 50.0, ctx_flags)
+            if n.body.pregnant and now >= n.body.pregnant.get("due", 1e18):
+                self.birth_q.append({"mother": n.id, "father": n.body.pregnant.get("father"), "t": now})
+                n.body.pregnant = None
+        if n.body.unconscious:
+            n.anim = "unconscious"
+            n.vel[0] = n.vel[2] = 0.0
+            p, v, og, _ = nav.move_entity(self.s.world, n.pos, n.vel, dt)
+            n.pos, n.vel, n.on_ground = p, v, og
+            return
+        # senses
+        if now >= n.next_perceive:
+            n.next_perceive = now + 0.35
+            self._perceive(n, now)
+        # touch sensations from the nervous system
+        if n.body.sensations:
+            sens, n.body.sensations = n.body.sensations, []
+            for ev in sens:
+                self._feel(n, ev, now)
+        br = self.brains.get(n.id)
+        if br is None:
+            return
+        if self.engaged.get(n.id, 0) > now:
+            # stopped to talk to the player: face them
+            n.look = ("ent", self.s.player.id)
+            dx, dz = self.s.player.pos[0] - n.pos[0], self.s.player.pos[2] - n.pos[2]
+            n.yaw = math.atan2(-dx, -dz)
+            n.vel[0] = n.vel[2] = 0.0
+            if n.anim in ("walk", "run"):
+                n.anim = "idle"
+        else:
+            if now >= n.next_think or br.interrupt:
+                n.next_think = now + self.rng.uniform(1.2, 2.5)
+                br.decide(self, force=bool(br.interrupt))
+                br.interrupt = None
+            br.step(self, dt)
+        if br.current is None or (br.current and br.current.mover is None and br.current.name not in ("sleep", "sit")):
+            # gravity when standing still
+            if not n.sitting and not n.sleeping:
+                n.vel[0] *= 0.5
+                n.vel[2] *= 0.5
+                p, v, og, _ = nav.move_entity(self.s.world, n.pos, n.vel, dt, h=nav.DUCK_H if n.crouch else nav.STAND_H)
+                if og and n.fall_start is not None:
+                    self._landed(n)
+                n.pos, n.vel, n.on_ground = p, v, og
+        if not n.on_ground and n.fall_start is None and n.vel[1] < -1:
+            n.fall_start = n.pos[1]
+        if n.on_ground and n.fall_start is not None:
+            self._landed(n)
+        n.expression = n.mind.expression()
+        # ducking when the ceiling is low
+        c = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
+        s_ = n.pos[1]
+        hr = nav.headroom(self.s.world, c[0], c[1], c[2], s_)
+        n.duck = hr < nav.STAND_H
+        if n.duck:
+            n.crouch = True
+        if n.speech and now - n.speech_t > 6:
+            n.speech = None
+
+    def _landed(self, n):
+        h = n.fall_start - n.pos[1] if n.fall_start is not None else 0
+        n.fall_start = None
+        if h > 3.5:
+            part = self.rng.choice(["l_shin", "r_shin", "l_foot", "r_foot", "l_thigh", "r_thigh"])
+            ev = n.body.hit(part, (h - 3.2) * 5.0, "fall", None, self.rng)
+            n.mind.feel("fear", 0.3, None, "I fell", None, self.s.clock.t)
+            self.shout(n, "Argh!", "scream")
+
+    def _need_ctx(self, n):
+        priv = self.privacy_of(n)
+        br = self.brains.get(n.id)
+        g = br.current.group if br and br.current else "idle"
+        others = [x for x in self.active.values() if x is not n and math.dist(x.pos, n.pos) < 4]
+        loved = any(n.mind.rel.get(o.id, {}).get("romance", 0) > 0.5 or n.mind.rel.get(o.id, {}).get("kin") for o in others)
+        env = self.s.weather.env_at(n.pos)
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        return {"extravert": n.tags.get("outgoing", 0) > 0.4, "socialising": g == "social", "leisure": g == "leisure", "working": g == "work",
+                "sitting": bool(n.sitting), "sleeping": n.sleeping, "cold": env.get("temp_c", 15) < 5, "wet": n.body.wet > 0.3,
+                "threat": bool(self.threat_of(n)), "with_loved": loved, "piety": n.tags.get("pious", 0), "praying": n.anim == "pray",
+                "beauty": e.get("beauty", 0.4) if e else 0.45, "private": priv in ("private", "home"),
+                "money_ok": clamp(n.wallet / 200.0)}
+
+    # ================================================================== perception
+    def _perceive(self, n, now):
+        w = self.s.world
+        eye = (n.pos[0], n.pos[1] + (1.25 if n.crouch else 1.62), n.pos[2])
+        daylight = self.s.clock.daylight()
+        light = P.light_at(w, n.pos, daylight, self.light_cache)
+        fov = 120.0
+        seen = []
+        p = self.s.player
+        # the player
+        targets = [(p.id, p.pos, "player")] + [(o.id, o.pos, "npc") for o in self.active.values() if o is not n]
+        for c in self.s.creatures.near(n.pos, 32):
+            targets.append((c.id, c.pos, "creature"))
+        aware = n.d.setdefault("aware", {})
+        for tid, tpos, kind in targets:
+            dd = math.dist(tpos, n.pos)
+            if dd > 48:
+                continue
+            tl = P.light_at(w, tpos, daylight, self.light_cache)
+            v, dist, ang = P.view_check(w, eye, n.yaw if n.look is None or n.look[0] != "ent" else self._look_yaw(n),
+                                        (tpos[0], tpos[1] + 1.6, tpos[2]), (tpos[0], tpos[1] + 1.1, tpos[2]), fov, 40.0, max(tl, light * 0.4))
+            if kind == "player":
+                stealth = (0.55 if p.crouch else 1.0) * (1.0 - p.skills.get("stealth", 0.15) * 0.4)
+                v *= stealth
+            prev = aware.get(tid, 0.0)
+            cur = clamp(prev + v * 1.4 - 0.15) if v > 0 else max(0.0, prev - 0.08)
+            aware[tid] = round(cur, 3)
+            if cur >= 0.6 and v > 0:
+                seen.append(self._percept(n, tid, tpos, kind, dist))
+        # bodies and items
+        for e in self.s.entities.near(n.pos, 14):
+            seen.append({"kind": "item", "id": e.id, "pos": e.pos, "item": e.item, "owner": e.owner})
+        n.percepts = seen
+        appraise_sight(n, [x for x in seen if x["kind"] in ("person", "weapon_aimed", "corpse", "fire", "beauty")], now)
+        # hearing: directional, louder for the anxious and at night
+        sens = 1.0 + n.tags.get("anxious", 0) * 0.4 + n.mind.stress * 0.5 + (0.35 if self.s.clock.is_night() else 0.0)
+        heard = []
+        for nz in self.noises:
+            if nz.src == n.id or now - nz.t > 3.0:
+                continue
+            lvl, yaw, d = P.hear(w, eye, nz, sens)
+            if lvl > 0.08:
+                heard.append((nz.pos, lvl, nz.kind, nz.src, yaw))
+                if nz.kind in ("gunshot", "scream", "explosion"):
+                    n.mind.feel("fear", 0.35 * lvl * (1.2 - n.stats.get("courage", 0.5)), nz.src, "I heard a %s" % nz.kind, None, now)
+                    br = self.brains.get(n.id)
+                    if br:
+                        br.interrupt = "noise"
+                elif nz.kind == "footsteps" and self.s.clock.is_night() and n.mind.stress > 0.3:
+                    n.mind.feel("anxiety", 0.1 * lvl, nz.src, "footsteps in the dark", None, now)
+                if lvl > 0.3 and n.look is None:
+                    n.look = ("pos", (nz.pos[0], nz.pos[1] + 1.5, nz.pos[2]))
+        n.heard = heard[-6:]
+        # self-awareness: what am I wearing, and where am I?
+        expo = n.modesty_exposure()
+        priv = self.privacy_of(n)
+        if expo > 0.25 and priv in ("outdoors", "public", "staff"):
+            watchers = self.observers(n)
+            mod = n.values.get("modesty", 0.5)
+            n.mind.feel("shame", 0.06 * expo * (0.4 + mod) * (1 + watchers * 0.5), None,
+                        "I'm %s in public" % ("practically naked" if expo > 0.6 else "not properly dressed"), priv, now)
+            n.mind.feel("embarrassment", 0.05 * expo * (0.5 + mod), None, "people can see me like this", priv, now)
+        n.debug["light"] = round(light, 2)
+
+    def _look_yaw(self, n):
+        tgt = n.look[1] if n.look else None
+        p = self.entity_pos(tgt) if tgt else None
+        if not p:
+            return n.yaw
+        return math.atan2(-(p[0] - n.pos[0]), -(p[2] - n.pos[2]))
+
+    def _percept(self, n, tid, tpos, kind, dist):
+        if kind == "creature":
+            c = self.s.creatures.get(tid)
+            return {"kind": "creature", "id": tid, "pos": tpos, "dist": dist, "hostile": bool(c and c.hostile),
+                    "species": c.species if c else None}
+        if tid == self.s.player.id:
+            p = self.s.player
+            aimed = False
+            if p.armed() > 0 and p.weapon_drawn:
+                fx, fz = -math.sin(p.yaw), -math.cos(p.yaw)
+                dx, dz = n.pos[0] - p.pos[0], n.pos[2] - p.pos[2]
+                d = math.hypot(dx, dz) or 1
+                aimed = (dx * fx + dz * fz) / d > 0.97 and d < 30
+            if aimed:
+                return {"kind": "weapon_aimed", "id": p.id, "name": p.name, "pos": tpos, "dist": dist}
+            tid_town = self.s.townreg.town_at(n.pos[0], n.pos[2])
+            st = p.standing(tid_town["id"]) if tid_town else "stranger"
+            return {"kind": "person", "id": p.id, "name": p.name, "pos": tpos, "dist": dist, "immodest": p.modesty(),
+                    "public": self.privacy_of(n) in ("outdoors", "public"), "armed": p.armed() > 0 and p.weapon_drawn,
+                    "hostile_rep": st in ("hated", "hunted"), "player": True}
+        o = self.active.get(tid)
+        if o is None:
+            return {"kind": "person", "id": tid, "pos": tpos, "dist": dist}
+        if not o.alive:
+            r = n.mind.rel.get(tid, {})
+            return {"kind": "corpse", "id": tid, "name": o.name, "pos": tpos, "dist": dist, "kin": bool(r.get("kin")),
+                    "loved": r.get("romance", 0) > 0.4 or r.get("like", 0) > 0.6}
+        return {"kind": "person", "id": tid, "name": o.d["first"], "pos": tpos, "dist": dist, "immodest": o.modesty_exposure(),
+                "public": self.privacy_of(o) in ("outdoors", "public"), "armed": bool(o.combat), "hostile_rep": False}
+
+    def _feel(self, n, ev, now):
+        src = ev.get("source")
+        toucher = None
+        if src == self.s.player.id:
+            toucher = {"id": src, "name": self.s.player.name}
+        elif src in self.active:
+            toucher = {"id": src, "name": self.active[src].d["first"]}
+        priv = self.privacy_of(n)
+        reaction, inten = appraise_touch(n, ev, toucher, priv, now)
+        n.debug["last_touch"] = {"part": ev["part"], "kind": ev["kind"], "reaction": reaction, "src": src, "where": priv}
+        br = self.brains.get(n.id)
+        if reaction == "violated":
+            line = self.rng.choice(["Don't touch me!", "Get your hands off me!", "How dare you!", "What do you think you're doing?!"])
+            self.say(n, line)
+            if src == self.s.player.id:
+                town = self.s.townreg.town_at(n.pos[0], n.pos[2])
+                self.s.player.add_rep([town["id"] if town else None], -6.0, "thug", 0.15)
+                self.witness(n.pos, "assault", src, n.id)
+            if br:
+                anger = n.mind.emotions.get("anger", 0)
+                if anger > n.stats.get("self_control", 0.5) + 0.1 and n.stats.get("courage", 0.5) > 0.45 and src:
+                    br.switch(A.Fight(target=src), self)
+                else:
+                    br.switch(A.Flee(threat=src) if src else A.Hide(reason="fear"), self)
+        elif reaction == "pain" and br and src:
+            if n.mind.emotions.get("anger", 0) > n.stats.get("self_control", 0.5) and n.stats.get("courage", 0.5) > 0.4:
+                br.switch(A.Fight(target=src), self)
+            else:
+                br.switch(A.Flee(threat=src), self)
+        elif reaction == "welcome":
+            n.expression = ("smitten", 0.6)
+
+    # ================================================================== noises & witnesses
+    def hear_noise(self, pos, loud, kind, src):
+        self.noises.append(P.Noise(pos, loud, kind, src, self.s.clock.t))
+        if len(self.noises) > 120:
+            self.noises = self.noises[-120:]
+
+    def hear_speech(self, src, pos, text):
+        self.hear_noise(pos, 1.0, "voice", src)
+        best = None
+        for n in self.active.values():
+            d = math.dist(n.pos, pos)
+            if d < 8 and n.alive and not n.body.unconscious:
+                if best is None or d < best[0]:
+                    best = (d, n)
+        if best:
+            self.player_talk(best[1], text, None)
+
+    def witness(self, pos, crime, culprit, victim):
+        """Everyone who can see the place reacts: fear, anger, reputation, guards respond."""
+        now = self.s.clock.t
+        for n in self.active.values():
+            if n.id in (culprit, victim) or not n.alive:
+                continue
+            if math.dist(n.pos, pos) > 24:
+                continue
+            eye = (n.pos[0], n.pos[1] + 1.6, n.pos[2])
+            v = P.raycast_visibility(self.s.world, eye, (pos[0], pos[1] + 1.2, pos[2]))
+            if v < 0.2:
+                continue
+            n.mind.feel("fear" if n.stats.get("courage", 0.5) < 0.5 else "anger", 0.3, culprit, "I saw a %s" % crime, None, now)
+            n.mind.adjust(culprit, like=-0.2, trust=-0.3)
+            n.mind.remember(now, "witness", "I saw %s commit %s" % (self.name_of(culprit), crime), culprit, None, -0.6, 0.7)
+            if n.profession in ("guard", "soldier") and n.id in self.brains:
+                self.brains[n.id].switch(A.Fight(target=culprit), self)
+        if culprit == self.s.player.id:
+            town = self.s.townreg.town_at(pos[0], pos[2])
+            tag = {"theft": "thief", "assault": "thug", "murder": "murderer"}.get(crime, "enemy")
+            self.s.player.add_rep([town["id"] if town else None, (town or {}).get("civ")], {"theft": -4, "assault": -8, "murder": -30}.get(crime, -5), tag, 0.2)
+
+    def witness_theft(self, thief, owner, item, pos):
+        self.witness(pos, "theft", thief, owner)
+
+    # ================================================================== context API used by actions / brain / social
+    @property
+    def world(self):
+        return self.s.world
+
+    @property
+    def time_scale(self):
+        return self.s.clock.scale
+
+    def now(self):
+        return self.s.clock.t
+
+    def hour(self):
+        return self.s.clock.hour
+
+    def day(self):
+        return self.s.clock.day
+
+    def time_of_day(self):
+        return self.s.clock.time_of_day
+
+    def is_night(self):
+        return self.s.clock.is_night()
+
+    def tod_word(self):
+        h = self.s.clock.hour
+        return "morning" if 5 <= h < 12 else "afternoon" if h < 18 else "evening"
+
+    def weather_here(self, n):
+        return self.s.weather.env_at(n.pos)
+
+    def weather_word(self, n):
+        return self.s.weather.describe(self.s.weather.sample(n.pos[0], n.pos[2])).lower()
+
+    def llm_ok(self):
+        return self.s.app.settings.get("llm", {}).get("enabled", True) and self.s.app.llm.available is not False
+
+    def name_of(self, eid):
+        if eid is None:
+            return "someone"
+        if eid == self.s.player.id:
+            return self.s.player.name
+        n = self.active.get(eid)
+        if n:
+            return n.d["first"]
+        sm = self.index.get(eid)
+        if sm:
+            return sm["first"]
+        c = self.s.creatures.get(eid)
+        return c.label() if c else "someone"
+
+    def entity_pos(self, eid):
+        if eid is None:
+            return None
+        if eid == self.s.player.id:
+            return self.s.player.pos
+        n = self.active.get(eid)
+        if n:
+            return n.pos
+        c = self.s.creatures.get(eid)
+        return c.pos if c else None
+
+    def entity_alive(self, eid):
+        if eid == self.s.player.id:
+            return self.s.player.body.alive
+        n = self.active.get(eid)
+        if n:
+            return n.alive
+        c = self.s.creatures.get(eid)
+        return bool(c and c.alive)
+
+    def item_pos(self, eid):
+        e = self.s.entities.items.get(eid)
+        return e.pos if e else None
+
+    def location_kind(self, n):
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        if e is None:
+            return "outdoors"
+        sm = self.index.get(n.id, {})
+        if e["key"] == sm.get("home"):
+            return "home"
+        if e["key"] == sm.get("job"):
+            return "work"
+        return e.get("store") or e.get("kind") or "building"
+
+    def privacy_of(self, n):
+        return self.s.townreg.privacy_at(n.pos[0], n.pos[1], n.pos[2])
+
+    def place_desc(self, n):
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        if e is None:
+            t = self.s.townreg.town_at(n.pos[0], n.pos[2])
+            return "the streets of %s" % t["name"] if t else "the wilderness"
+        return e.get("name") or e.get("label") or e.get("kind", "a building")
+
+    def town_name(self, n):
+        t = self.s.town_by_id.get(n.town)
+        return t["name"] if t else "these lands"
+
+    def town_blurb(self, n):
+        t = self.s.town_by_id.get(n.town)
+        if not t:
+            return "Just a place like any other."
+        lore = [self.s.hist.events[i]["text"] for i in t.get("events", [])[-3:] if 0 <= i < len(self.s.hist.events)]
+        civ = self.s.hist.civ(t.get("civ"))
+        line = "%s was founded in %s%s." % (t["name"], t.get("founded") or "the old days", (" and belongs to " + civ["name"]) if civ else "")
+        if lore:
+            line += " " + self.rng.choice(lore)
+        return line
+
+    def job_place(self, n):
+        j = n.d.get("job") or {}
+        e = self.s.townreg.by_key.get(j.get("key")) if j else None
+        return (e.get("label") or e.get("kind") or "shop").lower() if e else "workshop"
+
+    def project_word(self, n):
+        st = self.s.townreg.state.get(n.town, {})
+        if st.get("projects"):
+            return st["projects"][0].get("kind", "building")
+        return "house"
+
+    def news_word(self, n):
+        evs = self.s.director.recent_news() if hasattr(self.s, "director") else []
+        return evs[-1] if evs else "the harvest will be good this year"
+
+    def company_word(self):
+        comps = self.s.economy.companies
+        return comps[self.rng.randrange(len(comps))]["name"] if comps else "bank"
+
+    def gossip_about(self, a, b):
+        third = None
+        for m in reversed(a.mind.memories):
+            if m.get("who") and m["who"] not in (a.id, b.id if b else None):
+                third = self.name_of(m["who"])
+                return third, m["text"] + "."
+        sm_ids = self.by_town.get(a.town, [])
+        if sm_ids:
+            oid = self.rng.choice(sm_ids)
+            if oid not in (a.id, b.id if b else None):
+                sm = self.index[oid]
+                return sm["first"], self.rng.choice(["They've been spending a lot at the tavern.", "I hear they're sweet on someone.",
+                                                     "Business isn't going well for them.", "They came into some money recently.",
+                                                     "They've been seen sneaking out at night."])
+        return None, None
+
+    def attraction(self, a, b):
+        return persona_attraction(a.attraction_view(), b.attraction_view())
+
+    def attraction_to_player(self, n):
+        p = self.s.player
+        r = n.mind.rel.get(p.id, {})
+        return max(r.get("attraction", 0), 0.35 + (p.skills.get("speech", 0.15) * 0.2) - C.modesty_state(p.outfit) * 0.3)
+
+    def taken(self, n):
+        sp = (n.d.get("family") or {}).get("spouse")
+        return bool(sp and self.index.get(sp, {}).get("alive"))
+
+    def related(self, a, b):
+        fa, fb = a.d.get("family") or {}, b.d.get("family") or {}
+        kin_a = {fa.get("mother"), fa.get("father")} | set(fa.get("children", [])) | set(fa.get("siblings", []))
+        kin_b = {fb.get("mother"), fb.get("father")}
+        return b.id in kin_a or a.id in (set(fb.get("children", [])) | set(fb.get("siblings", []))) or bool(kin_a & kin_b - {None})
+
+    def observers(self, n, exclude=()):
+        cnt = 0
+        for o in self.active.values():
+            if o is n or o.id in exclude or not o.alive or o.sleeping:
+                continue
+            if math.dist(o.pos, n.pos) < 18:
+                v = P.raycast_visibility(self.s.world, (o.pos[0], o.pos[1] + 1.6, o.pos[2]), (n.pos[0], n.pos[1] + 1.2, n.pos[2]))
+                if v > 0.3:
+                    cnt += 1
+        p = self.s.player
+        if p.id not in exclude and math.dist(p.pos, n.pos) < 18:
+            v = P.raycast_visibility(self.s.world, (p.pos[0], p.pos[1] + 1.6, p.pos[2]), (n.pos[0], n.pos[1] + 1.2, n.pos[2]))
+            if v > 0.3:
+                cnt += 1
+        return cnt
+
+    def guards_near(self, n):
+        return any(o.profession in ("guard", "soldier") and math.dist(o.pos, n.pos) < 20 for o in self.active.values() if o is not n)
+
+    def threat_of(self, n):
+        best = None
+        for pc in n.percepts:
+            if pc["kind"] == "weapon_aimed":
+                return pc["id"]
+            if pc["kind"] == "creature" and pc.get("hostile") and pc["dist"] < 16:
+                best = pc["id"]
+            if pc["kind"] == "person" and pc.get("armed") and n.mind.rel.get(pc["id"], {}).get("like", 0) < -0.3:
+                best = best or pc["id"]
+        if n.combat:
+            return n.combat
+        fear_src = n.mind.sources.get("fear") or []
+        for s in reversed(fear_src):
+            if s.get("src") and self.entity_pos(s["src"]) and math.dist(self.entity_pos(s["src"]), n.pos) < 20 and self.s.clock.t - s["t"] < 30:
+                return s["src"]
+        return best
+
+    def grudge_target(self, n):
+        for pc in n.percepts:
+            if pc["kind"] == "person" and pc["dist"] < 10:
+                r = n.mind.rel.get(pc["id"])
+                if r and r["like"] < -0.45:
+                    return pc["id"]
+        return None
+
+    def shame_pressure(self, n):
+        expo = n.modesty_exposure()
+        if expo < 0.2:
+            return 0.0
+        priv = self.privacy_of(n)
+        if priv in ("private", "home"):
+            return 0.0
+        return clamp(n.mind.emotions.get("shame", 0) + expo * n.values.get("modesty", 0.5) * 0.6)
+
+    def stuck_high(self, n):
+        if not n.on_ground or n.d.get("party"):
+            return None
+        c = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
+        # if no path of at most 1-block steps leads down within a small area, we are stuck up here
+        down = None
+        for dy in range(1, 24):
+            v = self.s.world.get(c[0], c[1] - dy, c[2])
+            if v and B.SOLID[v]:
+                down = dy - 1
+                break
+        if down is None or down < 4:
+            return None
+        if n.d.get("stuck_check_t", 0) > self.now():
+            return None
+        n.d["stuck_check_t"] = self.now() + 20
+        goal = (c[0], c[1] - down, c[2])
+        path = nav.find_path(self.s.world, c, goal, max_nodes=800, near=1.5)
+        return None if path else float(down)
+
+    def recent_noise(self, n):
+        if not n.heard:
+            return None
+        pos, lvl, kind, src, yaw = max(n.heard, key=lambda h: h[1])
+        if kind in ("voice", "music", "thunder"):
+            return None
+        return (pos, lvl, kind)
+
+    # -- homes, food, fixtures ----------------------------------------------------------
+    def _home(self, n):
+        h = n.d.get("home") or {}
+        return self.s.townreg.by_key.get(h.get("key")) if h.get("key") else None
+
+    def _anchors(self, e, kinds):
+        return [a for a in (e or {}).get("anchors", []) if a["k"] in kinds]
+
+    def my_bed(self, n):
+        h = n.d.get("home") or {}
+        if not h.get("bed"):
+            return None
+        e = self._home(n)
+        for a in self._anchors(e, ("bed",)):
+            if a["p"] == h["bed"]:
+                return a
+        beds = self._anchors(e, ("bed",))
+        return beds[0] if beds else None
+
+    def home_stand(self, n):
+        e = self._home(n)
+        if e and e.get("outside"):
+            return tuple(e["door"]) if e.get("door") else tuple(e["outside"])
+        return None
+
+    def home_pantry(self, n):
+        e = self._home(n)
+        for a in self._anchors(e, ("pantry", "storage", "counter_k")):
+            tile = self.s.world.get_tile(*a["p"])
+            if tile is None or any(it and (I.get(it["k"]) or {}).get("food") for it in tile.get("inv") or []):
+                return a
+        return None
+
+    def home_storage(self, n):
+        st = self._anchors(self._home(n), ("storage",))
+        return st[0] if st else None
+
+    def my_wardrobe(self, n):
+        w = self._anchors(self._home(n), ("wardrobe",))
+        return w[0] if w else None
+
+    def find_fixture(self, n, kind):
+        f = self._anchors(self._home(n), (kind,))
+        if f:
+            return f[0]
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        f = self._anchors(e, (kind,)) if e and e.get("store") in ("tavern", "eatery", "clinic") else []
+        return f[0] if f else None
+
+    def find_water(self, n):
+        t = self.s.town_by_id.get(n.town)
+        best = None
+        for e in self.s.townreg.buildings.get(n.town, []):
+            for a in e.get("anchors", []):
+                if a["k"] in ("water_source", "sink"):
+                    if a["k"] == "sink" and e["key"] != (n.d.get("home") or {}).get("key"):
+                        continue
+                    d = math.dist(a["p"], n.pos)
+                    if best is None or d < best[0]:
+                        best = (d, a)
+        return best[1] if best else None
+
+    def best_food(self, n, drink=False):
+        best = None
+        for i, s in enumerate(n.inv.slots):
+            if not s or s.get("fav"):
+                continue
+            d = I.get(s["k"])
+            f = d.get("food") if d else None
+            if not f:
+                continue
+            if drink:
+                if f.get("hydration", 0) <= 3 or f.get("alcohol", 0) > 0.1 and n.tags.get("impulsive", 0) < 0.5:
+                    continue
+                score = f["hydration"]
+            else:
+                if "raw" in d["tags"] or f.get("nutrition", 0) < 2:
+                    continue
+                score = f["nutrition"]
+            if best is None or score > best[0]:
+                best = (score, i)
+        return best[1] if best else None
+
+    def take_from_storage(self, n, anchor, pred, k):
+        tile = self.s.world.get_tile(*anchor["p"])
+        if tile is None:
+            # an uninitialised household pantry: the household's own supply
+            if anchor["k"] in ("pantry", "storage", "counter_k"):
+                n.inv.add(I.make(self.rng.choice(["bread", "cheddar", "apple", "porridge", "baked_potato"]), 1))
+                return True
+            return False
+        inv = tile.setdefault("inv", [])
+        got = 0
+        for i, it in enumerate(inv):
+            if it and pred(it) and got < k:
+                take = dict(it)
+                take["n"] = 1
+                if n.inv.add(take) is None:
+                    it["n"] -= 1
+                    got += 1
+                    if it["n"] <= 0:
+                        inv[i] = None
+        if got:
+            self.s.world.set_tile(*anchor["p"], tile)
+        return got > 0
+
+    def put_in_storage(self, n, anchor):
+        tile = self.s.world.get_tile(*anchor["p"])
+        if tile is None:
+            tile = {"type": "chest", "inv": [None] * 27, "owner": n.id}
+        inv = tile.setdefault("inv", [None] * 27)
+        for i, s in enumerate(n.inv.slots):
+            if s and not s.get("fav") and not (I.get(s["k"]) or {}).get("food") and (I.get(s["k"]) or {}).get("cat") not in ("weapon", "tool"):
+                for j in range(len(inv)):
+                    if inv[j] is None:
+                        inv[j] = s
+                        n.inv.slots[i] = None
+                        break
+        self.s.world.set_tile(*anchor["p"], tile)
+
+    def find_vendor(self, n, want):
+        """Nearest open shop selling what we want: (building key, counter/stall anchor)."""
+        t = n.town
+        best = None
+        types = {"food": ("bakery", "greengrocer", "butchery", "eatery", "general_store", "market_hall", "fish_market", "creamery", "tavern"),
+                 "drink": ("tavern", "brewery", "eatery"), "clothes": ("clothier", "boutique", "pawnshop")}.get(want, ())
+        for e in self.s.townreg.buildings.get(t, []):
+            st = e.get("store") or ("market_hall" if e.get("kind") in ("market_hall", "plaza") else None)
+            if st not in types or e["status"] != "built":
+                continue
+            anchors = [a for a in e["anchors"] if a["k"] in ("counter", "station") and (a.get("c") or a.get("s"))]
+            if not anchors:
+                continue
+            d = math.dist([(e["x0"] + e["x1"]) / 2.0, e["y"], (e["z0"] + e["z1"]) / 2.0], n.pos)
+            if best is None or d < best[0]:
+                best = (d, e["key"], anchors[0])
+        return (best[1], best[2]) if best else None
+
+    def npc_buy(self, n, key, want):
+        return self.s.economy.npc_buy(n, key, want)
+
+    def pay_building(self, key, amount):
+        if key:
+            st = self.s.economy.store(key)
+            if st:
+                st["cash"] += amount
+
+    def produce(self, n, anchor, dt):
+        inst = self.s.economy.produce(n, anchor, dt)
+        if inst and self.rng.random() < 0.3:
+            n.mind.feel("pride", 0.05, None, "made a fine %s" % I.name_of(inst).lower(), None, self.now())
+
+    def set_vendor(self, n, key, on):
+        if not key:
+            return
+        if on:
+            self.vendors[key] = n.id
+            st = self.s.economy.store(key)
+            if st:
+                st["vendor"] = n.id
+        elif self.vendors.get(key) == n.id:
+            self.vendors.pop(key, None)
+            st = self.s.economy.store(key)
+            if st:
+                st["vendor"] = None
+
+    def job_target(self, n):
+        j = n.d.get("job") or {}
+        prof = n.profession
+        if not j and not prof:
+            return None
+        e = self.s.townreg.by_key.get(j.get("key")) if j.get("key") else None
+        if prof == "farmer":
+            field = None
+            for be in self.s.townreg.buildings.get(n.town, []):
+                if be.get("kind") == "field":
+                    fa = [a for a in be["anchors"] if a["k"] == "field"]
+                    if fa:
+                        if field is None or math.dist(fa[0]["p"], n.pos) < math.dist(field["p"], n.pos):
+                            field = fa[0]
+            if field:
+                return (A.Farm, {"field": field})
+        if prof in ("lumberjack",):
+            return (A.Gather, {"kind": "wood"})
+        if prof in ("miner",):
+            return (A.Gather, {"kind": "ore"})
+        if e is None:
+            return None
+        if j.get("station"):
+            for a in e["anchors"]:
+                if a["k"] == "station" and a.get("station") == j["station"] and a.get("owner") in (None, n.id):
+                    a["owner"] = n.id
+                    if e.get("store") and any(x["k"] == "counter" for x in e["anchors"]) and self.rng.random() < 0.5:
+                        counter = [x for x in e["anchors"] if x["k"] == "counter"][0]
+                        return (A.Vend, {"anchor": counter, "building": e["key"]})
+                    if a.get("stall"):
+                        return (A.Vend, {"anchor": a, "building": e["key"]})
+                    return (A.Work, {"anchor": a})
+        if prof in ("guard", "soldier"):
+            return (A.Wander, {})
+        counters = [x for x in e["anchors"] if x["k"] in ("counter", "desk", "reception")]
+        if counters:
+            return (A.Vend, {"anchor": counters[0], "building": e["key"]})
+        return None
+
+    def wants_work_outfit(self, n):
+        wd = (n.d.get("wardrobe") or {}).get("work")
+        if not wd:
+            return False
+        return any(n.outfit.get(k, {}).get("name") != v.get("name") for k, v in wd.items())
+
+    def outfit_mismatch(self, n, sch):
+        wd = n.d.get("wardrobe") or {}
+        cur = n.outfit
+        if not wd:
+            return None
+        def same(o):
+            return o and all(cur.get(k, {}).get("name") == v.get("name") for k, v in o.items())
+        care = 0.35 + n.tags.get("neat", 0) * 0.3 + n.tags.get("professional", 0) * 0.3 - n.tags.get("lazy", 0) * 0.2
+        if sch["working"] and wd.get("work") and not same(wd["work"]) and n.profession:
+            return (care * 0.8, "work", "I should put on my work clothes")
+        if not sch["working"] and not sch["night"] and wd.get("work") and same(wd["work"]) and wd.get("casual") and not same(wd["casual"]):
+            return (care * 0.45, "casual", "Work's done - time to change")
+        env = self.s.weather.env_at(n.pos)
+        if env.get("temp_c", 15) < 4 and C.outfit_warmth(cur) < 1.6 and wd.get("extra"):
+            return (0.5, "warm", "It's freezing; I need something warmer")
+        if n.modesty_exposure() > 0.2:
+            return (0.9, "casual", "I need to get dressed")
+        return None
+
+    def change_outfit(self, n, kind):
+        wd = n.d.setdefault("wardrobe", {})
+        if kind == "sleep":
+            keep = {k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}
+            stored = {k: v for k, v in n.outfit.items() if k not in keep}
+            wd["_day"] = stored
+            n.outfit = keep or n.outfit
+            return
+        if kind == "warm":
+            for g in wd.get("extra", []):
+                n.outfit[g["slot"]] = g
+            return
+        src = wd.get(kind) or wd.get("_day") or wd.get("casual")
+        if src:
+            n.outfit = dict(src)
+            if kind == "work":
+                n.d["dressed_for"] = "work"
+            else:
+                n.d["dressed_for"] = "casual"
+        self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
+
+    def cover_up(self, n):
+        if n.modesty_exposure() > 0.2:
+            wd = n.d.get("wardrobe") or {}
+            src = wd.get("casual") or wd.get("work")
+            inv_cloth = [i for i, s in enumerate(n.inv.slots) if s and s["k"].startswith("cloth:")]
+            for i in inv_cloth:
+                g = n.inv.slots[i]
+                if g.get("slot") and g["slot"] not in n.outfit:
+                    n.outfit[g["slot"]] = g
+                    n.inv.slots[i] = None
+            if self.privacy_of(n) in ("private", "home") and src:
+                n.outfit = dict(src)
+            self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
+
+    def safe_spot(self, n):
+        e = self._home(n)
+        if e:
+            for a in e["anchors"]:
+                if a["k"] in ("bed", "bath", "wardrobe") and a.get("s"):
+                    return tuple(a["s"])
+        # otherwise: the nearest standable cell out of everybody's sight
+        c = (int(n.pos[0]), int(n.pos[1]), int(n.pos[2]))
+        for r in (6, 10, 14):
+            for _ in range(10):
+                cell = nav.nearest_standable(self.s.world, c[0] + self.rng.randint(-r, r), c[1], c[2] + self.rng.randint(-r, r), 2)
+                if cell and self.observers_at(cell, n) == 0:
+                    return cell
+        return None
+
+    def observers_at(self, cell, n):
+        cnt = 0
+        for o in list(self.active.values()) + [self.s.player]:
+            if o is n:
+                continue
+            pos = o.pos
+            if math.dist(pos, cell) < 18 and P.raycast_visibility(self.s.world, (pos[0], pos[1] + 1.6, pos[2]), (cell[0] + 0.5, cell[1] + 1.0, cell[2] + 0.5)) > 0.3:
+                cnt += 1
+        return cnt
+
+    def privacy_ok(self, n, cell):
+        priv = self.s.townreg.privacy_at(cell[0], cell[1], cell[2])
+        if priv in ("private", "home", "staff"):
+            e = self.s.townreg.building_at(cell[0], cell[2])
+            return e is not None and (e["key"] == (n.d.get("home") or {}).get("key") or e["key"] == (n.d.get("job") or {}).get("key"))
+        return True
+
+    def path_cost(self, n):
+        reg = self.s.townreg
+        home = (n.d.get("home") or {}).get("key")
+        job = (n.d.get("job") or {}).get("key")
+        cache = {}
+
+        def cost(x, y, z):
+            key = (x >> 1, z >> 1)
+            c = cache.get(key)
+            if c is None:
+                e = reg.building_at(x, z)
+                if e is None or e["key"] in (home, job):
+                    c = 0.0
+                else:
+                    priv = reg.privacy_at(x, y, z)
+                    c = {"private": 40.0, "home": 10.0, "staff": 6.0}.get(priv, 0.0)
+                cache[key] = c
+            return c
+        return cost
+
+    def on_door(self, x, y, z, opened):
+        self.hear_noise((x + 0.5, y, z + 0.5), 0.6, "door", None)
+
+    def stand_near(self, p):
+        c = nav.nearest_standable(self.s.world, p[0], p[1], p[2], 2)
+        return list(c) if c else None
+
+    # -- leisure ---------------------------------------------------------------
+    def leisure_options(self, n):
+        out = []
+        interests = n.d.get("interests", {})
+        tav = self.find_seat(n, "tavern")
+        if tav and n.age >= 16:
+            mul = 0.8 + interests.get("drinking", 0) * 0.6 + n.tags.get("outgoing", 0) * 0.3
+            out.append((mul, (A.SitAt, "A drink at the tavern", {"anchor": tav[1], "building": tav[0], "what": "drink"})))
+        seat = self.find_seat(n, "any")
+        if seat:
+            out.append((0.4, (A.SitAt, "Somewhere to sit", {"anchor": seat[1], "building": seat[0], "what": "rest"})))
+        out.append((0.5 + interests.get("nature", 0) * 0.4, (A.Wander, "A walk will do me good", {})))
+        return out
+
+    def find_seat(self, n, kind):
+        best = None
+        for e in self.s.townreg.buildings.get(n.town, []):
+            if kind == "tavern" and e.get("store") != "tavern":
+                continue
+            if kind == "worship" and e.get("store") != "temple" and e.get("kind") not in ("cathedral",):
+                continue
+            for a in e["anchors"]:
+                if a["k"] != "seat":
+                    continue
+                if kind == "worship" and not a.get("worship"):
+                    continue
+                if any(o.sitting == tuple(a["p"]) for o in self.active.values()):
+                    continue
+                d = math.dist(a["p"], n.pos)
+                if d > 80:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, e["key"], a)
+        return (best[1], best[2]) if best else None
+
+    def pick_social_target(self, n):
+        best = None
+        for pc in n.percepts:
+            if pc["kind"] != "person" or pc["dist"] > 20:
+                continue
+            oid = pc["id"]
+            o = self.active.get(oid)
+            if oid == self.s.player.id:
+                r = n.mind.rel.get(oid)
+                if not r or r["like"] < 0.2:
+                    continue
+                score = r["like"] + 0.2
+            else:
+                if o is None or not o.alive or o.sleeping or (self.brains.get(oid) and self.brains[oid].current and
+                                                                  self.brains[oid].current.group in ("work", "safety", "combat", "sleep")):
+                    continue
+                r = n.mind.rel.get(oid)
+                score = 0.2 + (r["like"] * 0.6 + r["familiarity"] * 0.3 + r["romance"] * 0.5 if r else n.tags.get("outgoing", 0) * 0.3)
+                if r and r["like"] < -0.2:
+                    continue
+            score -= pc["dist"] * 0.02
+            if best is None or score > best[0]:
+                best = (score, oid)
+        return best[1] if best else None
+
+    def interesting_item(self, n):
+        for pc in n.percepts:
+            if pc["kind"] != "item":
+                continue
+            inst = pc["item"]
+            d = I.get(inst["k"])
+            if not d:
+                continue
+            k = inst["k"]
+            if k in ("stick", "rock", "pebble", "feather", "flower_item") or d["cat"] in ("valuable", "gem", "food", "weapon", "tool") or k.startswith("cloth:"):
+                if math.dist(pc["pos"], n.pos) < 12:
+                    return pc["id"], inst, pc.get("owner")
+        return None
+
+    def npc_pickup(self, n, eid):
+        e = self.s.entities.items.get(eid)
+        if not e:
+            return False
+        left = n.inv.add(e.item)
+        if left is not None:
+            return False
+        self.s.entities.remove(eid)
+        n.held = e.item["k"]
+        k = e.item["k"]
+        if k in ("stick", "rock", "pebble", "feather") and (n.age < 14 or n.tags.get("curious", 0) > 0.5) and self.rng.random() < 0.35:
+            # it becomes a favourite: a special rock, the best stick
+            for s in n.inv.slots:
+                if s and s["k"] == k and not s.get("fav"):
+                    s["fav"] = True
+                    s["name"] = {"stick": "Favourite stick", "rock": "Special rock", "pebble": "Lucky pebble", "feather": "Pretty feather"}[k]
+                    n.mind.favorites["keepsake"] = s["name"]
+                    n.mind.feel("joy", 0.25, None, "found a %s" % s["name"].lower(), None, self.now())
+                    self.say(n, self.rng.choice(["This is the best %s ever." % k, "I'm keeping this one.", "Look what I found!"]))
+                    break
+        if e.owner and e.owner != n.id:
+            self.witness(n.pos, "theft", n.id, e.owner)
+            n.mind.feel("guilt", 0.2 * n.values.get("honesty", 0.5), e.owner, "I took something that wasn't mine", None, self.now())
+        self.s.app.broadcast({"t": "pickup", "id": eid, "by": n.id, "k": k, "n": e.item["n"]})
+        return True
+
+    def drop_item(self, inst, pos):
+        self.s.entities.drop(inst, pos)
+
+    # -- world work --------------------------------------------------------------
+    def field_cells(self, field):
+        p = field["p"]
+        x1, z1 = field.get("x1"), field.get("z1")
+        cells = []
+        w = self.s.world
+        for dx in range(-1, 14):
+            for dz in range(-1, 14):
+                x, z = p[0] + dx, p[2] + dz
+                for y in (p[1], p[1] - 1, p[1] + 1):
+                    bid = w.get(x, y, z)
+                    if bid and B.SHAPE[bid] == "crop" or (bid == 0 and w.get(x, y - 1, z) == b("farmland")):
+                        cells.append((x, y, z))
+                        break
+        self.rng.shuffle(cells)
+        return cells[:10]
+
+    def tend_crop(self, n, x, y, z):
+        w = self.s.world
+        bid = w.get(x, y, z)
+        if bid and B.SHAPE[bid] == "crop":
+            stage = w.get_meta(x, y, z) & 7
+            if stage >= 7:
+                drops = self.s.break_block(x, y, z, cause=("npc", n.id), tool={"kind": "hoe", "tier": 2}, actor_pos=n.pos, drop=True)
+                # replant immediately with the seed we just harvested
+                w.set(x, y, z, bid, 0, ("npc", n.id))
+                for it in self.s.entities.near((x + 0.5, y + 0.5, z + 0.5), 1.5):
+                    if it.item["k"].startswith("seed_") and it.item["n"] > 0:
+                        it.item["n"] -= 1
+                        if it.item["n"] <= 0:
+                            self.s.entities.remove(it.id)
+                        break
+                for it in self.s.entities.near((x + 0.5, y + 0.5, z + 0.5), 1.8):
+                    if n.inv.add(it.item) is None:
+                        self.s.entities.remove(it.id)
+                self.swarm.deposit(n.town, (x, y, z), "harvest", 0.3)
+            elif self.rng.random() < 0.35:
+                w.set(x, y, z, bid, min(7, stage + 1), ("npc", n.id))
+        elif bid == 0 and w.get(x, y - 1, z) == b("farmland"):
+            w.set(x, y, z, b("crop_wheat"), 0, ("npc", n.id))
+
+    def find_resource(self, n, kind, near=None, radius=18):
+        w = self.s.world
+        c = near or (int(n.pos[0]), int(n.pos[1]), int(n.pos[2]))
+        wanted = set(B.LOG.values()) - {B.LOG["dead"]} if kind == "wood" else {b(x) for x in ("coal_ore", "iron_ore", "copper_ore", "tin_ore",
+                                                                                           "gold_ore", "silver_ore", "gem_ore")}
+        best = None
+        for _ in range(140 if not near else 40):
+            x = c[0] + self.rng.randint(-radius, radius)
+            z = c[2] + self.rng.randint(-radius, radius)
+            for y in range(c[1] - (12 if kind == "ore" else 2), c[1] + (6 if kind == "ore" else 10)):
+                v = w.get(x, y, z)
+                if v in wanted:
+                    e = self.s.townreg.building_at(x, z)
+                    if e is not None and kind == "wood":
+                        break  # never fell someone's timber-frame house
+                    d = math.dist((x, y, z), c)
+                    if best is None or d < best[0]:
+                        best = (d, (x, y, z))
+                    break
+        return best[1] if best else None
+
+    def npc_break(self, n, x, y, z):
+        tool = {"kind": "axe" if n.held and "axe" in n.held else "pickaxe", "tier": 3}
+        drops = self.s.break_block(x, y, z, cause=("npc", n.id), tool=tool, actor_pos=n.pos, drop=False)
+        self.hear_noise((x + 0.5, y + 0.5, z + 0.5), 0.6, "break", n.id)
+        return drops
+
+    def build_step(self, n, tid, proj, k):
+        placed = self.s.townreg.advance_project(tid, proj, k, place=True)
+        self.swarm.deposit(tid, n.pos, "build", 0.4)
+        if placed:
+            self.hear_noise(n.pos, 0.5, "break", n.id)
+        return placed
+
+    def projects(self, tid):
+        return self.s.townreg.state.get(tid, {}).get("projects", [])
+
+    def swarm_project(self, n):
+        projs = self.projects(n.town)
+        if not projs:
+            return None
+        s, where = self.swarm.sense(n.town, n.pos, "build", 40)
+        if n.profession in ("builder", "mason", "carpenter", "laborer") or s > 0.2:
+            return (n.town, projs[0])
+        return None
+
+    def willing(self, n, kind):
+        return self.swarm.willing(n, kind)
+
+    def broadcast_project(self, tid, proj, lot):
+        pos = (lot["x0"], lot["y"], lot["z0"])
+        self.swarm.deposit(tid, pos, "build", 3.0)
+        for nid in self.by_town.get(tid, []):
+            n = self.active.get(nid)
+            if n:
+                n.mind.think(self.now(), "They're starting work on a new %s." % proj.get("kind", "building"))
+
+    def on_building_complete(self, tid, lot):
+        # homeless people of the town move into new homes; new shops get an owner from the town
+        if not lot:
+            return
+        beds = [a for a in lot.get("anchors", []) if a["k"] == "bed" and a.get("slot", 0) < 10]
+        homeless = [nid for nid in self.by_town.get(tid, []) if self.index.get(nid, {}).get("alive") and not self.index[nid].get("home")]
+        for a, nid in zip(beds, homeless):
+            rec = self.active[nid].d if nid in self.active else self.load_record(nid)
+            if rec:
+                rec["home"] = {"key": lot["key"], "bed": a["p"], "stand": a.get("s")}
+                self.index[nid]["home"] = lot["key"]
+                if nid not in self.active:
+                    self._write(rec)
+        if lot.get("store"):
+            st = [a for a in lot["anchors"] if a["k"] == "station"]
+            for a in st:
+                if a.get("owner"):
+                    continue
+                prof = STATION_PROF.get(a.get("station"))
+                cand = [nid for nid in self.by_town.get(tid, []) if self.index.get(nid, {}).get("alive") and not self.index[nid].get("job")
+                        and self.index[nid].get("age", 0) >= 18]
+                if cand:
+                    nid = self.rng.choice(cand)
+                    a["owner"] = nid
+                    lot["owner"] = lot.get("owner") or nid
+                    rec = self.active[nid].d if nid in self.active else self.load_record(nid)
+                    if rec:
+                        rec["profession"] = prof
+                        rec["job"] = {"key": lot["key"], "station": a.get("station"), "anchor": a["p"], "store": lot.get("store")}
+                        self.index[nid]["job"] = lot["key"]
+                        self.index[nid]["prof"] = prof
+                        if nid not in self.active:
+                            self._write(rec)
+
+    def on_station_upgrade(self, n, anchor, tier):
+        n.mind.feel("pride", 0.4, None, "upgraded my %s" % anchor.get("station", "station").replace("_", " "), None, self.now())
+        n.mind.remember(self.now(), "achievement", "I upgraded my workshop to tier %d" % tier, None, None, 0.7, 0.8)
+        self.s.notify("town", "%s upgraded their %s (tier %d)." % (n.name, anchor.get("station", "").replace("_", " "), tier))
+        tile = self.s.world.get_tile(*anchor["p"])
+        if tile:
+            tile["tier"] = tier
+            self.s.world.set_tile(*anchor["p"], tile)
+
+    def compose_text(self, n, out):
+        """Books, notes, signs written by NPCs: LLM when available, otherwise a generated title and blurb."""
+        from ..world import names as NM
+        topic = self.rng.choice(list(n.d.get("interests", {"history": 1}).keys()) or ["history"])
+        try:
+            title = NM.book_title(self.rng, topic if topic in NM.BOOK_TOPICS else "history", n.d.get("culture", "hearth"))
+        except Exception:
+            title = "Notes on %s" % topic.title()
+        body = "%s\nby %s\n\n%s" % (title, n.name, self.rng.choice([
+            "Being an honest account of %s as the author has known it." % topic,
+            "Written in %s in the year %d." % (self.town_name(n), self.s.clock.year),
+            "For my children, so they remember."]))
+        if self.llm_ok():
+            book = {"text": body}
+
+            def cb(res, book=book):
+                if res and res.get("text"):
+                    book["text"] = title + "\nby " + n.name + "\n\n" + res["text"][:1800]
+            self.s.app.llm.request([{"role": "system", "content": SOC.persona_prompt(n, self, "no one")},
+                                    {"role": "user", "content": "Write the first page of your %s titled '%s' (about %s). Plain prose, 120 words."
+                                     % ("book" if out == "book" else "note", title, topic)}], cb, max_tokens=260)
+            return body
+        return body
+
+    # -- speech, conversation ---------------------------------------------------------
+    def say(self, n, text):
+        n.speech = text
+        n.speech_t = self.now()
+        if text:
+            self.hear_noise(n.pos, 0.8, "voice", n.id)
+            self.s.app.broadcast({"t": "say", "id": n.id, "text": text, "name": n.d["first"]})
+
+    def shout(self, n, text, kind="shout"):
+        self.say(n, text)
+        self.hear_noise(n.pos, 1.0, kind, n.id)
+        if kind == "scream":
+            self.swarm.deposit(n.town, n.pos, "danger", 2.0)
+
+    def begin_conversation(self, a, bid_):
+        if bid_ == self.s.player.id:
+            self.say(a, self.rng.choice(["Hello there!", "Hi! Got a minute?", "Oh, it's you!"]))
+            return True
+        bb = self.active.get(bid_)
+        if bb is None or not bb.alive or bb.sleeping:
+            return False
+        br = self.brains.get(bid_)
+        if br and br.current and br.current.group in ("work", "safety", "combat"):
+            return False
+        self.convos[a.id] = {"with": bid_, "turn": 0}
+        bb.look = ("ent", a.id)
+        return True
+
+    def conversation_turn(self, a, bid_):
+        if bid_ == self.s.player.id:
+            return False
+        bb = self.active.get(bid_)
+        if bb is None or not bb.alive:
+            return False
+        speaker, listener = (a, bb) if self.convos.get(a.id, {}).get("turn", 0) % 2 == 0 else (bb, a)
+        topic = SOC.choose_topic(self.rng, speaker, listener, self)
+        line = SOC.render_line(self.rng, topic, speaker, listener, self)
+        self.say(speaker, line)
+        react = SOC.apply_topic(self.rng, topic, speaker, listener, self)
+        speaker.mind.remember(self.now(), "talk", "talked with %s about %s" % (listener.d["first"], topic), listener.id, None, 0.1, 0.15)
+        listener.mind.remember(self.now(), "talk", "%s talked to me about %s" % (speaker.d["first"], topic), speaker.id, None, 0.1, 0.15)
+        if react:
+            listener.speech = react
+            listener.speech_t = self.now() + 1.5
+        c = self.convos.setdefault(a.id, {"with": bid_, "turn": 0})
+        c["turn"] += 1
+        # romance: two willing adults alone in a private room
+        if speaker.adult() and listener.adult() and SOC.can_be_intimate(speaker, listener, self):
+            self._intimacy(speaker, listener)
+            return False
+        if topic == "insult" and listener.mind.emotions.get("anger", 0) > listener.stats.get("self_control", 0.5) + 0.2:
+            br = self.brains.get(listener.id)
+            if br:
+                br.switch(A.Fight(target=speaker.id), self)
+            return False
+        return c["turn"] < 8
+
+    def end_conversation(self, a, bid_):
+        self.convos.pop(a.id, None)
+
+    def _intimacy(self, a, b_):
+        """Two consenting adults in private: a fade-out, deepened feelings, and possibly a child in nine months."""
+        now = self.now()
+        for x, y in ((a, b_), (b_, a)):
+            x.mind.adjust(y.id, romance=0.12, attraction=0.05, like=0.08, trust=0.05)
+            x.mind.feel("affection", 0.5, y.id, "a tender night with %s" % y.d["first"], "private", now)
+            x.mind.needs["affection"] = 1.0
+            x.mind.remember(now, "intimacy", "spent the night with %s" % y.d["first"], y.id, "private", 0.8, 0.8)
+            br = self.brains.get(x.id)
+            if br:
+                br.switch(A.Idle(dur=40.0), self)
+                x.anim = "embrace"
+        self.s.app.broadcast({"t": "fx", "kind": "privacy", "ids": [a.id, b_.id], "pos": a.pos})
+        p = SOC.conception_chance(a, b_)
+        if p > 0 and self.rng.random() < p:
+            mother, father = (a, b_) if a.sex == "f" else (b_, a)
+            mother.body.pregnant = {"father": father.id, "t0": now, "due": now + self.s.clock.months_to_seconds(9)}
+            mother.mind.remember(now, "pregnancy", "I'm expecting a child with %s" % father.d["first"], father.id, None, 0.9, 1.0)
+            self.index[mother.id]["preg"] = mother.body.pregnant
+            self.events.append({"t": now, "kind": "pregnancy", "ids": [mother.id, father.id]})
+
+    def player_talk(self, n, text, conn):
+        """The player says something to an NPC: LLM brain if available, otherwise the template engine."""
+        p = self.s.player
+        self.engaged[n.id] = self.now() + 12
+        hist = n.d.setdefault("chat_player", [])
+        hist.append(("user", text))
+        n.mind.adjust(p.id, familiarity=0.03)
+        n.mind.rel_of(p.id)["last"] = self.now()
+
+        def apply(res):
+            if not res or not res.get("say"):
+                res = SOC.template_reply(self.rng, n, text, self, p.id)
+            self.say(n, res["say"])
+            hist.append(("assistant", res["say"]))
+            if len(hist) > 12:
+                del hist[:len(hist) - 12]
+            if res.get("emotion"):
+                n.mind.feel(res["emotion"], res.get("intensity", 0.3), p.id, "talking with %s" % p.name, None, self.now())
+            if res.get("like"):
+                n.mind.adjust(p.id, like=res["like"])
+            act = res.get("action")
+            if act == "follow":
+                if n.id not in p.party:
+                    p.party.append(n.id)
+                n.d["party"] = True
+                self.index[n.id]["party"] = True
+            elif act == "stop_following":
+                if n.id in p.party:
+                    p.party.remove(n.id)
+                n.d["party"] = False
+                self.index[n.id]["party"] = False
+            elif act == "attack":
+                br = self.brains.get(n.id)
+                if br:
+                    br.switch(A.Fight(target=p.id), self)
+            elif act == "flee":
+                br = self.brains.get(n.id)
+                if br:
+                    br.switch(A.Flee(threat=p.id), self)
+            elif act in ("hug", "laugh", "cry", "shake_hands"):
+                n.anim = act
+            self.s.app.broadcast({"t": "npc_reply", "id": n.id, "text": res["say"], "action": act, "emotion": res.get("emotion"),
+                                  "rel": self.rel_view(n)})
+        if self.llm_ok():
+            self.stats["llm"] += 1
+            msgs = SOC.llm_reply_payload(n, text, self, p.name, p.id)
+            self.s.app.llm.request(msgs, lambda r: self.s.inbox.put((None, {"t": "_llm_reply", "id": n.id, "res": SOC.parse_llm_reply(r),
+                                                                             "text": text})), max_tokens=200, tools=SOC.TOOLS)
+            n._pending_apply = apply
+        else:
+            apply(None)
+
+    def ask_moral(self, n, kind, other, drive, brake, cb):
+        desc = {"attack": "attack %s, whom you dislike" % self.name_of(other), "steal": "take something that belongs to %s" % self.name_of(other)}.get(kind, kind)
+        msgs = [{"role": "system", "content": SOC.persona_prompt(n, self, self.name_of(other), other)},
+                {"role": "user", "content": "Moral internal comparison. You are tempted to %s. Your desire is %.2f and your restraint %.2f. "
+                                            "Weigh your values honestly and reply with JSON {\"weight\": number from -1 (never) to 1 (do it now), "
+                                            "\"reason\": short first-person thought}." % (desc, drive, brake)}]
+
+        def done(res):
+            from ..ai.llm import extract_json
+            j = extract_json((res or {}).get("text", "")) if res else None
+            if j and "weight" in j:
+                try:
+                    w = max(-1.0, min(1.0, float(j["weight"])))
+                except (TypeError, ValueError):
+                    return
+                self.s.inbox.put((None, {"t": "_moral", "id": n.id, "cb": cb, "w": w, "reason": str(j.get("reason", ""))[:160]}))
+        self.s.app.llm.request(msgs, done, max_tokens=120, json_mode=True)
+
+    # -- combat ------------------------------------------------------------------------
+    def draw_weapon(self, n):
+        best = None
+        for i, s in enumerate(n.inv.slots):
+            d = I.get(s["k"]) if s else None
+            if d and d.get("weapon") and d["cat"] in ("weapon", "tool"):
+                v = d["weapon"]["dmg"]
+                if best is None or v > best[0]:
+                    best = (v, s)
+        n.held = best[1]["k"] if best else None
+        n.combat = True
+
+    def weapon_reach(self, n):
+        w, d = CB.weapon_of({"k": n.held} if n.held else None)
+        return w.get("reach", 2.0) if w["type"] != "firearm" and w["skill"] != "bow" else min(25.0, w.get("reach", 20))
+
+    def combatant(self, eid):
+        p = self.s.player
+        if eid == p.id:
+            return {"id": p.id, "skills": p.skills, "stats": {"agility": 0.55, "strength": 0.55}, "body": p.body, "outfit": p.outfit,
+                    "held": p.held(), "pos": p.pos, "name": p.name}
+        n = self.active.get(eid)
+        if n:
+            return {"id": n.id, "skills": n.skills, "stats": n.stats, "body": n.body, "outfit": n.outfit, "held": {"k": n.held} if n.held else None,
+                    "pos": n.pos, "name": n.d["first"], "unconscious": n.body.unconscious, "asleep": n.sleeping}
+        c = self.s.creatures.get(eid)
+        if c:
+            return c.combatant()
+        return None
+
+    def attack(self, attacker, target_id):
+        a = self.combatant(attacker.id) if hasattr(attacker, "id") else attacker
+        t = self.combatant(target_id)
+        if not a or not t:
+            return 1.0
+        dist = math.dist(a["pos"], t["pos"])
+        eye = (a["pos"][0], a["pos"][1] + 1.6, a["pos"][2])
+        dark = 1.0 - P.light_at(self.s.world, t["pos"], self.s.clock.daylight(), self.light_cache)
+        res = CB.resolve(a, t, self.rng, None, dist, self.s.world, eye, t["pos"], dark * 0.6)
+        if res.get("noise"):
+            self.hear_noise(a["pos"], res["noise"], "gunshot", a["id"])
+            self.s.app.broadcast({"t": "fx", "kind": "shot", "from": a["pos"], "to": t["pos"], "hit": res.get("hit")})
+        else:
+            self.hear_noise(a["pos"], 0.7, "fight", a["id"])
+        self.s.app.broadcast({"t": "combat", "a": a["id"], "t2": target_id, "res": {k: v for k, v in res.items() if k != "events"},
+                              "text": CB.describe(res, a["name"], t["name"])})
+        if res.get("hit"):
+            ev = res.get("events", [])
+            tn = self.active.get(target_id)
+            if tn:
+                tn.mind.feel("fear", 0.3, a["id"], "%s attacked me" % a["name"], None, self.now())
+                tn.mind.adjust(a["id"], like=-0.3, trust=-0.4, fear=0.2)
+                tn.combat = a["id"]
+                br = self.brains.get(target_id)
+                if br and (br.current is None or br.current.name not in ("fight", "flee")):
+                    br.interrupt = "attacked"
+            if "death" in ev:
+                if tn:
+                    self._death(tn, "killed by %s" % a["name"], killer=a["id"])
+                else:
+                    c = self.s.creatures.get(target_id)
+                    if c:
+                        self.s.creatures.kill(c, a["id"])
+                if a["id"] == self.s.player.id and tn:
+                    self.witness(tn.pos, "murder", a["id"], target_id)
+            elif a["id"] == self.s.player.id and tn:
+                self.witness(tn.pos, "assault", a["id"], target_id)
+        return res.get("cooldown", 1.0)
+
+    # -- party, travel, misc ------------------------------------------------------------
+    def follow_target(self, n):
+        p = self.s.player
+        if n.d.get("party") and n.id in p.party:
+            return p.id
+        return None
+
+    def travel_wish(self, n):
+        sm = self.index.get(n.id, {})
+        if sm.get("wants_player", 0) > 0.6 and not n.d.get("party"):
+            p = self.s.player
+            if math.dist(p.pos, n.pos) > 60:
+                t = self.s.townreg.town_at(p.pos[0], p.pos[2])
+                return (0.7, "I want to see %s again" % p.name, p.pos, t["id"] if t else None)
+        return None
+
+    def begin_journey(self, n, dest_town):
+        sm = self.index.get(n.id)
+        if sm is not None:
+            sm["travel"] = {"to": dest_town, "to_player": dest_town is None or True, "speed": 1.6}
+        self.release(n.id)
+        if sm is not None:
+            sm["loc"] = {"kind": "travel", "key": None}
+
+    def teleport_near(self, n, pos):
+        cell = nav.nearest_standable(self.s.world, int(pos[0]), int(pos[1]), int(pos[2]), 3)
+        if cell:
+            n.pos = [cell[0] + 0.5, cell[1] + 0.02, cell[2] + 0.5]
+
+    def add_money(self, nid, amount):
+        n = self.active.get(nid)
+        if n:
+            n.wallet = n.wallet + amount
+        sm = self.index.get(nid)
+        if sm:
+            sm["wallet"] = round(sm.get("wallet", 0) + amount, 2)
+
+    def occupies(self, x, y, z):
+        for n in self.active.values():
+            if abs(n.pos[0] - (x + 0.5)) < 0.8 and abs(n.pos[2] - (z + 0.5)) < 0.8 and n.pos[1] - 0.1 < y + 1 and n.pos[1] + 1.8 > y:
+                return True
+        return False
+
+    def trader_pool(self):
+        out = []
+        for nid, sm in self.index.items():
+            if not sm["alive"] or sm.get("wallet", 0) < 300 or sm.get("age", 0) < 20:
+                continue
+            tg = sm.get("tags", {})
+            if sm.get("prof") in ("banker", "stockbroker", "executive"):
+                strat = "analyst" if tg.get("greedy", 0) < 0.6 else "insider"
+            elif tg.get("impulsive", 0) > 0.5:
+                strat = "momentum"
+            elif tg.get("greedy", 0) > 0.5:
+                strat = "momentum" if tg.get("impulsive", 0) > 0.3 else "value"
+            elif sm.get("wallet", 0) > 2000:
+                strat = "value"
+            else:
+                continue
+            out.append({"id": nid, "strategy": strat, "wealth": sm.get("wallet", 0), "town": sm.get("town")})
+            if len(out) >= 120:
+                break
+        return out
+
+    # ================================================================== deaths & births
+    def _death(self, n, cause, killer=None):
+        if n.state == "dead":
+            return
+        n.state = "dead"
+        n.body.alive = False
+        n.body.cause_of_death = cause
+        n.anim = "dead"
+        now = self.now()
+        sm = self.index.get(n.id)
+        if sm:
+            sm["alive"] = False
+            sm["state"] = "dead"
+        self.stats["deaths"] += 1
+        self.s.notify("death", "%s has died (%s)." % (n.name, cause))
+        self.s.hist.log(self.s.clock.year, "death", "%s of %s died: %s." % (n.name, self.town_name(n), cause), towns=[n.town], imp=1)
+        # the corpse remains: drop belongings where they fell (owned by the heirs)
+        heirs = [x for x in [(n.d.get("family") or {}).get("spouse")] + list((n.d.get("family") or {}).get("children", [])) if x and self.index.get(x, {}).get("alive")]
+        heir = heirs[0] if heirs else None
+        for s in n.inv.slots:
+            if s:
+                self.s.entities.drop(s, (n.pos[0], n.pos[1] + 0.5, n.pos[2]), owner=heir)
+        n.inv.slots = [None] * n.inv.size
+        if heirs:
+            share = n.wallet / len(heirs)
+            for h in heirs:
+                self.add_money(h, share)
+        n.wallet = 0.0
+        e = self._home(n)
+        if e and e.get("owner") == n.id:
+            e["owner"] = heir
+        for o in self.active.values():
+            r = o.mind.rel.get(n.id)
+            if r and (r.get("kin") or r.get("romance", 0) > 0.4 or r.get("like", 0) > 0.5):
+                o.mind.feel("grief", 0.8, n.id, "%s is gone" % n.d["first"], None, now)
+                o.mind.remember(now, "death", "%s died" % n.name, n.id, None, -1.0, 1.0)
+        self._write(n.to_json())
+
+    def _birth(self, ev):
+        mrec = self.load_record(ev["mother"])
+        frec = self.load_record(ev.get("father")) if ev.get("father") else None
+        if not mrec or not frec:
+            return
+        town = self.s.town_by_id.get(mrec.get("town"))
+        rng = random.Random(hash64(self.s.seed, "birth", ev["mother"], int(ev["t"])))
+        nid = self.new_id()
+        d = make_child(rng, nid, mrec, frec, town, self.s.hist, ev["t"])
+        d["sched"] = {"wake": 7.0, "bed": 20.0, "work": (9.0, 15.0)}
+        d["loc"] = {"kind": "home", "key": (mrec.get("home") or {}).get("key")}
+        for parent in (mrec, frec):
+            parent.setdefault("family", {}).setdefault("children", []).append(nid)
+            if parent["id"] in self.active:
+                self.active[parent["id"]].d["family"] = parent["family"]
+                self.active[parent["id"]].mind.feel("joy", 0.9, nid, "my child %s was born" % d["first"], None, ev["t"])
+                self.active[parent["id"]].mind.remember(ev["t"], "birth", "my child %s was born" % d["first"], nid, None, 1.0, 1.0)
+            else:
+                self._write(parent)
+        self._register(d)
+        self._write(d)
+        self.stats["births"] += 1
+        self.s.notify("birth", "%s and %s welcomed a baby: %s." % (mrec["first"], frec["first"], d["name"]))
+        self.s.hist.log(self.s.clock.year, "birth", "%s was born to %s and %s in %s." % (d["name"], mrec["name"], frec["name"],
+                                                                                         town["name"] if town else "the wilds"),
+                        towns=[mrec.get("town")], imp=0)
+        if mrec["id"] in self.active:
+            m = self.active[mrec["id"]]
+            self.activate(nid)
+            c = self.active.get(nid)
+            if c:
+                c.pos = list(m.pos)
+
+    # ================================================================== background simulation
+    def _background(self, dt):
+        self.bg_timer += dt
+        with self.bg_lock:
+            done = [k for k, f in self.bg_futures.items() if f.done()]
+        for tid in done:
+            f = self.bg_futures.pop(tid)
+            try:
+                res = f.result()
+            except Exception as e:
+                print("background job failed", tid, e)
+                continue
+            self._merge_bg(res)
+        if self.bg_timer < 2.0:
+            return
+        self.bg_timer = 0.0
+        towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
+        if not towns:
+            return
+        if self.bg_pool is None:
+            try:
+                ctx = multiprocessing.get_context("spawn")
+                self.bg_pool = cf.ProcessPoolExecutor(max_workers=max(1, min(3, (os.cpu_count() or 2) - 1)), mp_context=ctx)
+                self.bg_kind = "process"
+            except Exception:
+                self.bg_pool = cf.ThreadPoolExecutor(max_workers=1)
+                self.bg_kind = "thread"
+        # dispatch a few towns per round (each town gets simulated every ~20-60 s of real time)
+        for _ in range(4):
+            t = towns[self.bg_cursor % len(towns)]
+            self.bg_cursor += 1
+            tid = t["id"]
+            if tid in self.bg_futures:
+                continue
+            last = self.s.townreg.state.get(tid, {}).get("bg_t", self.s.clock.t - 60)
+            gdt = max(0.0, self.s.clock.t - last)
+            if gdt < 30:
+                continue
+            self.s.townreg.state[tid]["bg_t"] = self.s.clock.t
+            job = self._bg_job(t, gdt)
+            if not job["npcs"]:
+                continue
+            try:
+                fut = self.bg_pool.submit(BG.simulate_town, job)
+            except Exception as e:
+                print("background submit failed", e)
+                continue
+            with self.bg_lock:
+                self.bg_futures[tid] = fut
+            self.stats["bg_jobs"] += 1
+
+    def _bg_job(self, t, gdt):
+        tid = t["id"]
+        npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
+                and nid not in self.active]
+        st = self.s.townreg.state.get(tid, {})
+        stores = [{"key": e["key"], "store": e.get("store"), "owner": e.get("owner"), "kind": e.get("kind")}
+                  for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
+        p = self.s.player
+        ptown = self.s.townreg.town_at(p.pos[0], p.pos[2])
+        return {"tid": tid, "t": self.s.clock.t, "dt": gdt, "hour": self.s.clock.hour, "day": self.s.clock.day, "npcs": npcs,
+                "seed": hash64(self.s.seed, tid, int(self.s.clock.t)), "aging": self.s.aging, "stock": st.get("stock", {}),
+                "treasury": st.get("treasury", 0), "projects": len(st.get("projects", [])), "stores": stores,
+                "player_town": ptown["id"] if ptown else None, "player_pos": p.pos, "player_id": p.id,
+                "town_pos": [t["x"], t["z"]], "year_s": YEAR, "month_s": self.s.clock.months_to_seconds(1)}
+
+    def _merge_bg(self, res):
+        tid = res["tid"]
+        for nid, upd in res["npcs"].items():
+            if nid in self.active:
+                continue  # the active simulation owns this NPC now
+            sm = self.index.get(nid)
+            if sm is None:
+                continue
+            sm.update(upd)
+        st = self.s.townreg.state.get(tid)
+        if st is not None:
+            for k, v in res.get("stock", {}).items():
+                st["stock"][k] = max(0.0, st["stock"].get(k, 0.0) + v)
+            st["treasury"] = max(0.0, st.get("treasury", 0) + res.get("treasury", 0.0))
+            st["dev"] = st.get("dev", 0.0) + res.get("dev", 0.0)
+            st["happiness"] = res.get("happiness", st.get("happiness", 0.6))
+            st["homeless"] = res.get("homeless", 0)
+            # background builders advance the town's construction
+            for proj in list(st.get("projects", [])):
+                if res.get("build", 0) > 0:
+                    self.s.townreg.advance_project(tid, proj, int(res["build"]), place=True)
+        for ev in res.get("events", []):
+            k = ev["kind"]
+            if k == "birth":
+                self.birth_q.append({"mother": ev["mother"], "father": ev["father"], "t": ev["t"]})
+            elif k == "death":
+                nid = ev["id"]
+                rec = self.load_record(nid)
+                if rec and rec.get("state") != "dead":
+                    rec["state"] = "dead"
+                    rec.setdefault("body", {})["alive"] = False
+                    rec["body"]["cause_of_death"] = ev.get("cause", "old age")
+                    self._write(rec)
+                    self.stats["deaths"] += 1
+                    self.s.hist.log(self.s.clock.year, "death", "%s died of %s." % (rec["name"], ev.get("cause", "old age")), towns=[tid])
+            elif k in ("romance", "marriage", "fight", "theft", "pregnancy"):
+                self.events.append(ev)
+                if k == "marriage":
+                    a, b_ = ev["ids"]
+                    for x, y in ((a, b_), (b_, a)):
+                        rec = self.load_record(x)
+                        if rec:
+                            rec.setdefault("family", {})["spouse"] = y
+                            self._write(rec)
+                        if x in self.index:
+                            self.index[x]["partner"] = y
+                    self.s.hist.log(self.s.clock.year, "marriage", "%s and %s were married." % (self.name_of(a), self.name_of(b_)), towns=[tid])
+            elif k == "arrived_player":
+                nid = ev["id"]
+                if nid in self.index:
+                    self.index[nid]["pos"] = ev["pos"]
+                    self.index[nid]["pos_valid"] = True
+        self.stats["bg_ms"] = res.get("ms", 0.0)
+
+    # ================================================================== snapshots & protocol
+    def snapshots(self, ppos):
+        out = []
+        now = self.now()
+        for n in self.active.values():
+            d = math.dist(n.pos, ppos)
+            if d > 72:
+                continue
+            look = None
+            if n.look:
+                kind, val = n.look
+                if kind == "ent":
+                    tp = self.entity_pos(val)
+                    if tp:
+                        look = [round(tp[0], 2), round(tp[1] + 1.55, 2), round(tp[2], 2)]
+                elif kind == "pos":
+                    look = [round(val[0], 2), round(val[1], 2), round(val[2], 2)]
+                elif kind == "yaw":
+                    look = ["yaw", round(val, 3)]
+            br = self.brains.get(n.id)
+            out.append({"id": n.id, "type": "npc", "p": [round(n.pos[0], 3), round(n.pos[1], 3), round(n.pos[2], 3)], "yaw": round(n.yaw, 3),
+                        "anim": n.anim, "pose": n.pose, "expr": [n.expression[0], round(n.expression[1], 2)], "look": look,
+                        "held": n.held, "crouch": n.crouch, "duck": n.duck, "sit": bool(n.sitting), "sleep": n.sleeping,
+                        "dead": not n.alive, "speech": n.speech, "name": n.name, "hp": round(n.body.health(), 2),
+                        "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current else None,
+                        "uncon": n.body.unconscious, "party": bool(n.d.get("party")), "fav": bool(n.d.get("favorite")),
+                        "god": n.is_god(), "age": round(n.age, 1), "sex": n.sex})
+        return out
+
+    def rel_view(self, n):
+        p = self.s.player
+        r = n.mind.rel.get(p.id) or {"like": 0, "trust": 0.3, "romance": 0, "attraction": 0, "familiarity": 0, "fear": 0, "tags": []}
+        return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items() if k in ("like", "trust", "romance", "attraction",
+                                                                                              "familiarity", "fear", "tags")}
+
+    def detail(self, nid):
+        n = self.active.get(nid)
+        if n is None:
+            d = self.load_record(nid)
+            if d is None:
+                return {"error": "unknown npc"}
+            n = NPC(d)
+        br = self.brains.get(nid)
+        return {"id": n.id, "name": n.name, "age": round(n.age, 2), "sex": n.sex, "profession": n.profession, "town": self.town_name(n),
+                "state": n.state, "tags": n.tags, "values": n.values, "stats": n.stats, "skills": n.skills,
+                "interests": n.d.get("interests"), "backstory": n.d.get("backstory"), "appearance": n.appearance(),
+                "phen": {k: v for k, v in n.phen.items() if k not in ("face",)}, "face": n.phen.get("face"),
+                "inv": n.inv.to_json(), "outfit": n.outfit, "wardrobe": n.d.get("wardrobe"), "wallet": n.wallet,
+                "vitals": n.body.vitals(), "needs": n.mind.needs, "emotions": n.mind.emotions, "emotion_sources": n.mind.sources,
+                "mood": n.mind.mood(), "thoughts": n.mind.thoughts[-12:], "memories": n.mind.memories[-20:],
+                "relationships": dict(sorted(n.mind.rel.items(), key=lambda kv: -abs(kv[1].get("like", 0)))[:20]),
+                "rel_player": self.rel_view(n), "family": n.d.get("family"), "home": n.d.get("home"), "job": n.d.get("job"),
+                "activity": n.d.get("activity"), "scores": br.last_scores if br else [], "habits": br.habits.summary() if br else None,
+                "debug": n.debug, "percepts": [{k: v for k, v in pc.items() if k not in ("item",)} for pc in n.percepts][:12],
+                "heard": [(h[2], round(h[1], 2)) for h in n.heard], "aware": n.d.get("aware", {}), "god": n.is_god(),
+                "role": n.d.get("role"), "favorite": bool(n.d.get("favorite")), "genome_summary": {"sex": n.genome.sex_chr}}
+
+    def on_message(self, conn, msg):
+        t = msg.get("t")
+        if t == "_llm_reply":
+            n = self.active.get(msg["id"])
+            if n and hasattr(n, "_pending_apply"):
+                n._pending_apply(msg.get("res"))
+            return True
+        if t == "_moral":
+            try:
+                msg["cb"](msg["w"], msg["reason"])
+            except Exception:
+                pass
+            return True
+        if t == "npc_interact":
+            n = self.active.get(msg.get("id"))
+            if not n:
+                return True
+            p = self.s.player
+            if math.dist(n.pos, p.pos) > 6:
+                return True
+            self.engaged[n.id] = self.now() + 15
+            n.mind.adjust(p.id, familiarity=0.02)
+            first = n.mind.rel_of(p.id)["n"] <= 1
+            self.say(n, self.rng.choice(["Yes?", "Hello there.", "Can I help you?", "Hm?"]) if first else
+                     self.rng.choice(["Oh, hello again!", "What can I do for you?", "Good to see you."]))
+            menu = ["talk", "trade" if (n.d.get("job") or {}).get("store") else None, "give", "compliment", "insult",
+                    "flirt" if n.adult() else None, "ask_follow" if n.id not in p.party else "dismiss", "hug", "touch_arm",
+                    "push", "attack", "thoughts", "inventory", "favorite"]
+            self.s.send(conn, {"t": "npc_menu", "id": n.id, "name": n.name, "menu": [m for m in menu if m], "rel": self.rel_view(n),
+                               "emotions": n.mind.dominant(4), "mood": n.mind.mood(), "activity": n.d.get("activity"),
+                               "store": (n.d.get("job") or {}).get("key") if (n.d.get("job") or {}).get("store") else None,
+                               "thought": n.mind.thoughts[-1][1] if n.mind.thoughts else None})
+            return True
+        if t == "npc_action":
+            self._player_action(conn, msg)
+            return True
+        if t == "npc_talk":
+            n = self.active.get(msg.get("id"))
+            if n:
+                self.player_talk(n, str(msg.get("text", ""))[:400], conn)
+            return True
+        if t == "npc_inspect":   # F2: inventory and full state
+            self.s.send(conn, {"t": "npc_inspect", "data": self.detail(msg.get("id"))})
+            return True
+        if t == "npc_app":
+            out = {}
+            for nid in msg.get("ids", [])[:40]:
+                n = self.active.get(nid)
+                if n:
+                    out[nid] = n.appearance()
+            self.s.send(conn, {"t": "npc_app", "apps": out})
+            return True
+        if t == "npc_admin":
+            self._admin(conn, msg)
+            return True
+        if t == "npc_drag":     # admin inspect tool: click-and-drag NPCs and creatures
+            eid = msg.get("id")
+            pos = msg.get("pos")
+            n = self.active.get(eid)
+            if n and pos:
+                n.pos = [float(pos[0]), float(pos[1]), float(pos[2])]
+                n.vel = [0.0, 0.0, 0.0]
+                br = self.brains.get(eid)
+                if br and br.current:
+                    br.finish(self, interrupted=True)
+                if msg.get("release"):
+                    n.mind.feel("surprise", 0.6, None, "something lifted me up and moved me", None, self.now())
+                    n.mind.feel("fear", 0.3 * (1.1 - n.stats.get("courage", 0.5)), None, "an unseen force grabbed me", None, self.now())
+                    self.say(n, self.rng.choice(["What in the world?!", "Who did that?!", "I... I was over there a moment ago."]))
+            else:
+                self.s.creatures.drag(eid, pos)
+            return True
+        if t == "npc_debug_all":
+            self.debug_all = bool(msg.get("on"))
+            return True
+        return False
+
+    def _player_action(self, conn, msg):
+        n = self.active.get(msg.get("id"))
+        p = self.s.player
+        if not n or math.dist(n.pos, p.pos) > 6:
+            return
+        a = msg.get("a")
+        now = self.now()
+        self.engaged[n.id] = now + 12
+        if a == "compliment":
+            self.player_talk(n, "You look wonderful today.", conn)
+        elif a == "insult":
+            self.player_talk(n, "You're an idiot.", conn)
+        elif a == "flirt":
+            self.player_talk(n, "Would you like to have a drink with me sometime?", conn)
+        elif a == "ask_follow":
+            self.player_talk(n, "Would you join me on my journey? Follow me.", conn)
+        elif a == "dismiss":
+            self.player_talk(n, "You can stay here for now, stop following me.", conn)
+        elif a == "hug":
+            n.body.sense("chest", "hug", 0.5, p.id)
+            n.body.sense("back", "hug", 0.5, p.id)
+        elif a == "touch_arm":
+            n.body.sense("r_upper_arm", "touch", 0.4, p.id)
+        elif a == "touch":
+            n.body.sense(msg.get("part", "r_upper_arm"), msg.get("kind", "touch"), float(msg.get("intensity", 0.5)), p.id)
+        elif a == "push":
+            n.body.sense("chest", "impact", 0.5, p.id)
+            n.vel = [(n.pos[0] - p.pos[0]) * 2.5, 3.0, (n.pos[2] - p.pos[2]) * 2.5]
+            n.mind.feel("anger", 0.25, p.id, "%s shoved me" % p.name, None, now)
+            n.mind.adjust(p.id, like=-0.15)
+        elif a == "attack":
+            self.attack(p, n.id)
+        elif a == "give":
+            slot = int(msg.get("slot", p.hotbar))
+            it = p.inv.take_slot(slot, 1)
+            if it:
+                if it["k"].startswith("cloth:"):
+                    C.degrade_on_trade(it)
+                n.inv.add(it)
+                d = I.get(it["k"])
+                val = I.value_of(it) if d else 3.0
+                liked = it["k"] in ("flower_item", "bouquet", "wreath") or (d and ("gift" in d["tags"] or "luxury" in d["tags"]))
+                n.mind.adjust(p.id, like=min(0.25, 0.03 + val / 200.0 + (0.06 if liked else 0)), trust=0.03)
+                if liked and n.adult():
+                    n.mind.adjust(p.id, romance=0.03)
+                n.mind.feel("gratitude", 0.3, p.id, "%s gave me %s" % (p.name, I.name_of(it)), None, now)
+                self.say(n, self.rng.choice(["For me? Thank you!", "That's so thoughtful.", "Oh! You shouldn't have."]))
+                self.s.push_inventory(conn)
+        elif a == "favorite":
+            for nid in [x for x, sm in self.index.items() if sm.get("fav")]:
+                self.index[nid]["fav"] = False
+                if nid in self.active:
+                    self.active[nid].d["favorite"] = False
+            n.d["favorite"] = True
+            self.index[n.id]["fav"] = True
+            p.favorite_npc = n.id
+            self.s.app.profile["favorite"] = {"world": os.path.basename(self.s.dir), "id": n.id, "name": n.name, "app": n.appearance(),
+                                              "persona": dict(sorted(n.tags.items(), key=lambda kv: -kv[1])[:12]),
+                                              "backstory": n.d.get("backstory"), "values": n.values, "age": n.age,
+                                              "rel": self.rel_view(n), "profession": n.profession, "first": n.d["first"]}
+            self.s.app.save_profile()
+            self.s.notify("system", "%s is now your favourite. They will greet you on the main menu." % n.name)
+        elif a == "thoughts":
+            self.s.send(conn, {"t": "npc_thoughts", "id": n.id, "name": n.name, "thoughts": n.mind.thoughts[-10:],
+                               "emotions": [(k, v, n.mind.explain(k)) for k, v in n.mind.dominant(5)]})
+        elif a == "inventory":
+            self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})
+        self.s.send(conn, {"t": "npc_rel", "id": n.id, "rel": self.rel_view(n), "emotions": n.mind.dominant(4)})
+
+    def _admin(self, conn, msg):
+        """Admin panel: full control over an NPC, and the NPC notices what happens to it."""
+        n = self.active.get(msg.get("id"))
+        if not n:
+            return
+        op = msg.get("op")
+        now = self.now()
+        if op == "set_age":
+            try:
+                age = max(0.0, min(120.0, float(msg.get("age"))))
+            except (TypeError, ValueError):
+                return
+            old = n.age
+            n.age = age
+            n.refresh_phenotype()
+            n.d["app_v"] = n.d.get("app_v", 0) + 1
+            n.mind.feel("surprise", 0.9, None, "my body suddenly changed - I'm %d now" % int(age), None, now)
+            n.mind.feel("fear" if age < old else "anxiety", 0.4, None, "I don't understand what happened to me", None, now)
+            n.mind.remember(now, "uncanny", "I aged from %d to %d in an instant" % (old, age), None, None, -0.5, 1.0)
+            self.say(n, "What... what happened to me?!" if abs(age - old) > 5 else "Did I just... change?")
+            self.index[n.id]["age"] = age
+        elif op == "god":
+            n.d["god"] = bool(msg.get("on"))
+            n.body.god = n.d["god"]
+            if n.d["god"]:
+                n.body.full_heal()
+                n.mind.feel("pride", 0.5, None, "I feel invincible", None, now)
+                self.say(n, "I feel... unstoppable.")
+            else:
+                n.mind.feel("anxiety", 0.2, None, "the strange strength has left me", None, now)
+        elif op == "toggle_slot":
+            slot = msg.get("slot")
+            if slot in n.outfit:
+                it = n.outfit.pop(slot)
+                n.inv.add(it)
+                n.mind.feel("surprise", 0.5, None, "my %s vanished off my body" % it["name"].lower(), None, now)
+            else:
+                for i, s in enumerate(n.inv.slots):
+                    if s and s.get("slot") == slot:
+                        n.outfit[slot] = s
+                        n.inv.slots[i] = None
+                        n.mind.feel("surprise", 0.4, None, "I'm suddenly wearing %s" % s["name"].lower(), None, now)
+                        break
+            n.d["app_v"] = n.d.get("app_v", 0) + 1
+            self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
+            self._perceive(n, now)
+        elif op == "give_item":
+            k = msg.get("item")
+            if I.get(k):
+                n.inv.add(I.make(k, int(msg.get("n", 1))))
+        elif op == "remove_item":
+            i = int(msg.get("slot", -1))
+            if 0 <= i < n.inv.size:
+                n.inv.slots[i] = None
+        elif op == "heal":
+            n.body.full_heal()
+            n.mind.feel("surprise", 0.4, None, "my wounds closed by themselves", None, now)
+        elif op == "kill":
+            self._death(n, "struck down by an unseen hand")
+        elif op == "set_need":
+            k, v = msg.get("need"), float(msg.get("value", 0.5))
+            if k in n.mind.needs:
+                n.mind.needs[k] = clamp(v)
+            elif k in ("hunger", "thirst", "energy", "bladder", "hygiene"):
+                setattr(n.body, k, clamp(v))
+        elif op == "set_emotion":
+            n.mind.feel(msg.get("emotion", "joy"), float(msg.get("value", 0.5)), None, "a feeling came over me from nowhere", None, now)
+        elif op == "set_money":
+            n.wallet = float(msg.get("value", n.wallet))
+        elif op == "teleport_player":
+            p = self.s.player
+            n.pos = [p.pos[0] + 1.5, p.pos[1], p.pos[2]]
+            n.mind.feel("surprise", 0.8, None, "I was somewhere else a moment ago", None, now)
+        elif op == "command":
+            text = str(msg.get("text", ""))[:300]
+            n.mind.feel("surprise", 0.2, None, "a voice in my head said: %s" % text, None, now)
+            self.player_talk(n, text, conn)
+        self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})

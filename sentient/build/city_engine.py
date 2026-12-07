@@ -1113,7 +1113,7 @@ class TownPlanner:
             died = born + r.randint(1, 95)
             if died > py:
                 died = py - r.randint(0, 5)
-            out.append("%s %s\n%d - %d" % (N.given_name(r, self.culture, r.choice("mf")), r.choice(fams), born, died))
+            out.append("%s %s\n%d - %d" % (N.given_name(r, self.culture, r.choice("FM")), r.choice(fams), born, died))
         return out
 
 

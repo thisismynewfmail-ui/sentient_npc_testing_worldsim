@@ -458,7 +458,7 @@ class Session:
             return []
         meta = self.world.get_meta(x, y, z)
         tile = self.world.get_tile(x, y, z)
-        drops = block_drops(bid, meta, tile, tool, self.rng) if drop else []
+        drops = block_drops(bid, meta, tile, tool, self.rng)
         shape = B.SHAPE[bid]
         # paired blocks
         if shape == "door":
@@ -482,8 +482,9 @@ class Session:
         if above and (B.SHAPE[above] in ("cross", "crop", "torch", "candle", "layer", "carpet", "lantern") or above == b("sugarcane")):
             self.break_block(x, y + 1, z, cause, None, actor_pos)
         owner = tile.get("owner") if tile else None
-        for it in drops:
-            self.entities.drop(it, (x + 0.5, y + 0.4, z + 0.5), owner=owner)
+        if drop:
+            for it in drops:
+                self.entities.drop(it, (x + 0.5, y + 0.4, z + 0.5), owner=owner)
         for sub in self.subsystems:
             fn = getattr(sub, "on_block_broken", None)
             if fn:

@@ -40,7 +40,7 @@ def choose_hair(rng, sex, tags, culture, age, phen):
         elif tags.get("formal", 0) > 0.5 or tags.get("aristocratic", 0) > 0.5:
             style = rng.choice(["updo", "bun", "long_waves"])
         elif tags.get("rebellious", 0) > 0.5:
-            style = rng.choice(["pixie", "undercut" if False else "bob", "short_waves"])
+            style = rng.choice(["pixie", "bob", "short_waves"])
         else:
             style = rng.choice(HAIR_STYLES["f"][length])
         facial = "none"
@@ -57,7 +57,7 @@ def choose_hair(rng, sex, tags, culture, age, phen):
         if age >= 17:
             p = 0.35 + (0.35 if culture in ("frost", "stone") else 0) - (0.2 if tags.get("formal", 0) > 0.5 else 0)
             if rng.random() < p:
-                facial = rng.choice(FACIAL_HAIR[1:]) if culture not in ("frost", "stone") else rng.choice(["full_beard", "short_beard", "warrior_braid" if False else "full_beard"])
+                facial = rng.choice(FACIAL_HAIR[1:]) if culture not in ("frost", "stone") else rng.choice(["full_beard", "short_beard", "full_beard"])
     if phen.get("bald", 0) > 0.6 and sex == "m":
         style = "bald"
     elif phen.get("bald", 0) > 0.35 and sex == "m":
@@ -165,12 +165,21 @@ class NPC:
     def is_god(self):
         return self.d.get("god", False)
 
+    def walk_speed(self):
+        """Blocks per second when walking: agility, age, injuries, intoxication and exhaustion all matter."""
+        base = 1.55 + self.stats.get("agility", 0.5) * 0.6
+        if self.age < 10:
+            base *= 0.75
+        elif self.age > 70:
+            base *= 0.7
+        return max(0.4, base * self.body.mobility())
+
     def wealth_tier(self):
         w = self.wallet + self.inv.total_value() * 0.3
         return 0 if w < 25 else 1 if w < 120 else 2 if w < 600 else 3 if w < 3000 else 4
 
     def refresh_phenotype(self):
-        p = human_phenotype(self.genome, self.age, self.d.get("diet", 0.6), self.d.get("wealth01", 0.5), self.d.get("activity", 0.5))
+        p = human_phenotype(self.genome, self.age, self.d.get("diet", 0.6), self.d.get("wealth01", 0.5), self.d.get("activity_level", 0.5))
         self.phen = p
         self.body.height = p["height"]
         self.body.mass = p["weight"]
