@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+/saves/
+/build/
+/dist/
+*.spec.bak
+/buildhere/_work/
+/buildhere/build/
+/buildhere/dist/
+.DS_Store
+Thumbs.db
