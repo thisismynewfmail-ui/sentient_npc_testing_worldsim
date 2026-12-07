@@ -367,6 +367,89 @@ class TownRegistry:
         if hasattr(self.s, "npcs"):
             self.s.npcs.broadcast_project(t["id"], proj, lot)
 
+    def edge_lots(self, tid, want=3):
+        """The town council sells building land: free rectangles inside the town's flattened area, off the streets."""
+        t = self.town(tid)
+        if not t:
+            return []
+        lst = self.buildings.setdefault(tid, [])
+        have = [e for e in lst if e.get("edge") and e["status"] == "lot"]
+        if len(have) >= want:
+            return have
+        plan = plan_town(t, self.s.seed)
+        y, R, cx, cz = plan["y"], plan["R"], plan["cx"], plan["cz"]
+        streets = plan["streets"]
+        rng = random.Random(hash64(self.s.seed, "edgelots", tid, len(lst)))
+        out = list(have)
+        W, D = 13, 14
+        tries = 0
+        for ring in (0.62, 0.72, 0.82, 0.9, 0.97):
+            for k in range(40):
+                if len(out) >= want:
+                    break
+                tries += 1
+                ang = rng.uniform(0, math.tau)
+                mx, mz = int(cx + math.cos(ang) * R * ring), int(cz + math.sin(ang) * R * ring)
+                # face the town centre
+                dx, dz = cx - mx, cz - mz
+                rot = (2 if dz > 0 else 0) if abs(dz) >= abs(dx) else (3 if dx > 0 else 1)
+                fw, fd = (W, D) if rot in (0, 2) else (D, W)
+                x0, z0 = mx - fw // 2, mz - fd // 2
+                x1, z1 = x0 + fw - 1, z0 + fd - 1
+                if any(not (e["x1"] + 1 < x0 or e["x0"] - 1 > x1 or e["z1"] + 1 < z0 or e["z0"] - 1 > z1) for e in lst):
+                    continue
+                if any((x, z) in streets for x in range(x0, x1 + 1, 2) for z in range(z0, z1 + 1, 2)):
+                    continue
+                hs = [self.s.wm.column(x, z)[0] for x, z in ((x0, z0), (x1, z0), (x0, z1), (x1, z1), (mx, mz))]
+                if max(abs(h - y) for h in hs) > 2:
+                    continue
+                # a path to the nearest street in front of the door must exist
+                near_street = min(((sx - mx) ** 2 + (sz - mz) ** 2 for (sx, sz) in list(streets)[::7]), default=10 ** 9)
+                if near_street > (R * 0.5) ** 2:
+                    continue
+                key = "%s:e%d" % (tid, sum(1 for e in lst if e.get("edge")))
+                e = {"key": key, "kind": "lot", "store": None, "label": None, "name": None, "district": "residential", "tier": 2,
+                     "rot": rot, "x0": x0, "z0": z0, "x1": x1, "z1": z1, "y": y, "owner_family": None, "status": "lot", "owner": None,
+                     "residents": [], "anchors": [], "rooms": [], "beauty": 0.0, "value": 60.0 + 4.0 * (1.0 - ring) * 100, "edge": True}
+                lst.append(e)
+                self.by_key[key] = e
+                for gx in range(x0 // 32, x1 // 32 + 1):
+                    for gz in range(z0 // 32, z1 // 32 + 1):
+                        self.grid.setdefault((gx, gz), []).append(key)
+                out.append(e)
+        return out
+
+    def commission(self, tid, key, owner, tier=1, style=None):
+        """A buyer pays for a lot and a house: the town's builders raise it (NPC architects design it)."""
+        t = self.town(tid)
+        st = self.state.get(tid)
+        lot = self.by_key.get(key)
+        if not t or not st or not lot or lot["status"] not in ("lot", "ruin") or lot.get("kind") in ("mega", "plaza", "graveyard"):
+            return None
+        w = max(7, min(12, lot["x1"] - lot["x0"] - 1 if lot["rot"] in (0, 2) else lot["z1"] - lot["z0"] - 1))
+        dd = max(7, min(11, (lot["z1"] - lot["z0"] + 1 if lot["rot"] in (0, 2) else lot["x1"] - lot["x0"] + 1) - 3))
+        bkind = "manor" if tier >= 3 and w >= 11 else "house"
+        spec = {"kind": bkind, "culture": t["culture"], "tier": max(1, min(4, int(tier) + 1)), "tech": t.get("tech", 0.4), "w": w,
+                "d": dd, "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2, "stations": None,
+                "name": None}
+        if style:
+            spec["style"] = style
+        if self.aest:
+            spec, sc = self.aest.design(spec, self.rng, tries=8)
+        proj = {"key": lot["key"], "spec": spec, "progress": 0, "started": self.s.clock.t, "builders": [], "store": None,
+                "kind": bkind, "owner": owner}
+        st["projects"].insert(0, proj)
+        lot["status"] = "construction"
+        lot["kind"] = bkind
+        lot["store"] = None
+        lot["owner"] = owner
+        self._sync_override(tid, proj, lot)
+        st["history"].append({"t": self.s.clock.t, "text": "Builders began a house commissioned by %s" % (
+            self.s.player.name if owner == self.s.player.id else owner)})
+        if hasattr(self.s, "npcs"):
+            self.s.npcs.broadcast_project(tid, proj, lot)
+        return proj
+
     def _needs(self, t, st):
         have = {e.get("store") for e in self.buildings.get(t["id"], []) if e.get("store")}
         planner = TownPlanner(t, self.s.seed)
@@ -396,8 +479,14 @@ class TownRegistry:
             ox, oz = lot["x0"] + sb, lot["z0"] + (lot["z1"] - lot["z0"] + 1 - fd) // 2
         plot.update({"x0": ox, "z0": oz, "x1": ox + fw - 1, "z1": oz + fd - 1})
         proj["plot"] = plot
-        st["overrides"][proj["key"]] = {"spec": proj["spec"], "progress": proj["progress"], "x0": plot["x0"], "z0": plot["z0"],
-                                        "x1": plot["x1"], "z1": plot["z1"], "rot": rot, "kind": proj["kind"]}
+        if lot.get("edge"):
+            # a lot the town sold at its edge: not part of the original plan
+            st["overrides"][proj["key"]] = {"new": True, "plot": {"spec": proj["spec"], "progress": proj["progress"], "x0": plot["x0"],
+                                                                  "z0": plot["z0"], "x1": plot["x1"], "z1": plot["z1"], "rot": rot,
+                                                                  "kind": proj["kind"]}}
+        else:
+            st["overrides"][proj["key"]] = {"spec": proj["spec"], "progress": proj["progress"], "x0": plot["x0"], "z0": plot["z0"],
+                                            "x1": plot["x1"], "z1": plot["z1"], "rot": rot, "kind": proj["kind"]}
         self.s.world.town_overrides[tid] = st["overrides"]
 
     def project_blueprint(self, proj):
@@ -426,7 +515,11 @@ class TownRegistry:
         proj["progress"] = min(len(order), proj["progress"] + n_blocks)
         st = self.state[tid]
         if proj["key"] in st["overrides"]:
-            st["overrides"][proj["key"]]["progress"] = proj["progress"]
+            ov = st["overrides"][proj["key"]]
+            if ov.get("new"):
+                ov["plot"]["progress"] = proj["progress"]
+            else:
+                ov["progress"] = proj["progress"]
         if proj["progress"] >= len(order):
             self._complete(tid, proj)
         return placed
@@ -459,6 +552,16 @@ class TownRegistry:
             lot["name"] = proj["spec"].get("name") or lot.get("name")
             lot["label"] = STORES[proj["store"]]["label"] if proj.get("store") else lot.get("label")
         st["built"] += 1
+        if proj.get("owner") and lot is not None:
+            lot["owner"] = proj["owner"]
+            lot["residents"] = [proj["owner"]]
+            if proj["owner"] == self.s.player.id:
+                self.s.player.home = lot["key"]
+                beds = [a for a in lot.get("anchors", []) if a["k"] == "bed"]
+                if beds:
+                    bp_ = beds[0]["p"]
+                    self.s.player.spawn = [bp_[0] + 0.5, bp_[1] + 0.6, bp_[2] + 0.5]
+                self.s.notify("town", "Your new house in %s is finished! Your bed there is now your respawn point." % t["name"])
         st["history"].append({"t": self.s.clock.t, "text": "A new %s was completed" % (lot.get("label") or proj["kind"]).lower()})
         proj.pop("_bp", None)
         if hasattr(self.s, "npcs"):

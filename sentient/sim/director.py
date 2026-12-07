@@ -63,7 +63,7 @@ class Director:
             self.next_event_t = now + self.rng.uniform(420, 1100)
             self._spawn_event()
 
-    def _spawn_event(self):
+    def _spawn_event(self, force=None):
         s = self.s
         rng = self.rng
         living = [t for t in s.towns if not t["destroyed"]]
@@ -73,7 +73,7 @@ class Director:
         near = sorted(living, key=lambda t: math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]))[:6]
         weights = {"festival": 3, "raid": 1.2, "plague": 0.6, "boom": 1.2, "crash": 0.8, "storm": 1.2, "demand": 1.5, "plot": 1.0,
                    "settlers": 0.8, "scandal": 1.0, "caravan": 2.0, "ceo": 0.8}
-        kind = rng.choices(list(weights), list(weights.values()))[0]
+        kind = force if force in weights else rng.choices(list(weights), list(weights.values()))[0]
         t = rng.choice(near)
         sc = s.meta.get("scenario") or {}
         idx = s.npcs.index

@@ -122,13 +122,15 @@ class Session:
         from ..econ.market import Economy
         from .director import Director
         from .creatures import CreatureManager
+        from .interact import Interact
         self.weather = Weather(self)
         self.townreg = TownRegistry(self)
         self.economy = Economy(self)
         self.npcs = NPCManager(self)
         self.creatures = CreatureManager(self)
         self.director = Director(self)
-        self.subsystems = [self.weather, self.townreg, self.economy, self.npcs, self.creatures, self.director]
+        self.interact = Interact(self)
+        self.subsystems = [self.weather, self.townreg, self.economy, self.npcs, self.creatures, self.director, self.interact]
 
     def apply_settings(self, s):
         g = s.get("gameplay", {})
@@ -234,7 +236,8 @@ class Session:
                 nxt = now + TICK  # we fell far behind: drop ticks instead of spiralling
             t0 = time.perf_counter()
             try:
-                self._tick(TICK)
+                with self.lock:
+                    self._tick(TICK)
             except Exception:
                 traceback.print_exc()
             ms = (time.perf_counter() - t0) * 1000
@@ -342,7 +345,7 @@ class Session:
                          "player": self.player_state(), "clock": self.clock.state(), "weather": self.weather.state(self.player.pos),
                          "sea": 47, "height": H, "view": self.view_distance, "favorite": self.player.favorite_npc})
         self.send(conn, {"t": "inv", "inv": self.player.inv.to_json(), "outfit": self.player.outfit, "hotbar": self.player.hotbar,
-                         "wallet": self.player.wallet})
+                         "wallet": self.player.wallet, "grid": self.player.grid})
         for sub in self.subsystems:
             fn = getattr(sub, "on_join", None)
             if fn:
@@ -357,6 +360,10 @@ class Session:
         p = self.player
         pos = msg.get("p")
         if not pos or len(pos) != 3:
+            return
+        if p.sleeping or p.sitting:
+            p.yaw = float(msg.get("yaw", p.yaw))
+            p.pitch = float(msg.get("pitch", p.pitch))
             return
         x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
         if not all(math.isfinite(v) for v in (x, y, z)):
@@ -596,7 +603,8 @@ class Session:
     # -- items -----------------------------------------------------------------
     def push_inventory(self, conn=None):
         p = self.player
-        msg = {"t": "inv", "inv": p.inv.to_json(), "outfit": p.outfit, "hotbar": p.hotbar, "wallet": round(p.wallet, 2)}
+        msg = {"t": "inv", "inv": p.inv.to_json(), "outfit": p.outfit, "hotbar": p.hotbar, "wallet": round(p.wallet, 2), "grid": p.grid,
+               "ammo": p.ammo_loaded}
         if conn:
             self.send(conn, msg)
         else:
@@ -646,6 +654,8 @@ class Session:
         """Inventory operations: move a->b, drop slot, equip/unequip clothing."""
         p = self.player
         op = msg.get("op")
+        if op in ("xfer", "quick", "grid_return", "drop_ref"):
+            return self.interact.inv_op(conn, msg)
         if op == "move":
             p.inv.move(int(msg["a"]), int(msg["b"]), msg.get("n"))
         elif op == "drop":

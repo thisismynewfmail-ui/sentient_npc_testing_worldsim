@@ -117,6 +117,9 @@ class GenContext:
             pl["key"] = "%s:%d" % (p["id"], i)
 
     def blueprint(self, key, plot):
+        spec = plot.get("spec") or {}
+        key = (key, spec.get("seed"), spec.get("kind"), spec.get("variant"), bool(spec.get("ruined")), plot.get("x0"), plot.get("z0"),
+               plot.get("rot"))
         bp = self.bps.get(key)
         if bp is None:
             bp = plot_blueprint(plot)

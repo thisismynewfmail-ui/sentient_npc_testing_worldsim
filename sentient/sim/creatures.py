@@ -281,6 +281,9 @@ class CreatureManager:
         c.timer -= dt
         c.cool -= dt
         p = s.player
+        if c.owner == p.id and getattr(c, "stay", False):
+            c.state = "idle"
+            return
         if c.temper == "pet" and c.owner == p.id:
             if dplayer > 4:
                 c.state, c.target = "follow", p.id
