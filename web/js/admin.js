@@ -224,13 +224,14 @@ export class Admin {
     const send = (op, extra) => g.link.send(Object.assign({ t: 'npc_admin', id: d.id, op }, extra || {}));
     const b = clear(this.live);
     b.appendChild(h('div', { class: 'muted' }, `${titleCase(d.profession || '')} • ${d.town || ''} • ${d.activity || ''}`));
-    b.appendChild(h('h3', {}, 'Clothing (click to take off / put on)'));
+    const minor = (d.age ?? 30) < 18;
+    b.appendChild(h('h3', {}, minor ? 'Clothing (children\'s clothing can\'t be changed)' : 'Clothing (click to take off / put on; the hat slot shows or hides the hair under it)'));
     const of = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(5, 46px)' } });
     for (const s of SLOTS) {
       const it = (d.outfit || {})[s];
-      const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot'), 'data-hint': s.replace('_', ' '), title: it ? 'Remove ' + it.name : 'Put on a ' + s.replace('_', ' ') + ' from their inventory' });
+      const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot') + (minor ? ' locked' : ''), 'data-hint': s.replace('_', ' '), title: minor ? (it ? it.name : '') : it ? 'Remove ' + it.name : 'Put on a ' + s.replace('_', ' ') + ' from their inventory' });
       if (it) for (const c of slotContent(g, it)) el.appendChild(c);
-      el.addEventListener('click', () => send('toggle_slot', { slot: s }));
+      if (!minor) el.addEventListener('click', () => send('toggle_slot', { slot: s }));
       of.appendChild(el);
     }
     b.appendChild(of);

@@ -1484,7 +1484,29 @@ class NPCManager:
         if seat:
             out.append((0.4, (A.SitAt, "Somewhere to sit", {"anchor": seat[1], "building": seat[0], "what": "rest"})))
         out.append((0.5 + interests.get("nature", 0) * 0.4, (A.Wander, "A walk will do me good", {})))
+        # dancing: at a festival in the town square, or to the music in the tavern of an evening
+        lively = n.tags.get("outgoing", 0) * 0.6 + interests.get("music", 0) * 0.4 + n.tags.get("musical", 0) * 0.3 - n.tags.get("shy", 0) * 0.4
+        fest = self.festival_spot(n)
+        if fest is not None and n.age >= 4:
+            out.append((1.0 + lively, (A.Dance, "The festival! Music in the square", {"spot": fest})))
+        if tav and n.age >= 16 and lively > 0.15:
+            out.append((0.25 + lively * 0.6, (A.Dance, "I feel like dancing", {"spot": tav[1]["p"]})))
         return out
+
+    def festival_spot(self, n):
+        """Where the town is celebrating, if there is a festival on in this person's town: the square's
+        gathering point, or the town centre."""
+        if not any(ev.get("kind") == "festival" and ev.get("town") == n.town for ev in self.s.director.active):
+            return None
+        for e in self.s.townreg.buildings.get(n.town, []):
+            for a in e.get("anchors", []):
+                if a.get("k") == "gather":
+                    return tuple(a["p"])
+        t = self.s.townreg.town(n.town)
+        if t:
+            y = self.s.world.surface_y(int(t["x"]), int(t["z"]))
+            return (t["x"], (y if y not in (None, 255) else 64) + 1, t["z"])
+        return None
 
     def find_seat(self, n, kind):
         best = None
@@ -1706,6 +1728,43 @@ class NPCManager:
                         self.index[nid]["prof"] = prof
                         if nid not in self.active:
                             self._write(rec)
+
+    def staff_station(self, e, a):
+        """Someone in town who needs work takes on a new profession block (those of that trade first)."""
+        tid = e["key"].split(":")[0]
+        prof = STATION_PROF.get(a.get("station"))
+        cand = [nid for nid in self.by_town.get(tid, []) if self.index.get(nid, {}).get("alive") and not self.index[nid].get("job")
+                and self.index[nid].get("age", 0) >= 18]
+        if not cand:
+            return None
+        same = [nid for nid in cand if self.index[nid].get("prof") == prof]
+        nid = self.rng.choice(same or cand)
+        a["owner"] = nid
+        e["owner"] = e.get("owner") or nid
+        rec = self.active[nid].d if nid in self.active else self.load_record(nid)
+        if rec:
+            rec["profession"] = prof
+            rec["job"] = {"key": e["key"], "station": a.get("station"), "anchor": a["p"], "store": e.get("store")}
+            self.index[nid]["job"] = e["key"]
+            self.index[nid]["prof"] = prof
+            if nid in self.active:
+                self.active[nid].mind.feel("hope", 0.4, None, "I've found work as a %s" % (prof or "worker").replace("_", " "), None, self.now())
+            else:
+                self._write(rec)
+        return nid
+
+    def lose_station(self, nid, key, a):
+        """A profession block was taken away: whoever worked it is out of a job."""
+        rec = self.active[nid].d if nid in self.active else self.load_record(nid)
+        if not rec or not rec.get("job") or rec["job"].get("key") != key or rec["job"].get("station") != a.get("station"):
+            return
+        rec["job"] = None
+        if nid in self.index:
+            self.index[nid]["job"] = None
+        if nid in self.active:
+            self.active[nid].mind.feel("anxiety", 0.5, None, "my %s is gone - I've lost my work" % a.get("station", "station").replace("_", " "), None, self.now())
+        else:
+            self._write(rec)
 
     def on_station_upgrade(self, n, anchor, tier):
         n.mind.feel("pride", 0.4, None, "upgraded my %s" % anchor.get("station", "station").replace("_", " "), None, self.now())
@@ -2239,7 +2298,7 @@ class NPCManager:
                         "anim": n.anim, "pose": n.pose, "expr": [n.expression[0], round(n.expression[1], 2)], "look": look,
                         "held": n.held, "crouch": n.crouch, "duck": n.duck, "sit": bool(n.sitting), "sleep": n.sleeping,
                         "dead": not n.alive, "speech": n.speech, "name": n.name, "hp": round(n.body.health(), 2),
-                        "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current else None,
+                        "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current and n.alive else None,
                         "uncon": n.body.unconscious, "party": bool(n.d.get("party")), "fav": bool(n.d.get("favorite")),
                         "god": n.is_god(), "age": round(n.age, 1), "sex": n.sex})
             if self.debug_all and d < 48:
@@ -2471,6 +2530,10 @@ class NPCManager:
                 n.mind.feel("anxiety", 0.2, None, "the strange strength has left me", None, now)
         elif op == "toggle_slot":
             slot = msg.get("slot")
+            if n.age < 18:
+                self.s.send(conn, {"t": "notify", "text": "Children's clothing can't be changed.", "kind": "warn"})
+                self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})
+                return
             if slot in n.outfit:
                 it = n.outfit.pop(slot)
                 n.inv.add(it)

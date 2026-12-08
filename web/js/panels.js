@@ -6,6 +6,9 @@ import { itemName, slotContent, keyHint } from './ui.js';
 import { Portrait } from './portrait.js';
 import { apiGet, apiPost } from './net.js';
 
+// key / value pairs on a two-column grid: every key and value must be its own element (bare text nodes would merge into one cell)
+const kv = (...xs) => h('div', { class: 'kv' }, xs.flat().map((x) => (x instanceof Node ? x : h('span', {}, String(x ?? '')))));
+
 const SLOT_ORDER = ['hat', 'face', 'jacket', 'inner_top', 'outer_top', 'inner_bottom', 'outer_bottom', 'feet_inner', 'feet_outer'];
 const SLOT_HINT = { hat: 'Hat', face: 'Face', jacket: 'Jacket', inner_top: 'Inner top', outer_top: 'Outer top', inner_bottom: 'Inner btm',
   outer_bottom: 'Outer btm', feet_inner: 'Socks', feet_outer: 'Shoes' };
@@ -140,7 +143,7 @@ export class InventoryWindow {
   bodyTab(el) {
     const v = this.game.vitals;
     const hud = this.game.hud || {};
-    el.appendChild(h('div', { class: 'kv' },
+    el.appendChild(kv(
       'Heart rate', (hud.hr || '?') + ' bpm', 'SpO₂', (hud.spo2 || '?') + '%', 'Temperature', (hud.temp || 37).toFixed(1) + ' °C',
       'Blood', Math.round((hud.blood ?? 1) * 100) + '%', 'Bleeding', (hud.bleed || 0).toFixed(2), 'Shock', String(hud.shock ?? 0),
       'Alcohol', (hud.bac || 0).toFixed(3), 'Nausea', Math.round((hud.nausea || 0) * 100) + '%', 'Consciousness', Math.round((hud.conscious ?? 1) * 100) + '%'));
@@ -461,7 +464,7 @@ export class JournalWindow {
         const r = await apiGet('town?id=' + encodeURIComponent(t.id));
         const tw = r.town || {}, st = r.state || {};
         body.appendChild(h('h3', {}, tw.name || t.name));
-        body.appendChild(h('div', { class: 'kv' }, 'Type', titleCase(tw.type), 'Culture', titleCase(tw.culture), 'Founded', tw.founded ?? '', 'Realm', tw.civ ?? '',
+        body.appendChild(kv( 'Type', titleCase(tw.type), 'Culture', titleCase(tw.culture), 'Founded', tw.founded ?? '', 'Realm', tw.civ ?? '',
           'Development', (st.dev || 0).toFixed(1), 'Level', st.level ?? '', 'Treasury', fmtMoney(st.treasury || 0), 'Happiness', Math.round((st.happiness || 0) * 100) + '%',
           'Homeless', st.homeless ?? 0, 'Your standing', g.standing || 'stranger'));
         if (st.stock) { body.appendChild(h('h3', {}, 'Stockpile')); body.appendChild(h('div', {}, Object.entries(st.stock).map(([k, v]) => h('span', { class: 'tag' }, `${k} ${Math.round(v)}`)))); }
@@ -587,9 +590,9 @@ export class InspectWindow {
     b.appendChild(body);
     const app = d.appearance || {};
     if (this.tab === 'overview') {
-      body.appendChild(h('div', { class: 'kv' }, 'Name', d.name, 'Age', Math.floor(d.age), 'Sex', d.sex === 'f' ? 'female' : 'male', 'Profession', titleCase(d.profession || 'none'),
+      body.appendChild(kv( 'Name', d.name, 'Age', Math.floor(d.age), 'Sex', d.sex === 'f' ? 'female' : 'male', 'Profession', titleCase(d.profession || 'none'),
         'Town', d.town || '', 'Doing', d.activity || '', 'Role', d.role || '', 'Height', (app.h || 0).toFixed(2) + ' m', 'Weight', Math.round(app.w || 0) + ' kg',
-        'Body fat', Math.round((app.fat || 0) * 100) + '%', 'Eyes', (d.phen && d.phen.eye_name) || app.eye, 'Hair', ((d.phen && d.phen.hair_name) || '') + ' ' + (app.hairtex || ''),
+        'Body fat', Math.round((app.fat || 0) * 100) + '%', 'Body form', titleCase((d.phen && d.phen.form) || ''), 'Eyes', (d.phen && d.phen.eye_name) || app.eye, 'Hair', ((d.phen && d.phen.hair_name) || '') + ' ' + (app.hairtex || ''),
         'Traits', (app.traits || []).join(', ') || '-', 'Wallet', fmtMoney(d.wallet || 0), 'Home', d.home ? d.home.key || '' : 'none'));
       body.appendChild(h('h3', {}, 'Story'));
       body.appendChild(h('p', {}, d.backstory || ''));
@@ -625,7 +628,7 @@ export class InspectWindow {
       for (const mm of (d.memories || []).slice().reverse()) body.appendChild(h('div', { class: 'muted' }, (mm.text || mm[2] || JSON.stringify(mm)).toString().slice(0, 160)));
     } else if (this.tab === 'body') {
       const v = d.vitals || {};
-      body.appendChild(h('div', { class: 'kv' }, 'Heart rate', v.hr + ' bpm', 'Blood pressure', v.bp, 'SpO₂', v.spo2 + '%', 'Temperature', v.temp + ' °C', 'Blood', `${v.blood}/${v.blood_max} ml`,
+      body.appendChild(kv( 'Heart rate', v.hr + ' bpm', 'Blood pressure', v.bp, 'SpO₂', v.spo2 + '%', 'Temperature', v.temp + ' °C', 'Blood', `${v.blood}/${v.blood_max} ml`,
         'Shock class', v.shock, 'Pain', v.pain, 'Alcohol', v.bac, 'Toxins', v.toxin, 'Conscious', v.conscious, 'Hunger', v.hunger, 'Thirst', v.thirst, 'Energy', v.energy,
         'Bladder', v.bladder, 'Hygiene', v.hygiene, 'Pregnant', v.pregnant ? 'yes' : 'no'));
       body.appendChild(h('h3', {}, 'Injuries'));
@@ -676,7 +679,7 @@ export function writeWindow(game, slot, it) {
 export function creatureWindow(game, e) {
   const s = e.last;
   const p = panel(s.name || titleCase(s.sp), { style: { width: '380px' } });
-  p.body.appendChild(h('div', { class: 'kv' }, 'Species', titleCase(s.sp), 'Health', Math.round((s.hp || 0) * 100) + '%', 'Temper', s.hostile ? 'hostile' : 'calm', 'Owner', s.owner ? (s.owner === 'player' ? 'you' : s.owner) : 'wild'));
+  p.body.appendChild(kv( 'Species', titleCase(s.sp), 'Health', Math.round((s.hp || 0) * 100) + '%', 'Temper', s.hostile ? 'hostile' : 'calm', 'Owner', s.owner ? (s.owner === 'player' ? 'you' : s.owner) : 'wild'));
   const row = h('div', { class: 'row', style: { marginTop: '10px', flexWrap: 'wrap' } });
   if (s.owner === 'player') {
     row.appendChild(h('button', { class: 'btn', onclick: () => { game.link.send({ t: 'party_cmd', id: s.id, cmd: 'follow' }); game.ui.closeAll(); } }, 'Follow'));

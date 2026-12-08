@@ -105,7 +105,8 @@ export class Game extends Emitter {
     const a = this.settings.gameplay.appearance || {};
     return { sex: a.sex || 'm', age: 28, h: a.height || 1.78, w: 72, fat: a.fat ?? 0.18, build: 0, skin: a.skin || '#e6bc98', eye: a.eye || '#4a6a8a',
       hair: a.hair || '#3a2a1a', hairtex: 'straight', hairstyle: { style: a.style || (a.sex === 'f' ? 'shoulder' : 'crew'), facial: a.facial || 'none' },
-      face: a.sex === 'f' ? { hips: 0.4, shoulders: -0.3, jaw: -0.3, bust: 0.4 } : { shoulders: 0.3, jaw: 0.3 }, traits: [], outfit: this.inv.outfit || {}, seed: 4242 };
+      face: a.sex === 'f' ? { hips: 0.4, shoulders: -0.3, jaw: -0.3, bust: 0.4, eye_size: 0.4 } : { shoulders: 0.3, jaw: 0.3 }, traits: [], outfit: this.inv.outfit || {}, seed: 4242,
+      form: a.form || null };
   }
 
   // ------------------------------------------------------------------ messages

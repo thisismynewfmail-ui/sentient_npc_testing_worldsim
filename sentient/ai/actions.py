@@ -124,14 +124,47 @@ class Idle(Action):
     def start(self, npc, ctx):
         self.dur = self.kw.get("dur", random.uniform(3, 8))
         npc.anim = "idle"
+        self.pose = idle_pose(npc)
         return True
 
     def step(self, npc, ctx, dt):
         self.t += dt
         if random.random() < dt * 0.4:
             npc.look = ("yaw", npc.yaw + random.uniform(-1.2, 1.2))
-        npc.pose = "hands_on_hips" if npc.tags.get("proud", 0) > 0.5 and self.t > 2 else npc.pose
+        if self.t > 1.5 and npc.pose is None:
+            npc.pose = self.pose
         return "done" if self.t >= self.dur else "run"
+
+
+def idle_pose(npc):
+    """How someone stands while waiting, from their persona and mood: the proud put their hands on their hips,
+    the shy clasp their hands, the disciplined fold them behind their back, the bored cross their arms..."""
+    t = npc.tags
+    if npc.age < 5:
+        return None
+    em = npc.mind.emotions if npc.mind else {}
+    grown = npc.age >= 14
+    w = [(None, 1.0),
+         ("hands_on_hips", 0.12 + t.get("proud", 0) * 1.1 + t.get("aggressive", 0) * 0.3),
+         ("hand_on_hip", (0.12 + t.get("outgoing", 0) * 0.5 + t.get("flirtatious", 0) * 0.3) if grown else 0.03),
+         ("arms_crossed", 0.08 + t.get("serious", 0) * 0.7 + t.get("rude", 0) * 0.5 + em.get("boredom", 0) * 0.6 + em.get("anger", 0) * 0.5),
+         ("arms_behind_back", 0.08 + t.get("disciplined", 0) * 0.6 + t.get("refined", 0) * 0.5 + t.get("modest", 0) * 0.3),
+         ("hands_clasped", 0.06 + t.get("shy", 0) * 0.7 + t.get("pious", 0) * 0.4 + t.get("gentle", 0) * 0.3),
+         ("head_tilt", 0.06 + t.get("curious", 0) * 0.4 + (t.get("funny", 0) + t.get("kind", 0)) * 0.2 + em.get("joy", 0) * 0.3),
+         ("thinking", 0.04 + t.get("intellectual", 0) * 0.7)]
+    if npc.sex == "f" and grown:
+        w.append(("hair_tuck", 0.04 + t.get("shy", 0) * 0.3 + t.get("romantic", 0) * 0.2))
+    if t.get("shy", 0) > 0.4:
+        w.append(("shy", t.get("shy", 0) * 0.5))
+    if npc.body and npc.body.energy < 0.35:
+        w.append(("stretch", 0.35))
+    tot = sum(x for _, x in w)
+    r = random.random() * tot
+    for pose, x in w:
+        r -= x
+        if r <= 0:
+            return pose
+    return None
 
 
 @register
@@ -193,6 +226,16 @@ class AtAnchor(Action):
             if r == "stuck":
                 return "fail"
             if r == "arrived":
+                # use things standing beside them, never from across the room
+                p = self.a["p"]
+                dx = max(p[0] - npc.pos[0], 0.0, npc.pos[0] - (p[0] + 1))
+                dz = max(p[2] - npc.pos[2], 0.0, npc.pos[2] - (p[2] + 1))
+                if math.hypot(dx, dz) > 1.6 or abs(npc.pos[1] - p[1]) > 2.6:
+                    self.retries = getattr(self, "retries", 0) + 1
+                    stand = self.a.get("s") or p
+                    if self.retries > 2 or not self.go(npc, ctx, stand, near=0.0):
+                        return "fail"
+                    return "run"
                 self.phase = "do"
                 self.on_arrive(npc, ctx)
             return "run"
@@ -395,7 +438,7 @@ class Vend(AtAnchor):
         npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + dt * 0.003)
         ctx.produce(npc, self.a, dt * 0.5)
         if random.random() < dt * 0.05:
-            npc.pose = random.choice(["hands_on_counter", "arms_crossed", "hands_on_hips", None])
+            npc.pose = random.choice(["hands_on_counter", "hands_on_counter", "arms_crossed", "hands_on_hips", "arms_behind_back", idle_pose(npc), None])
         return "done" if self.t >= self.d else "run"
 
     def stop(self, npc, ctx):
@@ -811,6 +854,49 @@ class Investigate(Action):
 
 
 @register
+class Dance(Action):
+    """Dance at a festival in the square or to the music in a tavern: go to the spot, then dance a while
+    (the body cycles through steps, sways, twirls and claps); fun, company and joy rise."""
+    name = "dance"
+    label = "dancing"
+    group = "leisure"
+
+    def start(self, npc, ctx):
+        self.dur = self.kw.get("dur", random.uniform(20, 45))
+        spot = self.kw.get("spot")
+        self.phase = "dance"
+        if spot:
+            goal = nav.nearest_standable(ctx.world, int(spot[0]) + random.randint(-3, 3), int(spot[1]), int(spot[2]) + random.randint(-3, 3), 4)
+            if goal and math.dist((goal[0] + 0.5, goal[1], goal[2] + 0.5), npc.pos) > 2.0:
+                if not self.go(npc, ctx, goal, near=1.5, max_nodes=4000):
+                    return False
+                self.phase = "go"
+        return True
+
+    def step(self, npc, ctx, dt):
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            if r == "stuck":
+                return "fail"
+            if r == "arrived":
+                self.phase = "dance"
+                if self.mover:
+                    self.mover.release_doors(ctx.world, npc)
+                    self.mover = None
+            return "run"
+        npc.anim = "dance"
+        npc.pose = None
+        npc.vel[0] = npc.vel[2] = 0.0
+        self.t += dt
+        m = npc.mind.needs
+        m["fun"] = min(1.0, m["fun"] + dt * 0.012)
+        m["social"] = min(1.0, m["social"] + dt * 0.004)
+        if random.random() < dt * 0.08:
+            npc.mind.feel("joy", 0.15, None, "dancing")
+        return "done" if self.t >= self.dur else "run"
+
+
+@register
 class PickUp(Action):
     """Walk to an item lying in the world and grab it (sticks from broken trees, rocks, dropped things)."""
     name = "pickup"
@@ -830,8 +916,8 @@ class PickUp(Action):
             return "fail"
         if r == "arrived" or (ctx.item_pos(self.eid) and math.dist(ctx.item_pos(self.eid), npc.pos) < 1.6):
             self.t += dt
-            npc.anim = "reach"
             p = ctx.item_pos(self.eid)
+            npc.anim = "pickup" if p and p[1] < npc.pos[1] + 0.8 else "reach"     # squat for things on the ground
             if p:
                 npc.look = ("pos", p)
             if self.t > 1.0:

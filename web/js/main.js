@@ -5,7 +5,7 @@ import { apiGet } from './net.js';
 import { setup as setupShapes } from './shapes.js';
 import { buildBlockTextures } from './textures.js';
 import { initSprites } from './sprites.js';
-import { initModels } from './models.js';
+import { initModels, setPersonOptions } from './models.js';
 import { Input } from './input.js';
 import { Audio } from './audio.js';
 import { Menu } from './menu.js';
@@ -57,6 +57,9 @@ class Boot {
   }
 
   applySettings(s) {
+    const skinny = !!(s.gameplay && s.gameplay.skinny);
+    const reshape = this.settings && !!(this.settings.gameplay && this.settings.gameplay.skinny) !== skinny;
+    setPersonOptions({ skinny });
     this.settings = s;
     this.input.setKeys(s.controls.keys);
     this.audio.setVolumes(s.audio);
@@ -66,6 +69,7 @@ class Boot {
       if (g.world.viewDist !== s.graphics.view_distance) g.world.viewDist = s.graphics.view_distance;
       g.env.clouds && (g.env.clouds.visible = s.graphics.clouds !== false);
       g._resize && g._resize();
+      if (reshape && g.entities) g.entities.rebuildAll();
     }
   }
 

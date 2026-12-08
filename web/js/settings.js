@@ -138,6 +138,7 @@ export class SettingsWindow {
     el.appendChild(this.row('Show NPC thoughts', this.check('gameplay.show_thoughts')));
     el.appendChild(this.row('Subtitles', this.check('gameplay.subtitles')));
     el.appendChild(this.row('Name tags', this.check('gameplay.show_names')));
+    el.appendChild(this.row('Skinnier bodies', this.check('gameplay.skinny'), 'Draw everyone one body form slimmer (classic → slim arms, slim → skinny arms and legs)'));
     el.appendChild(this.row('Blood & injuries', this.check('gameplay.gore')));
     el.appendChild(this.row('Romance', this.check('gameplay.romance'), 'Adult NPCs may court and form couples (never explicit)'));
     el.appendChild(this.row('Difficulty', this.select('gameplay.difficulty', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])));
@@ -147,9 +148,10 @@ export class SettingsWindow {
   appearance(el) {
     el.appendChild(h('div', { class: 'muted', style: { marginBottom: '8px' } }, 'How your character looks on the inventory paper doll.'));
     el.appendChild(this.row('Body', this.select('gameplay.appearance.sex', [['m', 'Masculine'], ['f', 'Feminine']])));
+    el.appendChild(this.row('Body form', this.select('gameplay.appearance.form', [[null, 'By body (classic or slim)'], ['classic', 'Classic (4 px arms)'], ['slim', 'Slim (3 px arms)'], ['skinny', 'Skinny']])));
     el.appendChild(this.row('Skin tone', this.select('gameplay.appearance.skin', [['#f8e0cc', 'Fair'], ['#f2d2b6', 'Light'], ['#e6bc98', 'Light-medium'], ['#d8aa82', 'Medium'], ['#c99a72', 'Tan']])));
     el.appendChild(this.row('Hair colour', this.select('gameplay.appearance.hair', [['#16120f', 'Black'], ['#3a2a1a', 'Dark brown'], ['#7a5a38', 'Brown'], ['#d6b26e', 'Blonde'], ['#a44e28', 'Red'], ['#c4c4c4', 'Grey']])));
-    el.appendChild(this.row('Hair style', this.select('gameplay.appearance.style', ['crew', 'buzz', 'side_part', 'messy', 'slick_back', 'shaggy', 'long_loose', 'pixie', 'bob', 'shoulder', 'ponytail', 'braid', 'bun', 'long_waves', 'bald'].map((s) => [s, titleCase(s)]))));
+    el.appendChild(this.row('Hair style', this.select('gameplay.appearance.style', ['crew', 'buzz', 'side_part', 'messy', 'slick_back', 'shaggy', 'long_loose', 'pixie', 'bob', 'shoulder', 'layered', 'ponytail', 'high_ponytail', 'side_ponytail', 'braid', 'twin_braids', 'twin_tails', 'bun', 'messy_bun', 'bun_sticks', 'space_buns', 'long_straight', 'long_waves', 'hime', 'bald'].map((s) => [s, titleCase(s)]))));
     el.appendChild(this.row('Eye colour', this.select('gameplay.appearance.eye', [['#3b2416', 'Dark brown'], ['#7a5a2a', 'Hazel'], ['#4a7a3a', 'Green'], ['#3a6ab0', 'Blue'], ['#6a7a6a', 'Grey']])));
     el.appendChild(this.row('Facial hair', this.select('gameplay.appearance.facial', [['none', 'None'], ['stubble', 'Stubble'], ['moustache', 'Moustache'], ['short_beard', 'Short beard'], ['full_beard', 'Full beard']])));
   }
@@ -188,7 +190,7 @@ export class SettingsWindow {
       out.appendChild(this.row('Context (server)', h('span', { class: 'mono' }, r.n_ctx || 'unknown')));
       out.appendChild(h('h3', {}, 'Current endpoint sampling'));
       const samp = r.sampling || {};
-      if (Object.keys(samp).length) out.appendChild(h('div', { class: 'kv mono' }, Object.entries(samp).flatMap(([k, v]) => [k, String(v)])));
+      if (Object.keys(samp).length) out.appendChild(h('div', { class: 'kv mono' }, Object.entries(samp).flatMap(([k, v]) => [h('span', {}, k), h('span', {}, String(v))])));
       else out.appendChild(h('div', { class: 'muted' }, 'The endpoint does not publish its sampling settings.'));
       out.appendChild(h('h3', {}, 'Chat template preview'));
       out.appendChild(h('pre', { class: 'tpl' }, r.template_preview || '(the endpoint did not provide a template)'));

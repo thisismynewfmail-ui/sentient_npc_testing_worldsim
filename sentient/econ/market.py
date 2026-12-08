@@ -202,6 +202,10 @@ class Economy:
         e["d"] = max(0.0, e["d"] + demand)
 
     # ------------------------------------------------------------------ stores
+    def forget_store(self, key):
+        """The building's kind of store changed (a profession block went in or out): rebuild it on next use."""
+        self.stores.pop(key, None)
+
     def store(self, key):
         st = self.stores.get(key)
         if st is not None:
