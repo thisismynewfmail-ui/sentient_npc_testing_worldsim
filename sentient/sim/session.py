@@ -281,9 +281,13 @@ class Session:
         env = self.weather.env_at(p.pos) if hasattr(self, "weather") else {}
         env["warmth"] = C.outfit_warmth(p.outfit)
         env["exertion"] = 0.8 if p.sprint else 0.15
-        if p.body.god:
+        if p.gamemode == "creative":
+            p.hold_full()
+        elif p.body.god:
             p.body.hunger = p.body.thirst = 0.0
         ev = p.body.tick(dt * self.clock.scale, env, game_hours=dt * self.clock.scale / 50.0)
+        if p.gamemode == "creative":
+            p.hold_full()
         for e in ev:
             self.notify("body", e)
         self.entities.step(dt)
@@ -358,6 +362,61 @@ class Session:
             fn = getattr(sub, "on_join", None)
             if fn:
                 fn(conn)
+        self.npcs.check_capsules()
+        self.send_capsules(conn)
+
+    # ------------------------------------------------------------------ creative mode (F4) and capsules (J)
+    def _m_creative(self, conn, msg):
+        p = self.player
+        on = bool(msg.get("on", p.gamemode != "creative"))
+        if on and p.gamemode != "creative":
+            p.god_before = p.body.god
+            p.gamemode = "creative"
+            p.hold_full()
+            self.send(conn, {"t": "notify", "kind": "system", "text": "Creative mode: your needs and health stay full. "
+                                                                         "Look at someone and press J to catch them in a capsule; J again sets them down."})
+        elif not on and p.gamemode == "creative":
+            p.gamemode = "survival"
+            p.body.god = bool(getattr(p, "god_before", False))
+            self.send(conn, {"t": "notify", "kind": "system", "text": "Survival mode."})
+        self.send(conn, {"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
+        self.send_capsules(conn)
+
+    def send_capsules(self, conn=None):
+        lst = [{"id": c["id"], "name": c.get("name"), "app": c.get("app")} for c in self.player.capsules]
+        m = {"t": "capsules", "list": lst, "creative": self.player.gamemode == "creative"}
+        if conn is not None:
+            self.send(conn, m)
+        else:
+            self.app.broadcast(m)
+
+    def _m_capsule(self, conn, msg):
+        p = self.player
+        if p.gamemode != "creative":
+            return self.send(conn, {"t": "notify", "kind": "info", "text": "Capsules work in creative mode (F4)."})
+        op = msg.get("op")
+        if op == "capture":
+            n = self.npcs.active.get(msg.get("id"))
+            if n is None or not n.alive or math.dist(n.pos, p.pos) > 12:
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "Nobody within reach to catch."})
+            res = self.npcs.capture(n.id)
+            if res == "full":
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "The canister is full (%d capsules)." % self.npcs.CAPSULE_MAX})
+            if res:
+                self.send(conn, {"t": "notify", "kind": "system", "text": "%s is in a capsule." % res["name"]})
+        elif op == "release":
+            try:
+                cell = (int(msg["x"]), int(msg["y"]), int(msg["z"]))
+            except (KeyError, TypeError, ValueError):
+                return
+            if not p.capsules:
+                return
+            if math.dist((cell[0] + 0.5, cell[1], cell[2] + 0.5), p.pos) > 16:
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "Too far away to set them down."})
+            n = self.npcs.release_capsule(cell)
+            if n is None:
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "There's no room to set anyone down there."})
+        self.send_capsules()
 
     def player_state(self):
         p = self.player

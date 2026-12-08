@@ -69,6 +69,7 @@ class Boot {
       if (g.world.viewDist !== s.graphics.view_distance) g.world.viewDist = s.graphics.view_distance;
       g.env.clouds && (g.env.clouds.visible = s.graphics.clouds !== false);
       g._resize && g._resize();
+      if (s.gameplay && s.gameplay.subtitles === false && g.ui && g.ui.subtitle) g.ui.subtitle.textContent = '';   // switched off: clear at once
       if (reshape && g.entities) g.entities.rebuildAll();
     }
   }

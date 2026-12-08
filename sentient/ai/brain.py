@@ -59,6 +59,8 @@ class Brain:
         self.moral_cache = {}
         self.cooldown = {}
         self.interrupt = None
+        self.cur_score0 = 0.0          # the score the current action was chosen with
+        self.started_t = 0.0           # when it was started (clock seconds)
 
     # ------------------------------------------------------------------
     def features(self, ctx):
@@ -146,14 +148,20 @@ class Brain:
             if w > 0:
                 add(1.2 + w, A.Fight, "%s has pushed me too far" % ctx.name_of(foe), target=foe)
         shame_need = ctx.shame_pressure(n)
-        if shame_need > 0.25:
-            add(1.4 + shame_need, A.Hide, "Everyone can see me like this!", reason="shame")
+        if n.modesty_exposure() > 0.2 and ctx.pocket_clothes(n):
+            add(2.6 + shame_need, A.PutOn, "I've got clothes right here")       # first things first
+        if shame_need > 0.25 and not A.Hide.pressing(n, "shame", entering=True):
+            # the colder, thirstier or hungrier they are, the less hiding matters next to seeing to that
+            needy = max(0.0, getattr(b, "cold_stress", 0.0) - 0.45, b.thirst - 0.7, b.hunger - 0.8, (36.4 - b.temp) * 0.6)
+            add(1.4 + shame_need - needy * 2.5, A.Hide, "Everyone can see me like this!", reason="shame")
         if fear > 0.6 and not threat:
             add(0.9 + fear * 0.5 - dire * 2.5, A.Hide, "I need to hide", reason="fear")
         drop = ctx.stuck_high(n)
         if drop:
             add(2.5, A.GetDown, "I'm stuck up here", drop=drop)
-        noise = ctx.recent_noise(n)
+        # underdressed and minding it: they keep away from people (no company, chats, visits, outings or curiosity)
+        exposed = n.modesty_exposure() > 0.25 and n.values.get("modesty", 0.5) > 0.25
+        noise = None if exposed else ctx.recent_noise(n)
         if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "fight", "gunshot", "shout") and fear < 0.8:
             add(1.45, A.Investigate, "Trouble - %s" % noise[2], pos=noise[0])      # guards run toward screams
         elif noise and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) and fear < 0.5:
@@ -248,7 +256,7 @@ class Brain:
             add(crowd ** 1.5 * 0.9 + n.tags.get("loner", 0) * 0.15, A.SeekSolitude,
                 "I need some space" if crowd < 0.7 else "I can't stand all these people", )
         lone = SOC2.lonely(n)
-        if lone > 0.25 and getattr(n, "near_people", 0) < 0.25 and not n.sleeping:
+        if lone > 0.25 and getattr(n, "near_people", 0) < 0.25 and not n.sleeping and not exposed:
             if lone > 0.65 and SOC2.loudness(n) > 0.35 and not sch["night"]:
                 add(0.3 + lone * 0.6 * SOC2.loudness(n), A.CallOut, "Is anyone there?")
             add(0.25 + lone * 0.75, A.SeekCompany, "I could do with some company")
@@ -261,12 +269,12 @@ class Brain:
             if pur and ctx.entity_pos(pur.get("target")):
                 add(0.7 + pur["w"] * 0.8, A.Pursue, "I'm after %s" % ctx.name_of(pur.get("target")), intent=pur)
         ans = m.intents.top("answer")
-        if ans and not n.sleeping and (ans.get("data") or {}).get("pos"):
+        if ans and not n.sleeping and (ans.get("data") or {}).get("pos") and not exposed:
             add(0.3 + ans["w"] * 0.6, A.SeekCompany, "Someone's calling - I'll go and see", pos=ans["data"]["pos"])
             if ctx.entity_pos(ans.get("target")) and math.dist(ctx.entity_pos(ans["target"]), n.pos) < 6:
                 m.intents.drop(ans)
         vis = m.intents.top("visit")
-        if vis and not sch["working"] and not sch["night"]:
+        if vis and not sch["working"] and not sch["night"] and not exposed:
             add(0.2 + vis["w"] * 0.5, A.Visit, "Let's see what that new place is like", intent=vis)
         # --- dress --------------------------------------------------------
         outfit_need = ctx.outfit_mismatch(n, sch)
@@ -285,7 +293,7 @@ class Brain:
             if other:
                 add(social, A.Socialize, "I'd like to talk to %s" % ctx.name_of(other), other=other)
         fun = (1 - m.needs["fun"]) * 0.7 + m.emotions.get("boredom", 0) * 0.5
-        if fun > 0.15 and (sch["evening"] or not sch["working"]) and not sch["night"]:
+        if fun > 0.15 and (sch["evening"] or not sch["working"]) and not sch["night"] and not exposed:
             for score_mul, choice in ctx.leisure_options(n):
                 add(fun * score_mul, choice[0], choice[1], **choice[2])
         piety = n.tags.get("pious", 0)
@@ -319,7 +327,7 @@ class Brain:
             if ctx.now() < n.d.get("follow_commit", 0) and b.thirst < 0.85 and b.hunger < 0.9 and b.energy > 0.12:
                 fs = max(fs, 1.35)                    # just agreed to come along: they mean it
             add(fs, A.Follow, "I'm with %s" % ctx.name_of(follow), target=follow)
-        trip = ctx.travel_wish(n)
+        trip = None if exposed else ctx.travel_wish(n)
         if trip:
             add(trip[0], A.Travel, trip[1], dest=trip[2], dest_town=trip[3])
         add(0.12, A.Wander, "Let's stretch my legs")
@@ -365,13 +373,28 @@ class Brain:
         self.last_scores = [(round(c[0], 3), c[1].name, c[2]) for c in cands[:8]]
         best = cands[0]
         cur = self.current
+        if cur is not None and force:
+            # an interrupt (a scream, a gunshot, a blow): only something urgent replaces an action that can't be
+            # dropped, and only something clearly better replaces one that can
+            cur_score = next((c[0] for c in cands if c[1] is type(cur)), self.cur_score0 * 0.75)
+            if type(cur) is best[1] or (not cur.interruptible and best[0] < 1.5) or (cur.interruptible and best[0] < cur_score + 0.25):
+                return cur
         if cur is not None and not force:
-            cur_score = next((c[0] for c in cands if c[1] is type(cur)), 0.0)
-            if not cur.interruptible or best[0] < cur_score + 0.25 or type(cur) is best[1]:
+            cur_score = next((c[0] for c in cands if c[1] is type(cur)), None)
+            if cur_score is None:
+                # not offered this time round (its reason may come and go): it keeps most of what it started with
+                # rather than counting for nothing - otherwise two near-equal choices take turns every second
+                cur_score = self.cur_score0 * 0.75
+            # commitment: something just begun is only dropped for something clearly better, so two needs pulling
+            # against each other (the cold and the shame, the party and the fire) take turns slowly, not every second
+            age = ctx.now() - self.started_t
+            margin = 0.25 + (0.5 * (1.0 - age / 8.0) if age < 8.0 else 0.0)
+            if not cur.interruptible or best[0] < cur_score + margin or type(cur) is best[1]:
                 return cur
         for score, cls, reason, kw in cands[:4]:
             act = cls(**kw)
             if self.switch(act, ctx):
+                self.cur_score0 = score
                 self.think_about(cls.group, reason, kw, ctx)
                 return act
             self.cooldown[cls.name] = ctx.now() + 20
@@ -391,6 +414,8 @@ class Brain:
             return False
         self.current = act
         self.current_group = act.group
+        self.cur_score0 = 1.0                  # chosen outside decide (a request, an order): firmly meant
+        self.started_t = ctx.now()
         self.start_state = self.snapshot_state()
         n.d["activity"] = act.label
         return True
@@ -445,6 +470,7 @@ class Brain:
             if st == "fail":
                 self.cooldown[act.name] = ctx.now() + 30
             self.finish(ctx, ok=(st == "done"))
+            self.npc.next_think = min(getattr(self.npc, "next_think", 0.0), ctx.now() + 0.3)   # decide what's next soon
 
     def to_json(self):
         return self.habits.to_json()

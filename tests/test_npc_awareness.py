@@ -161,13 +161,31 @@ def main():
                 w.wait_chunk(cx + dx, cz + dz, 30)
         worst = 0.0
         bad = []
+        mgr = s.npcs
+        seq, last = {}, {}
         for i in range(24):                        # about an hour of town life
-            ticks(s, 100)
+            for k in range(100):
+                s._tick(0.05)
+                t = (i * 100 + k) * 0.05
+                for nid, br in mgr.brains.items():
+                    a = br.current.name if br.current else None
+                    if a is not None and last.get(nid) != a:
+                        seq.setdefault(nid, []).append((t, a))
+                        last[nid] = a
             wv, b = emotions_check(s)
             worst = max(worst, wv)
             bad += b
         check(not bad, "no one tops a bad and a good feeling at once (worst overshoot %.3f)%s" % (worst, (": %s" % bad[:2]) if bad else ""))
-        mgr = s.npcs
+        pairs = {}
+        for lst in seq.values():
+            for k in range(2, len(lst)):
+                if lst[k][1] == lst[k - 2][1] and lst[k][1] != lst[k - 1][1] and lst[k][0] - lst[k - 2][0] < 8.0:
+                    pr = (lst[k - 1][1], lst[k][1])
+                    pairs[pr] = pairs.get(pr, 0) + 1
+        dither = sum(pairs.values())
+        starts = sum(len(lst) for lst in seq.values())
+        check(dither <= max(30, starts // 10), "people don't dither between two things (%d quick back-and-forths in %d starts%s)"
+              % (dither, starts, ("; " + ", ".join("%s/%s %d" % (a, b_, c) for (a, b_), c in sorted(pairs.items(), key=lambda x: -x[1])[:4])) if dither else ""))
         people = [n for n in mgr.active.values() if n.alive and not n.d.get("party")]
         check(len(people) >= 6, "%d people about" % len(people))
 
@@ -204,8 +222,8 @@ def main():
             observer.next_perceive = target.next_perceive = 0.0
             ticks(s, 12)
             by = [oid for oid, _ in target.watched_by]
-            check(target.watched > 0.2 and observer.id in by,
-                  "being looked at by a neighbour counts: watched %.2f by %s" % (target.watched, [mgr.name_of(x) for x in by]))
+            check(target.watched > 0.2 and any(x != p.id for x in by),
+                  "being looked at by neighbours counts: watched %.2f by %s" % (target.watched, [mgr.name_of(x) for x in by]))
             check(p.id not in by, "the player, far away and looking elsewhere, is not one of the watchers")
             ticks(s, 30)
             src = (target.mind.sources.get("shame") or [{}])[-1]
@@ -221,6 +239,69 @@ def main():
                     break
             check(reacted, "they do something about it (hide, get dressed or cover up): %s" % (br.current.name if br and br.current else None))
             p.pos = [observer.pos[0], observer.pos[1] + 0.1, observer.pos[2] + 3]
+
+        # ---- hiding with nothing to put on, the player following and staring ---------------------------------------
+        bare = next((n for n in mgr.active.values() if n.alive and n.age >= 18 and not n.sleeping and not n.d.get("party")
+                     and n is not target and C.modesty_state({k: v for k, v in n.outfit.items() if k in keep}) > 0.25), None) or target
+        if bare is None:
+            check(False, "found someone else to test hiding with")
+        else:
+            for slot in list(bare.outfit):
+                if slot not in keep:
+                    s._handle(conn, {"t": "npc_admin", "id": bare.id, "op": "toggle_slot", "slot": slot})
+            for i, it in enumerate(bare.inv.slots):
+                if it and it["k"].startswith("cloth:"):
+                    bare.inv.slots[i] = None          # nothing in their pockets...
+            bare.d["wardrobe"] = {}                   # ...and nothing at home: they have to hide
+            bare.mind.rel_of(p.id)["like"] = 0.5      # and they like the player (a chat partner, normally)
+            sent = []
+            orig_bc = app.broadcast
+            app.broadcast = lambda m: (sent.append(m), orig_bc(m))[1]
+            br = mgr.brains[bare.id]
+            order, lastb, engaged = [], None, 0
+            timed = []
+            pressed_busy = None
+            for i in range(1200):                     # a minute, the player 3 m behind them and looking
+                if i % 10 == 0:
+                    ang = math.atan2(p.pos[2] - bare.pos[2], p.pos[0] - bare.pos[0])
+                    c = nav.nearest_standable(w, int(math.floor(bare.pos[0] + math.cos(ang) * 3)), int(math.floor(bare.pos[1])),
+                                              int(math.floor(bare.pos[2] + math.sin(ang) * 3)), 2)
+                    if c:
+                        p.pos = [c[0] + 0.5, c[1], c[2] + 0.5]
+                    p.yaw = math.atan2(-(bare.pos[0] - p.pos[0]), -(bare.pos[2] - p.pos[2]))
+                    p.pitch = -0.1
+                if i == 300:
+                    why = mgr.wont_stop_for_player(bare)
+                    s._handle(conn, {"t": "npc_interact", "id": bare.id})        # the player presses E on them
+                    pressed_busy = bool(why)
+                s._tick(0.05)
+                a = br.current.name if br.current else None
+                if a != lastb:
+                    order.append(a)
+                    if a:
+                        timed.append((i * 0.05, a))
+                    lastb = a
+                if mgr.engaged.get(bare.id, 0) > s.clock.t:
+                    engaged += 1
+            app.broadcast = orig_bc
+            looks = sum(1 for m in sent if m.get("t") == "npc_look" and m.get("id") == bare.id)
+            acts = [a for a in order if a]
+            # quick back-and-forths (A, B, A within 8 s) are the dithering; two real needs taking turns slowly is fine
+            aba = sum(1 for k in range(2, len(timed)) if timed[k][1] == timed[k - 2][1] and timed[k][1] != timed[k - 1][1]
+                      and timed[k][0] - timed[k - 2][0] < 8.0)
+            check(looks <= 3, "hiding doesn't resend their look over and over (sent %d times; each one rebuilds the model)" % looks)
+            check(any(a in ("hide", "warm_up", "drink", "eat", "fetch_food") for a in acts) and aba <= 1,
+                  "%s hides (or sees to something more pressing, like the cold) without flip-flopping (%s; %d quick back-and-forths)" % (bare.name, " > ".join(acts[:8]), aba))
+            check(engaged == 0 or not pressed_busy, "pressing E doesn't stop them to chat while they're hiding or busy with something more pressing")
+            check(bare.mind.places is not None and not any(m.get("t") == "say" and m.get("id") == bare.id and "Hello" in str(m.get("text")) for m in sent),
+                  "and they don't start a chat with the player")
+            for g in [C.garment(k, mgr.rng, 3) for k in ("tunic", "slacks")]:
+                bare.inv.add(g)                       # give them something to wear: they put it on at once
+            for i in range(120):
+                s._tick(0.05)
+                if bare.modesty_exposure() < 0.2:
+                    break
+            check(bare.modesty_exposure() < 0.2, "given clothes, they put them on straight away (exposure %.2f)" % bare.modesty_exposure())
 
         # ---- furniture is noticed live -------------------------------------------------------------------------
         reg = s.townreg

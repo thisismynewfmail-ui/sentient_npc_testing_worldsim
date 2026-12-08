@@ -51,6 +51,11 @@ There is no spawning and no shortcut: if nobody saw it and nobody told, nobody k
 
 ## The player's chat
 
+People only stop for the player when nothing more pressing is going on (`NPCManager.wont_stop_for_player`):
+someone hiding, fleeing, fighting, afraid, ashamed, bleeding or freezing brushes the player off ("Not now!",
+"Don't look at me!") and carries on, and a conversation already under way lets them go the moment something
+like that comes up.
+
 `player_talk(n, text, conn)`:
 
 1. The line goes into the LLM history (`n.d["chat_player"]`, last 12) and the chat log shown in the window

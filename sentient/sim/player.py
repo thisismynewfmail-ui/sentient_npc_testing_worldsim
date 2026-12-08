@@ -39,7 +39,8 @@ class Player:
         self.favorite_npc = None
         self.stocks = {}         # ticker -> shares
         self.spawn = None
-        self.gamemode = "survival"
+        self.gamemode = "survival"     # "creative" (F4): needs and health held full; NPC capsules (J)
+        self.capsules = []             # people caught in capsules: [{"id", "name", "app", "t"}], last one out first
         self.last_input = 0.0
         self.noise = 0.0         # how much noise the player makes (for NPC hearing)
         self.visible = 1.0       # visibility factor (stealth)
@@ -131,7 +132,7 @@ class Player:
                 "rep": self.rep, "tags": self.tags, "intimacy": self.intimacy, "party": self.party, "pets": self.pets,
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
-                "ammo_loaded": self.ammo_loaded}
+                "ammo_loaded": self.ammo_loaded, "capsules": self.capsules}
 
     @classmethod
     def from_json(cls, d):
@@ -144,7 +145,7 @@ class Player:
         if "inv" in d:
             p.inv = Inventory.from_json(d["inv"])
         for k in ("hotbar", "outfit", "wallet", "skills", "rep", "tags", "intimacy", "party", "pets", "home", "favorite_npc",
-                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded"):
+                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -158,4 +159,19 @@ class Player:
                 "spo2": round(b.spo2), "modesty": self.modesty(), "god": b.god, "blood": round(b.blood / max(1.0, b.blood_max), 3),
                 "bladder": round(b.bladder, 3), "hygiene": round(b.hygiene, 3), "wet": round(b.wet, 2), "bounty": round(self.bounty, 1),
                 "sleeping": bool(self.sleeping), "sitting": self.sitting is not None, "drawn": self.weapon_drawn,
-                "shock": b.shock_class(), "effects": [e[0] for e in b.effects][:6]}
+                "shock": b.shock_class(), "effects": [e[0] for e in b.effects][:6], "creative": self.gamemode == "creative",
+                "capsules": len(self.capsules)}
+
+    def hold_full(self):
+        """Creative mode: every meter stays full - no hunger, thirst, tiredness, lost stamina, injury or chill."""
+        b = self.body
+        b.god = True
+        if b.health() < 0.999 or b.blood < b.blood_max or b.temp != 37.0 or b.pain > 0:
+            b.full_heal()
+        b.hunger = b.thirst = 0.0
+        b.dehyd = b.starve = 0.0
+        b.energy = b.stamina = 1.0
+        b.bladder = 0.0
+        b.hygiene = 1.0
+        b.pain = 0.0
+        b.breath = 1.0

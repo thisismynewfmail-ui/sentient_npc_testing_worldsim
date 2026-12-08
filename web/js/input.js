@@ -5,6 +5,7 @@ export const ACTION_LABELS = {
   forward: 'Move forward', back: 'Move back', left: 'Strafe left', right: 'Strafe right', jump: 'Jump / swim up', sprint: 'Sprint',
   crouch: 'Crouch / sneak', interact: 'Interact (talk, open, use)', attack: 'Attack / break', use: 'Use item / place', inventory: 'Inventory',
   drop: 'Drop item', map: 'World map', chat: 'Chat / speak', inspect_npc: 'Inspect NPC (F2)', admin: 'Admin view (F6)', debug: 'Debug overlay (F7)', npc_debug: 'Full NPC debug (F10)',
+  creative: 'Creative mode (F4)', capsule: 'Capsule: catch / set down a person (creative)',
   party: 'Party & reputation', journal: 'Journal & news', market: 'Stock market', thoughts: 'Read thoughts', pause: 'Pause menu',
   screenshot: 'Screenshot', hotbar1: 'Hotbar 1', hotbar2: 'Hotbar 2', hotbar3: 'Hotbar 3', hotbar4: 'Hotbar 4', hotbar5: 'Hotbar 5',
   hotbar6: 'Hotbar 6', hotbar7: 'Hotbar 7', hotbar8: 'Hotbar 8', hotbar9: 'Hotbar 9', zoom: 'Zoom', walk_toggle: 'Walk toggle',

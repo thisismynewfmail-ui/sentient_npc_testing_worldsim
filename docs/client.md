@@ -61,6 +61,27 @@ nearby lamps (`setLight(brightness, torchShare)`). Both finish with the same sof
 * F6 - admin view: a free camera and the admin tools; click a person to inspect them (also F2). The NPC
   panel has God mode and **Pause meters** side by side.
 
+## Creative mode and capsules
+
+F4 toggles creative mode (`{t: 'creative'}`): the server holds the player's needs, stamina and health full
+(`Player.hold_full`), the HUD shows a CREATIVE badge and the capsule canister appears on the right
+(`UI.updateCanister`: up to six glass capsules, each with a still portrait drawn once by the shared portrait
+renderer; the last one caught - set down first - is highlighted). J (shared with the journal; in creative mode
+it is the capsule key) catches the person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if
+nobody is targeted, sets the last one down at the block face you look at (`op: 'release'`, like placing a
+block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
+
+## Labels and subtitles
+
+Nothing is written under the crosshair for blocks or things on the ground; people and creatures still show
+their name and what they are doing. What people say appears centre-screen with their name ("NPC World
+Subtitles" in Settings > Gameplay > Display, `gameplay.subtitles`; every line goes through `UI.say`).
+
+## People's looks
+
+`npc_look` / `npc_app` messages carry a person's appearance; `Entities._setApp` rebuilds the model only when it
+really differs from the one already shown (a rebuild restarts their animation).
+
 ## Leaving a world
 
 "Save & quit to menu" (`Game.quitToMenu`) shows "Saving the world...", waits for the server's reply (sent once

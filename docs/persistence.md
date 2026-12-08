@@ -55,6 +55,12 @@ Two rules keep the game thread (which holds `session.lock` while it ticks) from 
 On exit `main.py` saves, flushes, stops the HTTP server and leaves with `os._exit(0)`, so a busy worker
 process can't keep the window open.
 
+## Capsules
+
+`player.json` keeps `gamemode` and the canister (`capsules`: id, name, appearance). A person in a capsule has
+`state: "capsule"` in their record and in `npcs/_index.json`; `NPCManager.check_capsules` (on join) puts
+anyone no longer in the canister back into their life and drops entries for people who no longer exist.
+
 ## Keeping old saves working
 
 * New fields: give them a default when loading (`d.get("field", default)`, `setdefault`) and in `__init__`.

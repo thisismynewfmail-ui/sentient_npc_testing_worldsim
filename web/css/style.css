@@ -291,3 +291,22 @@ pre.tpl { white-space: pre-wrap; font: 11px var(--mono); color: #cfc; background
 .saving-note { position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%); z-index: 9999; padding: 14px 26px;
   background: rgba(10, 14, 16, 0.86); color: #e9dfc8; font: 18px Georgia, serif; border: 1px solid #6b5a3a; border-radius: 6px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6); pointer-events: none; }
+
+/* creative mode: the badge and the capsule canister on the right */
+#creativebadge { position: absolute; top: 62px; right: 14px; padding: 3px 10px; font: bold 12px Consolas, monospace; letter-spacing: 2px;
+  color: #0b2830; background: linear-gradient(#9ff2ff, #4cc8e6); border-radius: 4px; box-shadow: 0 0 12px rgba(80, 220, 255, 0.55); }
+#canister { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 92px; padding: 8px 6px 6px; border-radius: 14px;
+  background: linear-gradient(90deg, rgba(20, 40, 48, 0.82), rgba(34, 64, 74, 0.82)); border: 2px solid rgba(120, 220, 245, 0.6);
+  box-shadow: inset 0 0 18px rgba(90, 210, 240, 0.25), 0 6px 20px rgba(0, 0, 0, 0.5); pointer-events: none; text-align: center; }
+#canister.dim { opacity: 0.55; }
+#canister .can-title { font: bold 10px Consolas, monospace; letter-spacing: 2px; color: #9fe9fb; margin-bottom: 5px; }
+#canister .can-slots { display: flex; flex-direction: column; gap: 5px; }
+#canister .can-slot { display: flex; flex-direction: column; align-items: center; }
+#canister .can-glass { width: 56px; height: 46px; border-radius: 23px / 18px; overflow: hidden;
+  background: radial-gradient(ellipse at 35% 30%, rgba(220, 250, 255, 0.55), rgba(70, 170, 200, 0.25) 55%, rgba(20, 60, 75, 0.6));
+  border: 1px solid rgba(160, 235, 255, 0.7); box-shadow: inset 0 0 8px rgba(160, 240, 255, 0.5); }
+#canister .can-slot.empty .can-glass { opacity: 0.35; }
+#canister .can-slot.next .can-glass { border-color: #e8fbff; box-shadow: 0 0 10px rgba(150, 240, 255, 0.85), inset 0 0 8px rgba(160, 240, 255, 0.6); }
+#canister .can-face { width: 56px; height: 46px; display: block; }
+#canister .can-name { font: 10px Georgia, serif; color: #dff6fb; max-width: 86px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#canister .can-hint { margin-top: 6px; font: 9px Consolas, monospace; color: #9fd8e6; line-height: 1.25; }

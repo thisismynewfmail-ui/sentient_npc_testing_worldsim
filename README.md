@@ -34,10 +34,16 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Inspect NPC (inventory, mind, body) | F2 | Read thoughts | R |
 | Admin top-down view | F6 | Debug overlay | F7 |
 | Full NPC debug (anywhere) | F10 | Screenshot | F9 |
+| Creative mode | F4 | Capsule: catch / set down a person (creative) | J |
 | Map | M | Party & reputation | P |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
 | Hotbar | 1–9, wheel | Drop item | Q |
+
+**Creative mode (F4)** keeps your hunger, thirst, stamina, health and the rest full. In creative mode, look at
+someone and press **J** to draw them into a capsule - it goes into the canister on the right of the screen (up
+to six) - and press J again while looking at a spot to set the last one caught down there, like placing a block.
+They come out dazed, with no idea how they got there.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
@@ -142,7 +148,7 @@ sentient/
 web/                    browser client: people (person.js, skin.js, face.js), world, UI (three.js r170 in web/lib)
 tools/                  Windows cross-build (C launcher + payload builder)
 buildhere/              SentientWorldSim.exe, build.bat, icon
-tests/                  smoke test, NPC life and awareness, building, store and collision tests, WebSocket client
+tests/                  smoke test, NPC life, awareness and creative-mode, building, store and collision tests
 docs/                   developer documentation: how every system works and how to extend it
 ```
 
@@ -158,6 +164,14 @@ python tests/smoke_server.py
 
 Creates a world in a temporary folder, joins over WebSocket, streams chunks, wakes NPCs, talks to one,
 uses the admin panel, trades stock, saves, quits and reloads (about 10 seconds).
+
+```bash
+python tests/test_creative.py
+```
+
+About 20 seconds: creative mode holds your meters full, J catches a person in a capsule (out of the world, not
+simulated, kept through a save and reload) and sets them down dazed where you look, the canister holds six,
+and survival mode lets the meters run again.
 
 ```bash
 python tests/test_buildings.py

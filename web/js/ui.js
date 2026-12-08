@@ -2,6 +2,7 @@
 import { h, clear, panel, clamp, fmtMoney, titleCase, css, lerp } from './util.js';
 import { itemIcon } from './sprites.js';
 import { keyName } from './input.js';
+import { Portrait } from './portrait.js';
 
 export class UI {
   constructor(game) {
@@ -31,7 +32,10 @@ export class UI {
       this.heldName = h('div', { id: 'helditem' }),
       this.meters = h('div', { id: 'meters' }),
       this.hotbar = h('div', { id: 'hotbar' }),
-      this.sleepEl = h('div', { id: 'sleepfx' }, 'Z z z'));
+      this.sleepEl = h('div', { id: 'sleepfx' }, 'Z z z'),
+      this.creativeEl = h('div', { id: 'creativebadge', class: 'hidden' }, 'CREATIVE'),
+      this.canister = h('div', { id: 'canister', class: 'hidden' },
+        h('div', { class: 'can-title' }, 'CAPSULES'), this.canSlots = h('div', { class: 'can-slots' }), this.canHint = h('div', { class: 'can-hint' })));
     this.root.appendChild(this.hud);
     // compass strip
     const marks = [];
@@ -211,6 +215,36 @@ export class UI {
     }
   }
 
+  // the capsule canister (creative mode): people caught with J, the last one caught set down first
+  updateCanister(list, creative) {
+    list = list || [];
+    this.creativeEl.classList.toggle('hidden', !creative);
+    this.canister.classList.toggle('hidden', !creative && !list.length);
+    this.canister.classList.toggle('dim', !creative);
+    const key = list.map((c) => c.id).join(',') + '|' + (creative ? 1 : 0);
+    if (this._canKey === key) return;
+    this._canKey = key;
+    clear(this.canSlots);
+    list.forEach((c, i) => {
+      const cv = h('canvas', { class: 'can-face' });
+      this.canSlots.appendChild(h('div', { class: 'can-slot' + (i === list.length - 1 ? ' next' : '') },
+        h('div', { class: 'can-glass' }, cv), h('div', { class: 'can-name' }, (c.name || '?').split(' ')[0])));
+      if (c.app) {
+        // a still portrait: a few frames from the shared portrait renderer, then it lets go (the picture stays)
+        requestAnimationFrame(() => {
+          try {
+            const pt = new Portrait(cv, { fov: 22, mode: 'bust' });
+            pt.setApp(c.app);
+            pt.setState({ anim: 'idle', expr: ['content', 0.3] });
+            setTimeout(() => pt.dispose(), 700);
+          } catch (e) { /* no picture, just the name */ }
+        });
+      }
+    });
+    for (let i = list.length; i < 6; i++) this.canSlots.appendChild(h('div', { class: 'can-slot empty' }, h('div', { class: 'can-glass' })));
+    this.canHint.textContent = !creative ? 'F4 for creative mode to use them' : (list.length ? 'J: catch someone / set the last one down where you look' : 'J: look at someone to catch them');
+  }
+
   updateHud(hud, clock, weather) {
     if (!hud) return;
     this._gauge('health', hud.health, '#d83a3a', hud.health < 0.3);
@@ -238,7 +272,7 @@ export class UI {
       hud.bounty > 0 ? h('div', { style: { color: '#ff7a6a' } }, 'Bounty ' + fmtMoney(hud.bounty)) : null,
       g.townName ? h('div', { class: 'muted' }, g.townName + (g.standing ? ' — ' + g.standing : '')) : null,
       h('div', { class: 'tags' }, tags.map(([k]) => h('span', { class: 'tag' + (['thief', 'murderer', 'thug', 'enemy', 'traitor'].includes(k) ? ' bad' : ['hero', 'friend', 'benefactor', 'healer'].includes(k) ? ' good' : '') }, titleCase(k)))),
-      hud.god ? h('div', { style: { color: '#ffd84a' } }, 'GOD MODE') : null,
+      hud.god && !hud.creative ? h('div', { style: { color: '#ffd84a' } }, 'GOD MODE') : null,
       (hud.effects || []).length ? h('div', { class: 'muted' }, hud.effects.join(', ')) : null));
     const mod = +hud.modesty || 0;
     this.modestyEl.textContent = mod > 0.6 ? 'You are practically naked — people will stare' : mod > 0.25 ? 'You are not properly dressed' : '';
