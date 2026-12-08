@@ -31,7 +31,19 @@ answer a call, visit), social and leisure, stealing (weighed morally), party fol
 
 `Brain.decide` multiplies each score by the habit network's prediction for that action's group (`GROUPS`,
 learned from how good each choice turned out), a little noise, and a cooldown penalty; then switches unless
-the current action is not interruptible or the best is not clearly (by 0.25) better.
+the current action is not interruptible or the best is not clearly better. "Clearly" has hysteresis, so people
+don't dither:
+
+* the margin is 0.25, plus up to 0.5 more for an action started less than 8 s ago (commitment - two needs
+  pulling against each other, like the cold and shame, take turns slowly instead of every second);
+* an action whose candidate isn't offered this round keeps 75 % of the score it was chosen with
+  (`Brain.cur_score0`) instead of counting as zero;
+* candidate generators must not flip a coin per think - choose by time spells or stick with what is running
+  (see `NPCManager._counter_spell`: shopkeepers used to shuttle between counter and bench every second);
+* an interrupt (a scream, a gunshot, a blow) forces a fresh decision, but only something urgent (1.5+) replaces
+  an action that can't be dropped, and only something clearly better replaces one that can.
+
+`tests/test_npc_awareness.py` counts quick A-B-A switches over a town-hour; keep it low when adding behaviours.
 
 When an action ends, `Brain.finish(ctx, ok=...)` tells the habit network how it went and calls
 `ctx.on_action_end(npc, action, ok)` so the map of places learns from it (see memory.md).
@@ -115,6 +127,36 @@ Modesty runs on it: shame and embarrassment rise with `watched` (anyone looking,
 `shame_pressure` sends people to `Hide` when they are seen underdressed, and `Hide` moves on if someone keeps
 staring at the hiding place. Unobserved, an underdressed person feels only a little uneasy. The F10 overlay
 shows it as `AWARE nn% seen by ...` (and `SEES YOU` for their awareness of the player).
+
+## Hiding, getting dressed, and ignoring the player
+
+* `PutOn` - underdressed with clothes in their pockets: they put them on where they stand, before anything
+  else (it outranks hiding and warming up).
+* `Hide` (shame) - goes home to get dressed if their wardrobe has clothes (`dress_spot`), else to a bath or
+  bedroom no outsider can see, else the nearest spot out of everybody's sight (`safe_spot`). Found again
+  (watched for over a second) they move on to somewhere new - never a spot they were found in - and with
+  nowhere left to hide they run from the eyes on them (`flee_spot`). It ends when they are dressed, when the
+  feeling has passed, or when a body need outweighs it (`Hide.pressing`: the brain doesn't start hiding just
+  before the point where hiding gives up, so the two can't alternate). Body needs also lower the hide score
+  gradually, so a freezing person warms up first.
+* `cover_up` / `change_outfit` only tell clients about a look when the outfit really changed - every
+  `npc_look` rebuilds the model in the browser (a stream of identical ones made people shake in place).
+* Underdressed and minding it (`exposed` in `Brain.candidates`: exposure above 0.25 and modesty above 0.25),
+  people keep away from others even when nobody happens to be looking: no chats, no looking for company or
+  calling out, no visits, outings, trips or investigating noises.
+* The player comes second to fear, shame, fleeing, fighting and pressing needs: `wont_stop_for_player(n)`.
+  Then pressing E gets a brush-off line ("Don't look at me!") instead of the 15 s stop-and-face, chat gets a
+  word over the shoulder, a conversation already under way releases them, and they don't start small talk
+  with anyone (nor do other people start it with them).
+
+## Capsules and being dazed
+
+In creative mode the player can catch a person in a capsule (`NPCManager.capture`): they leave the world with
+index state `"capsule"` - not activated, not simulated in the background, no time passing for them - and are
+listed in `player.capsules`. Set down again (`release_capsule`) they come out `Disoriented`: a hand to the head
+(`dizzy`), a few unsteady steps (never off a ledge), a long look around, surprise and a little fear, and an
+`uncanny` memory of being pulled into the dark. `check_capsules` keeps the canister and the index in step on
+join.
 
 ## Pausing an NPC's meters (admin)
 

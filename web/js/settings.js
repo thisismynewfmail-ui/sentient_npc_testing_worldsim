@@ -136,7 +136,7 @@ export class SettingsWindow {
     el.appendChild(this.row('Pause on season', this.select('gameplay.season_lock', [[null, 'Seasons change normally'], ...SEASONS.map((s, i) => [i, 'Stay in ' + titleCase(s)])]), 'Freeze the world in one season'));
     el.appendChild(h('h3', {}, 'Display'));
     el.appendChild(this.row('Show NPC thoughts', this.check('gameplay.show_thoughts')));
-    el.appendChild(this.row('Subtitles', this.check('gameplay.subtitles')));
+    el.appendChild(this.row('NPC World Subtitles', this.check('gameplay.subtitles'), 'People\'s names and what they say, in the middle of the screen'));
     el.appendChild(this.row('Name tags', this.check('gameplay.show_names')));
     el.appendChild(this.row('Skinnier bodies', this.check('gameplay.skinny'), 'Draw everyone one body form slimmer (classic → slim arms, slim → skinny arms and legs)'));
     el.appendChild(this.row('Blood & injuries', this.check('gameplay.gore')));

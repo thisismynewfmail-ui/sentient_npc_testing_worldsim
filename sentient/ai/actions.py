@@ -1364,53 +1364,181 @@ class ChangeClothes(AtAnchor):
 
 
 @register
-class Hide(Action):
-    """Shame or fear: get out of sight to a private, safe place (home, bedroom, bath, or a secluded corner)."""
-    name = "hide"
-    label = "hiding away"
+class Disoriented(Action):
+    """Just set down out of a capsule: unsteady, a hand to the head, a few wobbling steps and a long look around
+    before they gather themselves (and then get on with their life - wherever it is they find themselves)."""
+    name = "disoriented"
+    label = "dazed"
     group = "safety"
     interruptible = False
 
     def start(self, npc, ctx):
+        self.d = float(self.kw.get("dur", random.uniform(8.0, 14.0)))
+        self.leg = 0.0
+        self.walking = False
+        self.dir = npc.yaw
+        npc.anim = "dizzy"
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.t >= self.d:
+            npc.vel[0] = npc.vel[2] = 0.0
+            npc.anim = "idle"
+            return "done"
+        if self.t < self.d * 0.65:
+            self.leg -= dt
+            if self.leg <= 0:
+                self.leg = random.uniform(0.7, 1.6)
+                self.walking = random.random() < 0.55
+                self.dir = npc.yaw + random.uniform(-1.2, 1.2)
+            npc.anim = "dizzy"
+            if self.walking:
+                fx, fz = -math.sin(self.dir), -math.cos(self.dir)
+                nx, nz = int(math.floor(npc.pos[0] + fx * 0.7)), int(math.floor(npc.pos[2] + fz * 0.7))
+                if nav.node_ok(ctx.world, nx, int(math.floor(npc.pos[1] + 0.05)), nz):    # never stagger off a ledge
+                    npc.yaw = self.dir + math.sin(self.t * 3.0) * 0.25
+                    npc.vel[0], npc.vel[2] = fx * 0.9, fz * 0.9
+                    return "run"
+                self.walking = False
+            npc.vel[0] = npc.vel[2] = 0.0
+        else:
+            npc.vel[0] = npc.vel[2] = 0.0
+            npc.anim = "look_around"
+        return "run"
+
+
+@register
+class PutOn(Action):
+    """Underdressed with clothes in their pockets: put them on, right where they stand (a moment's work, and the
+    first thing anyone would do - before hiding or looking for a fire)."""
+    name = "put_on"
+    label = "getting dressed"
+    group = "safety"
+    interruptible = False
+
+    def start(self, npc, ctx):
+        self.d = 1.4
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.anim = "idle"
+        npc.pose = "cover_body"
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        npc.vel[0] = npc.vel[2] = 0.0
+        if self.t < self.d:
+            return "run"
+        npc.pose = None
+        ctx.cover_up(npc)
+        return "done"
+
+
+@register
+class Hide(Action):
+    """Shame or fear: get out of sight.  For shame: home to get dressed if there are clothes there, else a
+    private corner nobody can see; found again, they move on to somewhere new - never back to a spot they were
+    found in - and with nowhere left to hide they keep running from the eyes on them.  It ends once they are
+    dressed, the feeling has passed, or a body need (thirst, hunger, cold, exhaustion) outweighs it."""
+    name = "hide"
+    label = "hiding away"
+    group = "safety"
+    interruptible = False
+    MAX_MOVES = 6
+
+    def start(self, npc, ctx):
         self.reason = self.kw.get("reason", "shame")
-        goal = ctx.safe_spot(npc)
+        self.spots = []          # every place hidden in so far: being found there sends them somewhere else
+        self.seen_t = 0.0
+        self.moves = 0
+        self.cover_t = 0.0
         npc.pose = "cover_body" if self.reason == "shame" else "cower"
+        if self.reason == "shame" and ctx.cover_up(npc) and npc.modesty_exposure() < 0.2:
+            return False         # something to put on right there in their pockets: nothing to hide from
+        goal = ctx.safe_spot(npc, dress=self.reason == "shame")
+        if goal is None and self.reason == "shame":
+            goal = ctx.flee_spot(npc)
         if goal and self.go(npc, ctx, goal, near=0.8, run=True):
+            self.spots.append(tuple(goal))
             return True
         return False
 
+    @staticmethod
+    def pressing(npc, reason="shame", entering=False):
+        """A body need that outweighs hiding now.  The brain doesn't even start hiding a little before the point
+        where hiding gives up (entering=True), so the two can never take turns every second."""
+        b = npc.body
+        m = 0.92 if entering else 1.0
+        if reason == "shame":
+            return (b.thirst > 0.85 * m or b.hunger > 0.92 * m or b.bladder > 0.97 * m or b.energy < 0.06 / m
+                    or b.temp < (35.9 if entering else 35.6) or getattr(b, "cold_stress", 0.0) > (0.8 if entering else 0.9))
+        return b.thirst > 0.7 * m or b.hunger > 0.85 * m or b.temp < (36.0 if entering else 35.8)   # fear gives way too
+
+    def _pressing(self, npc):
+        return self.pressing(npc, self.reason)
+
+    def _move_on(self, npc, ctx):
+        """Found: somewhere new to hide, else away from the eyes on them."""
+        goal = ctx.safe_spot(npc, avoid=self.spots, dress=self.reason == "shame")
+        if goal is None:
+            goal = ctx.flee_spot(npc)
+        if goal is None or not self.go(npc, ctx, goal, near=0.8, run=True):
+            return False
+        self.moves += 1
+        self.spots.append(tuple(goal))
+        self.phase = "go"
+        self.t = 0.0
+        self.seen_t = 0.0
+        return True
+
     def step(self, npc, ctx, dt):
+        shame = self.reason == "shame"
+        if self._pressing(npc):
+            return "done"                          # other needs outweigh it now
+        if shame and npc.modesty_exposure() < 0.2:
+            return "done"                          # dressed: nothing left to hide (the feeling fades by itself)
+        if shame:
+            self.pocket_t = getattr(self, "pocket_t", 0.0) + dt
+            if self.pocket_t > 1.0:                # something to wear turned up (given, found): on with it, even mid-run
+                self.pocket_t = 0.0
+                if ctx.pocket_clothes(npc) and ctx.cover_up(npc) and npc.modesty_exposure() < 0.2:
+                    return "done"
         if self.phase == "go":
             r = self.move(npc, ctx, dt)
-            npc.pose = "cover_body" if self.reason == "shame" else "cower"
-            if r == "arrived":
+            npc.pose = "cover_body" if shame else "cower"
+            if r in ("arrived", "stuck"):
                 self.phase = "wait"
-                npc.anim = "crouch"
-            elif r == "stuck":
-                self.phase = "wait"
+                self.t = 0.0
+                npc.anim = "crouch" if not shame else "idle"
+                npc.vel[0] = npc.vel[2] = 0.0
+                if shame and ctx.cover_up(npc) and npc.modesty_exposure() < 0.2:
+                    return "done"
             return "run"
         self.t += dt
-        npc.anim = "crouch" if self.reason != "shame" else "idle"
-        if self.reason == "shame":
-            if npc.modesty_exposure() > 0.2:
-                ctx.cover_up(npc)
-                # still being stared at here (by anyone - a neighbour as much as the player)? find somewhere else
-                if getattr(npc, "watched", 0.0) > 0.45 and self.t > 4.0 and self.kw.get("moves", 0) < 2:
-                    goal = ctx.safe_spot(npc)
-                    if goal and self.go(npc, ctx, goal, near=0.8, run=True):
-                        self.kw["moves"] = self.kw.get("moves", 0) + 1
-                        self.phase = "go"
-                        self.t = 0.0
-                        return "run"
-            if npc.mind.emotions.get("shame", 0) < 0.15 and npc.modesty_exposure() < 0.2:
-                return "done"
+        npc.anim = "crouch" if not shame else "idle"
+        npc.pose = "cover_body" if shame else "cower"
+        if shame:
+            self.cover_t += dt
+            if self.cover_t > 3.0:                 # now and then: anything to put on after all?
+                self.cover_t = 0.0
+                if ctx.cover_up(npc) and npc.modesty_exposure() < 0.2:
+                    return "done"
+            # being looked at here again (by anyone - a neighbour as much as the player): move on
+            if getattr(npc, "watched", 0.0) > 0.45:
+                self.seen_t += dt
+            else:
+                self.seen_t = max(0.0, self.seen_t - dt * 0.5)
+            if self.seen_t > 1.0:
+                if self.moves < self.MAX_MOVES and self._move_on(npc, ctx):
+                    return "run"
+                self.seen_t = 0.0
+            emo = npc.mind.emotions
+            if emo.get("shame", 0) < 0.15 and emo.get("embarrassment", 0) < 0.15 and getattr(npc, "watched", 0.0) < 0.1 and self.t > 15:
+                return "done"                      # it has passed (a bold soul doesn't hide for long)
         else:
             if npc.mind.emotions.get("fear", 0) < 0.15:
                 return "done"
-            b = npc.body
-            if b.thirst > 0.7 or b.hunger > 0.85 or b.temp < 35.8:
-                return "done"                          # fear gives way to thirst, hunger and cold
-        return "done" if self.t > 90 else "run"
+        return "done" if self.t > 120 else "run"
 
 
 @register

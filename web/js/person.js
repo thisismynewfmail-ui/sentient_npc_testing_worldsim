@@ -594,6 +594,13 @@ export class HumanModel {
       case 'pray': p.shLX = 0.6; p.shRX = 0.6; p.shLY = -0.95; p.shRY = 0.95; p.elL = 1.75; p.elR = 1.75; p.headX = 0.35; break;
       case 'stand_guard': p.shLZ = -0.04; p.shRZ = 0.04; p.chestX = -0.04; break;
       case 'look_around': p.headY = Math.sin(this.t * 0.8) * 0.9; break;
+      case 'dizzy': { // just set down out of a capsule: a hand to the forehead, swaying, unsteady on their feet
+        const sw = Math.sin(this.t * 2.1), sw2 = Math.sin(this.t * 1.3 + 1.0);
+        p.shRX = 1.0; p.shRY = 0.5; p.shRZ = 0.25; p.elR = 2.45;
+        p.shLX = 0.25 + sw * 0.15; p.shLZ = -0.35; p.elL = 0.3;
+        p.headX = 0.15 + sw2 * 0.06; p.headZ = sw * 0.16; p.chestX = 0.06;
+        p.knL = -0.2; p.knR = -0.2; lean = 0.08 + sw2 * 0.05; break;
+      }
       case 'look_down': p.headX = 0.5; break;
       case 'nod': p.headX = 0.15 + swing(7, 0.15); break;
       case 'wave': p.shRZ = 2.5; p.shRX = 0.2; p.elR = 0.5 + swing(9, 0.45); p.headZ = 0.08; break;

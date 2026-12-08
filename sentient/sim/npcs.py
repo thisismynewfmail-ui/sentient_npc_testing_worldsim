@@ -482,7 +482,7 @@ class NPCManager:
                 continue
             for nid in self.by_town.get(t["id"], []):
                 sm = self.index.get(nid)
-                if not sm or not sm["alive"] or nid in self.active:
+                if not sm or not sm["alive"] or nid in self.active or sm.get("state") == "capsule":
                     continue
                 if sm.get("loc", {}).get("kind") == "travel" and sm.get("travel"):
                     continue
@@ -498,10 +498,10 @@ class NPCManager:
                     cand.append((d, nid))
         # party members and travellers arriving near the player
         for nid in p.party:
-            if nid not in self.active and nid in self.index and self.index[nid]["alive"]:
+            if nid not in self.active and nid in self.index and self.index[nid]["alive"] and self.index[nid].get("state") != "capsule":
                 cand.append((0.0, nid))
         for nid, sm in self.index.items():
-            if sm.get("travel") and sm["travel"].get("to_player") and sm["alive"] and nid not in self.active:
+            if sm.get("travel") and sm["travel"].get("to_player") and sm["alive"] and nid not in self.active and sm.get("state") != "capsule":
                 tp = sm.get("pos")
                 if tp and math.hypot(tp[0] - px, tp[2] - pz) < ACTIVE_RADIUS:
                     cand.append((1.0, nid))
@@ -511,14 +511,14 @@ class NPCManager:
                 break
             self.activate(nid)
 
-    def activate(self, nid):
+    def activate(self, nid, at=None):
         sm = self.index.get(nid)
-        if sm is None or nid in self.active:
+        if sm is None or nid in self.active or (sm.get("state") == "capsule" and at is None):
             return None
         d = self.load_record(nid)
         if d is None:
             return None
-        pos = self._spawn_pos(sm)
+        pos = list(at) if at is not None else self._spawn_pos(sm)
         if pos is None:
             return None
         cx, cz = int(pos[0]) >> 4, int(pos[2]) >> 4
@@ -558,6 +558,105 @@ class NPCManager:
         npc.closes_doors = npc.tags.get("neat", 0) > 0.2 or npc.tags.get("disciplined", 0) > 0.3
         npc.next_think = self.s.clock.t + self.rng.uniform(0.1, 1.5)
         return npc
+
+    # ================================================================== capsules (creative mode)
+    CAPSULE_MAX = 6
+
+    def capture(self, nid):
+        """Creative mode: draw a person into a capsule.  They leave the world - and time stands still for them -
+        until they are set down again.  Returns the canister entry, "full", or None."""
+        n = self.active.get(nid)
+        p = self.s.player
+        if n is None or not n.alive:
+            return None
+        if len(p.capsules) >= self.CAPSULE_MAX:
+            return "full"
+        now = self.now()
+        br = self.brains.pop(nid, None)
+        if br:
+            br.finish(self, interrupted=True)
+            n.d["habits"] = br.to_json()
+        self.engaged.pop(nid, None)
+        self.convos.pop(nid, None)
+        for k, c in list(self.convos.items()):
+            if c.get("with") == nid:
+                self.convos.pop(k, None)
+        if nid in p.party:
+            p.party.remove(nid)
+            n.d["party"] = False
+        n.sleeping = False
+        n.sitting = None
+        pos = [round(v, 2) for v in n.pos]
+        n.d["capsule"] = {"t": round(now, 1), "from": pos, "town": n.town}
+        self.active.pop(nid, None)
+        n.state = "capsule"
+        self._write(n.to_json())
+        sm = self.index.get(nid)
+        if sm is not None:
+            sm.update(self._summary(n.d))
+            sm["state"] = "capsule"
+            sm["party"] = False
+        entry = {"id": nid, "name": n.name, "app": n.appearance(), "t": round(now, 1)}
+        p.capsules.append(entry)
+        self.s.app.broadcast({"t": "fx", "kind": "capsule_in", "id": nid, "pos": pos})
+        return entry
+
+    def release_capsule(self, cell):
+        """Set the last person caught down at a cell (like placing a block).  They come out dazed: they don't know
+        how they got here.  Returns the NPC, or None if there's no room there."""
+        p = self.s.player
+        if not p.capsules:
+            return None
+        w = self.s.world
+        st = nav.nearest_standable(w, int(cell[0]), int(cell[1]), int(cell[2]), 2)
+        if st is None:
+            return None
+        entry = p.capsules[-1]
+        nid = entry["id"]
+        sm = self.index.get(nid)
+        if sm is None or not sm.get("alive"):
+            p.capsules.pop()
+            return None
+        sm["state"] = "background"
+        n = self.activate(nid, at=[st[0] + 0.5, st[1], st[2] + 0.5])
+        if n is None:
+            sm["state"] = "capsule"
+            return None
+        p.capsules.pop()
+        now = self.now()
+        caught = n.d.pop("capsule", None) or {}
+        n.d["loc"] = {"kind": "street", "key": None}
+        n.yaw = self.rng.uniform(-math.pi, math.pi)
+        n.vel = [0.0, 0.0, 0.0]
+        far = caught.get("from") and math.dist(caught["from"], n.pos) > 30
+        courage = n.stats.get("courage", 0.5)
+        n.mind.feel("surprise", 0.9, None, "everything went dark, and now I'm somewhere else", None, now)
+        n.mind.feel("fear", 0.25 + 0.35 * (1.0 - courage), None, "I don't know how I got here", None, now)
+        n.mind.feel("anxiety", 0.3, None, "my head is spinning", None, now)
+        n.mind.remember(now, "uncanny", "I was pulled into the dark and set down %s" % ("somewhere else entirely" if far else "a little way off"),
+                        p.id, [round(v) for v in n.pos], -0.4, 0.9, tags=["uncanny", "capsule"])
+        self.say(n, self.rng.choice(["Wh-where am I?", "What... what just happened?", "My head... everything's spinning.",
+                                     "How did I get here?"]))
+        br = self.brains.get(nid)
+        if br:
+            br.switch(A.Disoriented(dur=self.rng.uniform(8.0, 14.0)), self)
+        n.d["app_v"] = n.d.get("app_v", 0) + 1
+        self.s.app.broadcast({"t": "fx", "kind": "capsule_out", "id": nid, "pos": [round(v, 2) for v in n.pos]})
+        return n
+
+    def check_capsules(self):
+        """Keep the canister and the people in it in step (a save from before capsules, or one edited by hand)."""
+        p = self.s.player
+        held = {c["id"] for c in p.capsules}
+        for c in list(p.capsules):
+            sm = self.index.get(c["id"])
+            if sm is None or not sm.get("alive"):
+                p.capsules.remove(c)
+            elif sm.get("state") != "capsule" and c["id"] not in self.active:
+                sm["state"] = "capsule"
+        for nid, sm in self.index.items():
+            if sm.get("state") == "capsule" and nid not in held:
+                sm["state"] = "background"            # nobody holds their capsule any more: back to their life
 
     def release(self, nid):
         npc = self.active.pop(nid, None)
@@ -758,6 +857,8 @@ class NPCManager:
         br = self.brains.get(n.id)
         if br is None:
             return
+        if self.engaged.get(n.id, 0) > now and self.wont_stop_for_player(n):
+            self.engaged[n.id] = 0                 # something more pressing than the player: back to it
         if self.engaged.get(n.id, 0) > now:
             # stopped to talk to the player: face them
             n.look = ("ent", self.s.player.id)
@@ -1898,6 +1999,15 @@ class NPCManager:
             if st:
                 st["vendor"] = None
 
+    def _counter_spell(self, n):
+        """Shopkeepers take turns at the counter and at their bench in spells of a few game-minutes (and keep at
+        whichever they are doing) - never a coin toss every time they think, which had them shuttling between the two."""
+        br = self.brains.get(n.id)
+        cur = br.current.name if br and br.current else None
+        if cur in ("vend", "work"):
+            return cur == "vend"
+        return (int(self.now() / 400.0) + hash64(n.id)) % 2 == 0
+
     def job_target(self, n):
         j = n.d.get("job") or {}
         prof = n.profession
@@ -1924,7 +2034,7 @@ class NPCManager:
             for a in e["anchors"]:
                 if a["k"] == "station" and a.get("station") == j["station"] and a.get("owner") in (None, n.id):
                     a["owner"] = n.id
-                    if e.get("store") and any(x["k"] == "counter" for x in e["anchors"]) and self.rng.random() < 0.5:
+                    if e.get("store") and any(x["k"] == "counter" for x in e["anchors"]) and self._counter_spell(n):
                         counter = [x for x in e["anchors"] if x["k"] == "counter"][0]
                         return (A.Vend, {"anchor": counter, "building": e["key"]})
                     if a.get("stall"):
@@ -1959,7 +2069,7 @@ class NPCManager:
         if (env.get("temp_c", 15) < 4 or getattr(n.body, "cold_stress", 0) > 0.55) and C.outfit_warmth(cur) < 1.6 and wd.get("extra") \
                 and any(cur.get(g["slot"], {}).get("name") != g.get("name") for g in wd["extra"]):
             return (0.5 + getattr(n.body, "cold_stress", 0) * 0.3, "warm", "It's freezing; I need something warmer")
-        if n.modesty_exposure() > 0.2:
+        if n.modesty_exposure() > 0.2 and self._wardrobe_clothes(n):
             return (0.9, "casual", "I need to get dressed")
         return None
 
@@ -1982,52 +2092,161 @@ class NPCManager:
                 n.outfit[g["slot"]] = g
             return
         src = wd.get(kind) or wd.get("_day") or wd.get("casual")
+        before = self._outfit_key(n.outfit)
         if src:
             n.outfit = dict(src)
             if kind == "work":
                 n.d["dressed_for"] = "work"
             else:
                 n.d["dressed_for"] = "casual"
-        self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
-
-    def cover_up(self, n):
-        if n.modesty_exposure() > 0.2:
-            wd = n.d.get("wardrobe") or {}
-            src = wd.get("casual") or wd.get("work")
-            inv_cloth = [i for i, s in enumerate(n.inv.slots) if s and s["k"].startswith("cloth:")]
-            for i in inv_cloth:
-                g = n.inv.slots[i]
-                if g.get("slot") and g["slot"] not in n.outfit:
-                    n.outfit[g["slot"]] = g
-                    n.inv.slots[i] = None
-            if self.privacy_of(n) in ("private", "home") and src:
-                n.outfit = dict(src)
+        if self._outfit_key(n.outfit) != before:
+            n.d["app_v"] = n.d.get("app_v", 0) + 1
             self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
 
-    def safe_spot(self, n):
+    @staticmethod
+    def _outfit_key(outfit):
+        return tuple(sorted((k, (v or {}).get("name"), (v or {}).get("q")) for k, v in (outfit or {}).items()))
+
+    def cover_up(self, n):
+        """Put on whatever there is to put on: clothes in their pockets, and at home what's in their wardrobe.
+        The clients are told only when the outfit really changed (every message rebuilds the model).  Returns
+        True if they put something on."""
+        if n.modesty_exposure() <= 0.2:
+            return False
+        before = self._outfit_key(n.outfit)
+        for i, g in enumerate(n.inv.slots):
+            if g and g["k"].startswith("cloth:") and g.get("slot") and g["slot"] not in n.outfit:
+                n.outfit[g["slot"]] = g
+                n.inv.slots[i] = None
+        src = self._wardrobe_clothes(n)
+        if src and self.privacy_of(n) in ("private", "home") and self._in_own_home(n):
+            n.outfit = dict(src)
+        if self._outfit_key(n.outfit) == before:
+            return False
+        n.d["app_v"] = n.d.get("app_v", 0) + 1
+        self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
+        return True
+
+    @staticmethod
+    def pocket_clothes(n):
+        """Garments they carry that would cover an empty slot."""
+        return [g for g in n.inv.slots if g and g["k"].startswith("cloth:") and g.get("slot") and g["slot"] not in n.outfit]
+
+    @staticmethod
+    def _wardrobe_clothes(n):
+        wd = n.d.get("wardrobe") or {}
+        return wd.get("casual") or wd.get("work") or wd.get("_day") or None
+
+    def _in_own_home(self, n):
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        return e is not None and e["key"] == (n.d.get("home") or {}).get("key")
+
+    def dress_spot(self, n):
+        """Where this person knows they can get dressed: their wardrobe at home (or, with clothes stored at home but
+        no wardrobe piece, a bedroom or bath there).  None if they know of nowhere."""
+        if not self._wardrobe_clothes(n):
+            return None
         e = self._home(n)
-        if e:
-            for a in e["anchors"]:
-                if a["k"] in ("bed", "bath", "wardrobe") and a.get("s"):
+        if e is None:
+            return None
+        reg = self.s.townreg
+        for kinds in (("wardrobe",), ("bed", "bath")):
+            for a in self._anchors(e, kinds):
+                if a.get("s") and reg.anchor_ok(a):
                     return tuple(a["s"])
-        # otherwise: the nearest standable cell out of everybody's sight
-        c = (int(n.pos[0]), int(n.pos[1]), int(n.pos[2]))
-        for r in (6, 10, 14):
-            for _ in range(10):
-                cell = nav.nearest_standable(self.s.world, c[0] + self.rng.randint(-r, r), c[1], c[2] + self.rng.randint(-r, r), 2)
-                if cell and self.observers_at(cell, n) == 0:
-                    return cell
         return None
 
-    def observers_at(self, cell, n):
+    def safe_spot(self, n, avoid=(), dress=True):
+        """Somewhere to get out of sight.  With clothes at home: home to get dressed.  Otherwise a bath or bedroom at
+        home that no outsider can see, else the nearest place out of everybody's sight.  Never where they stand now
+        or a spot in `avoid` (where they were found already)."""
+        bad = {tuple(int(v) for v in c) for c in avoid}
+        here = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
+        bad.add(here)
+        ds = self.dress_spot(n) if dress else None
+        if ds is not None and ds not in bad:
+            return ds
+        e = self._home(n)
+        if e:
+            reg = self.s.townreg
+            for kind in ("bath", "bed", "wardrobe"):
+                for a in self._anchors(e, (kind,)):
+                    st = tuple(a["s"]) if a.get("s") else None
+                    if st and st not in bad and reg.anchor_ok(a) and self.observers_at(st, n, outsiders=True) == 0:
+                        return st
+        # otherwise: the nearest standable cell out of everybody's sight
+        for r in (6, 10, 14, 20):
+            for _ in range(10):
+                cell = nav.nearest_standable(self.s.world, here[0] + self.rng.randint(-r, r), here[1], here[2] + self.rng.randint(-r, r), 2)
+                if cell and tuple(cell) not in bad and math.dist(cell, here) > 2.5 and self.observers_at(cell, n) == 0:
+                    return tuple(cell)
+        return None
+
+    def flee_spot(self, n, dist=11.0):
+        """Nowhere left to hide: away from the eyes on them (opposite the watchers), out of their sight if possible."""
+        ws = [self.entity_pos(oid) for oid, _ in getattr(n, "watched_by", [])]
+        ws = [q for q in ws if q]
+        if ws:
+            cx, cz = sum(q[0] for q in ws) / len(ws), sum(q[2] for q in ws) / len(ws)
+            ang = math.atan2(n.pos[2] - cz, n.pos[0] - cx)
+        else:
+            ang = self.rng.uniform(0.0, math.tau)
+        best = None
+        for _ in range(10):
+            a = ang + self.rng.uniform(-0.9, 0.9)
+            d = dist + self.rng.uniform(-2.0, 6.0)
+            cell = nav.nearest_standable(self.s.world, int(math.floor(n.pos[0] + math.cos(a) * d)), int(math.floor(n.pos[1] + 0.05)),
+                                         int(math.floor(n.pos[2] + math.sin(a) * d)), 3)
+            if not cell:
+                continue
+            obs = self.observers_at(cell, n)
+            if best is None or obs < best[0]:
+                best = (obs, tuple(cell))
+                if obs == 0:
+                    break
+        return best[1] if best else None
+
+    def observers_at(self, cell, n, outsiders=False):
+        """How many people (and the player) awake within 18 m have a line of sight to that spot.  outsiders: only
+        count people who aren't family or their partner."""
         cnt = 0
         for o in list(self.active.values()) + [self.s.player]:
-            if o is n:
+            if o is n or getattr(o, "sleeping", False) or getattr(getattr(o, "body", None), "unconscious", False):
                 continue
+            if outsiders:
+                r = n.mind.rel.get(o.id) or {}
+                if r.get("kin") or r.get("romance", 0) > 0.5 or "love" in r.get("tags", ()):
+                    continue
             pos = o.pos
             if math.dist(pos, cell) < 18 and P.raycast_visibility(self.s.world, (pos[0], pos[1] + 1.6, pos[2]), (cell[0] + 0.5, cell[1] + 1.0, cell[2] + 0.5)) > 0.3:
                 cnt += 1
         return cnt
+
+    def wont_stop_for_player(self, n):
+        """Why this person won't stop to talk to the player right now, or None.  Running, hiding, fighting, a threat,
+        fear, pain or shame always come first: the player can be ignored."""
+        br = self.brains.get(n.id)
+        cur = br.current if br else None
+        if cur is not None and cur.group in ("safety", "combat"):
+            return {"hide": "hide", "flee": "flee"}.get(cur.name, "busy")
+        if self.threat_of(n):
+            return "flee"
+        if self.shame_pressure(n) > 0.3:
+            return "hide"
+        emo = n.mind.emotions
+        if emo.get("fear", 0.0) > 0.6:
+            return "flee"
+        b = n.body
+        if b.bleeding() > 1.0 or b.thirst > 0.92 or b.hunger > 0.95 or b.temp < 35.5:
+            return "need"
+        return None
+
+    def brush_off(self, n, why):
+        lines = {"hide": ["Don't look at me!", "Please - look away!", "Not now, not like this!", "Go away!"],
+                 "flee": ["Not now!", "Get away from me!", "Out of my way!"],
+                 "busy": ["Not now!", "Can't talk!"],
+                 "need": ["Later - I need to see to something.", "Not now, please."]}
+        return self.rng.choice(lines.get(why, lines["busy"]))
 
     def privacy_ok(self, n, cell):
         priv = self.s.townreg.privacy_at(cell[0], cell[1], cell[2])
@@ -2139,6 +2358,10 @@ class NPCManager:
         return (best[1], best[2]) if best else None
 
     def pick_social_target(self, n):
+        if self.shame_pressure(n) > 0.2 or n.mind.emotions.get("fear", 0.0) > 0.5:
+            return None                          # too ashamed or scared to start a conversation with anyone
+        if n.modesty_exposure() > 0.25 and n.values.get("modesty", 0.5) > 0.25:
+            return None                          # not dressed for company, even when nobody happens to be looking
         best = None
         for pc in n.percepts:
             if pc["kind"] != "person" or pc["dist"] > 20:
@@ -2154,6 +2377,8 @@ class NPCManager:
                 if o is None or not o.alive or o.sleeping or (self.brains.get(oid) and self.brains[oid].current and
                                                                   self.brains[oid].current.group in ("work", "safety", "combat", "sleep")):
                     continue
+                if self.wont_stop_for_player(o):
+                    continue                      # they're in no state to chat
                 r = n.mind.rel.get(oid)
                 score = 0.2 + (r["like"] * 0.6 + r["familiarity"] * 0.3 + r["romance"] * 0.5 if r else n.tags.get("outgoing", 0) * 0.3)
                 if r and r["like"] < -0.2:
@@ -2437,6 +2662,8 @@ class NPCManager:
         br = self.brains.get(bid_)
         if br and br.current and br.current.group in ("work", "safety", "combat"):
             return False
+        if self.wont_stop_for_player(bb):
+            return False                          # hiding, scared, freezing...: in no state for small talk
         self.convos[a.id] = {"with": bid_, "turn": 0}
         bb.look = ("ent", a.id)
         return True
@@ -2539,7 +2766,17 @@ class NPCManager:
     def player_talk(self, n, text, conn):
         """The player says something to an NPC: LLM brain if available, otherwise the template engine."""
         p = self.s.player
-        self.engaged[n.id] = self.now() + 12
+        why = self.wont_stop_for_player(n)
+        if why in ("hide", "flee", "busy"):
+            # running or hiding: a word over the shoulder, no conversation, no stopping
+            line = self.brush_off(n, why)
+            self._chat_log(n, "you", text)
+            self._chat_log(n, "npc", line)
+            self.say(n, line)
+            self.s.app.broadcast({"t": "npc_reply", "id": n.id, "text": line, "action": "none", "emotion": None, "rel": self.rel_view(n)})
+            return
+        if not why:
+            self.engaged[n.id] = self.now() + 12
         hist = n.d.setdefault("chat_player", [])
         hist.append(("user", text))
         self._chat_log(n, "you", text)
@@ -2977,7 +3214,7 @@ class NPCManager:
     def _bg_job(self, t, gdt):
         tid = t["id"]
         npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
-                and nid not in self.active]
+                and nid not in self.active and self.index[nid].get("state") != "capsule"]
         st = self.s.townreg.state.get(tid, {})
         stores = [{"key": e["key"], "store": e.get("store"), "owner": e.get("owner"), "kind": e.get("kind")}
                   for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
@@ -3153,6 +3390,14 @@ class NPCManager:
             p = self.s.player
             if math.dist(n.pos, p.pos) > 6:
                 return True
+            why = self.wont_stop_for_player(n)
+            if why:
+                # hiding, running, fighting, scared or ashamed: the player comes second
+                if self.now() - getattr(n, "brushed_t", -99.0) > 4.0:
+                    n.brushed_t = self.now()
+                    self.say(n, self.brush_off(n, why))
+                self.s.send(conn, {"t": "notify", "kind": "info", "text": "%s won't stop to talk right now." % n.d["first"]})
+                return True
             self.engaged[n.id] = self.now() + 15
             n.mind.adjust(p.id, familiarity=0.02)
             first = n.mind.rel_of(p.id)["n"] <= 1
@@ -3218,7 +3463,8 @@ class NPCManager:
             return
         a = msg.get("a")
         now = self.now()
-        self.engaged[n.id] = now + 12
+        if not self.wont_stop_for_player(n):
+            self.engaged[n.id] = now + 12
         if a == "compliment":
             self.player_talk(n, "You look wonderful today.", conn)
         elif a == "insult":

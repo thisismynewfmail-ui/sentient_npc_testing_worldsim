@@ -6,7 +6,7 @@ import { World } from './world.js';
 import { Environment } from './env.js';
 import { Entities } from './entities.js';
 import { Player } from './player.js';
-import { UI, itemName } from './ui.js';
+import { UI } from './ui.js';
 import * as P from './panels.js';
 import { Admin } from './admin.js';
 import { Debug } from './debug.js';
@@ -140,9 +140,15 @@ export class Game extends Emitter {
       this.player.setOutfitColor(this.inv.outfit);
       for (const k of ['inventory', 'container', 'station', 'shop']) { const w = this.ui.find(k); if (w && w.obj) w.obj.refresh(); }
     });
+    on('capsules', (m) => {
+      this.capsules = m.list || [];
+      if (m.creative !== undefined) this.creative = !!m.creative;
+      this.ui.updateCanister(this.capsules, this.creative);
+    });
     on('hud', (m) => {
       const prev = this.hud;
       this.hud = m.hud;
+      if (!!m.hud.creative !== !!this.creative) { this.creative = !!m.hud.creative; this.ui.updateCanister(this.capsules || [], this.creative); }
       this.env.setClock(m.clock);
       this.env.setWeather(m.weather);
       this.ui.updateHud(m.hud, m.clock, m.weather);
@@ -213,7 +219,50 @@ export class Game extends Emitter {
     on('close', () => {});
   }
 
+  // creative mode: J on a person catches them in a capsule; J at a spot sets the last one caught down there
+  _capsule() {
+    const p = this.player;
+    const t = p.targetEnt || this._nearestLooked();
+    if (t && t.last && t.last.type === 'npc' && !t.last.dead) { this.link.send({ t: 'capsule', op: 'capture', id: t.id }); return; }
+    if (!this.capsules || !this.capsules.length) { this.ui.notify('system', 'Look at someone and press J to catch them in a capsule.'); return; }
+    const origin = this.camera.position.clone();
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const hit = this.world.raycast(origin, dir, 14);
+    if (!hit) { this.ui.notify('system', 'Look at the ground where they should go.'); return; }
+    const off = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][hit.face] || [0, 1, 0];
+    this.link.send({ t: 'capsule', op: 'release', x: hit.x + off[0], y: hit.y + off[1], z: hit.z + off[2] });
+  }
+
+  _capsuleFx(pos, into) {
+    // a glowing sphere: shrinking into a streak toward you when someone is caught, bursting open when set down
+    const geo = new THREE.SphereGeometry(0.9, 18, 12);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x7fe8ff, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false });
+    const ball = new THREE.Mesh(geo, mat);
+    const start = new THREE.Vector3(pos[0], pos[1] + 1.0, pos[2]);
+    ball.position.copy(start);
+    this.scene.add(ball);
+    const t0 = performance.now();
+    const dur = into ? 520 : 650;
+    const step = () => {
+      const f = Math.min(1, (performance.now() - t0) / dur);
+      if (into) {
+        const eye = this.camera.position;
+        ball.position.lerpVectors(start, new THREE.Vector3(eye.x, eye.y - 0.4, eye.z), f * f);
+        ball.scale.setScalar(Math.max(0.02, 1.2 * (1 - f)));
+        mat.opacity = 0.8 * (1 - f * 0.5);
+      } else {
+        ball.scale.setScalar(0.1 + f * 1.6);
+        mat.opacity = 0.8 * (1 - f);
+      }
+      if (f >= 1) { this.scene.remove(ball); geo.dispose(); mat.dispose(); return; }
+      requestAnimationFrame(step);
+    };
+    step();
+    this.audio && this.audio.pickup && this.audio.pickup();
+  }
+
   _fx(m) {
+    if (m.kind === 'capsule_in' || m.kind === 'capsule_out') { if (m.pos) this._capsuleFx(m.pos, m.kind === 'capsule_in'); return; }
     if (m.kind === 'shot') {
       this.audio.gunshot(m.from ? Math.hypot(m.from[0] - this.player.pos[0], m.from[2] - this.player.pos[2]) : 0);
       if (m.from && m.to) {
@@ -300,7 +349,12 @@ export class Game extends Emitter {
       switch (a) {
         case 'inventory': if (top && top.kind !== 'inventory' && open) { this.ui.closeAll(); return; } toggle('inventory', () => this.openWin(new P.InventoryWindow(this))); break;
         case 'map': toggle('map', () => this.openMap()); break;
-        case 'journal': toggle('journal', () => this.openJournal()); break;
+        case 'journal':
+          // in creative mode J is the capsule key (it shares J with the journal by default)
+          if (this.creative && e && (this.settings.controls.keys.capsule || []).includes(e.code)) break;
+          toggle('journal', () => this.openJournal()); break;
+        case 'creative': this.link.send({ t: 'creative', on: !this.creative }); break;
+        case 'capsule': if (this.creative && !open) this._capsule(); break;
         case 'party': toggle('party', () => { this._wantParty = true; this.link.send({ t: 'party_view' }); }); break;
         case 'market': toggle('market', () => this.link.send({ t: 'market_open' })); break;
         case 'chat': if (!open) this.ui.openChat(e && e.code === 'Slash' ? '/' : ''); break;
@@ -397,15 +451,10 @@ export class Game extends Emitter {
       const s = e.last;
       if (s.type === 'npc') this.ui.setTarget(s.name, (s.act || '') + (s.dead ? ' (dead)' : s.uncon ? ' (unconscious)' : ''), 'npc');
       else if (s.type === 'creature') this.ui.setTarget(s.name || titleCase(s.sp), s.dead ? 'dead' : s.hostile ? 'hostile' : '', s.hostile ? 'hostile' : 'npc');
-      else this.ui.setTarget(itemName(this, { k: s.k, n: s.n }) + (s.n > 1 ? ' ×' + s.n : ''), '', '');
+      else this.ui.setTarget('', '', '');
       return;
     }
-    const t = p.target;
-    if (t && this.settings.gameplay.show_block_names !== false) {
-      const b = this.reg.blocks[t.id];
-      const tile = this.world.getTile(t.x, t.y, t.z);
-      this.ui.setTarget(b ? b.label : '', tile && tile.owner ? 'owned' : (b && b.shape === 'crop' ? Math.round((t.meta & 7) / 7 * 100) + '% grown' : ''), '');
-    } else this.ui.setTarget('', '', '');
+    this.ui.setTarget('', '', '');            // blocks and things on the ground are not labelled under the crosshair
   }
 }
 

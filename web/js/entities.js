@@ -21,6 +21,7 @@ export class Entities {
     this.group = new THREE.Group();
     this.group.name = 'entities';
     this.apps = new Map();       // npc id -> appearance
+    this.appKeys = new Map();    // npc id -> that appearance as text (to tell a real change from a repeat)
     this.appVersion = new Map();
     this.pendingApp = new Set();
     this.lastAppReq = 0;
@@ -109,20 +110,25 @@ export class Entities {
     }
   }
 
+  // a person's look changed: rebuild their model - but only if it really is different (a rebuild restarts their
+  // animation, and the same look sent again and again would make them flicker in place)
+  _setApp(id, app) {
+    const key = JSON.stringify(app);
+    const same = this.appKeys.get(id) === key;
+    this.apps.set(id, app);
+    this.appKeys.set(id, key);
+    const e = this.map.get(id);
+    if (e && (!same || !e.model)) this._rebuild(e);
+  }
+
   onApps(apps) {
     for (const id in apps) {
-      this.apps.set(id, apps[id]);
       this.pendingApp.delete(id);
-      const e = this.map.get(id);
-      if (e) this._rebuild(e);
+      this._setApp(id, apps[id]);
     }
   }
 
-  onLook(m) {
-    this.apps.set(m.id, m.app);
-    const e = this.map.get(m.id);
-    if (e) this._rebuild(e);
-  }
+  onLook(m) { this._setApp(m.id, m.app); }
 
   say(id, text, name) {
     this.speech.set(id, { text, until: performance.now() / 1000 + Math.min(9, 2.5 + text.length * 0.06), name });
