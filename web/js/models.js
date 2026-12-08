@@ -618,7 +618,7 @@ export class HumanModel {
       const lidPivot = J('lid', j.head, s * gap, eyeY, -d.hd * 0.78);
       lidPivot.add(lid);
       this.lids.push(lidPivot);
-      const brow = new THREE.Mesh(new THREE.BoxGeometry(eyeR * 2.6, eyeR * 0.45 * (1 + (face.brow || 0) * 0.15), eyeR * 0.6), browMat);
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(eyeR * 2.8, eyeR * 0.62 * (1 + (face.brow || 0) * 0.15), eyeR * 0.7), browMat);
       brow.position.set(s * gap, eyeY + eyeR * 1.7, -d.hd * 0.9);
       j.head.add(brow);
       brow.userData.side = s;
@@ -630,7 +630,7 @@ export class HumanModel {
     this.mouthCanvas.width = 64; this.mouthCanvas.height = 32;
     this.mouthTex = new THREE.CanvasTexture(this.mouthCanvas);
     this.mouthTex.colorSpace = THREE.SRGBColorSpace;
-    const mouth = new THREE.Mesh(new THREE.PlaneGeometry(d.hw * 0.75 * (1 + (face.lips || 0) * 0.08), d.hw * 0.375), new THREE.MeshBasicMaterial({ map: this.mouthTex, transparent: true, depthWrite: false }));
+    const mouth = new THREE.Mesh(new THREE.PlaneGeometry(d.hw * 0.95 * (1 + (face.lips || 0) * 0.08), d.hw * 0.475), new THREE.MeshBasicMaterial({ map: this.mouthTex, transparent: true, depthWrite: false }));
     mouth.position.set(0, hy - d.hh * 0.42, -d.hd * 0.94);
     mouth.rotation.y = Math.PI;
     mouth.rotation.x = 0.12;
@@ -649,6 +649,7 @@ export class HumanModel {
     for (const s of ['L', 'R']) {
       const sx = s === 'L' ? -1 : 1;
       const shoulder = J('shoulder' + s, j.chest, sx * sh, T * 0.42, 0.0);
+      shoulder.rotation.order = 'ZXY';     // twist about the upper arm first, then flex forward, then raise sideways
       const uarm = new THREE.Mesh(limbGeo(d.armR * 1.1, d.uarm, R['uarm' + s], d.armR * 0.95), bodyMat);
       shoulder.add(uarm);
       const elbow = J('elbow' + s, shoulder, 0, -d.uarm, 0);
@@ -824,6 +825,7 @@ export class HumanModel {
     const breathe = Math.sin(this.t * 1.7) * 0.015;
     p.chestX = breathe; p.spineX = 0; p.spineZ = 0; p.chestY = 0;
     p.shLX = 0.03; p.shLZ = -0.13; p.shRX = 0.03; p.shRZ = 0.13; p.elL = 0.18; p.elR = 0.18; p.wrL = 0; p.wrR = 0;
+    p.shLY = 0; p.shRY = 0;
     p.hipLX = 0; p.hipRX = 0; p.knL = 0; p.knR = 0; p.anL = 0; p.anR = 0; p.hipLZ = 0; p.hipRZ = 0;
     // standing at rest: slow weight shifts (contrapposto), breathing in the shoulders, small fidgets
     const still = !moving && !s.sit && !s.sleep && !s.dead && !s.uncon && (anim === 'idle' || anim === 'talk' || anim === 'stand_guard');
@@ -841,8 +843,8 @@ export class HumanModel {
         f.t += dt;
         const k = Math.sin(Math.min(1, f.t / 1.6) * Math.PI);
         if (f.kind === 'look') p.headY = Math.sin(f.t * 2.2) * 0.7 * k;
-        else if (f.kind === 'face') { p.shRX = 0.03 + 1.25 * k; p.shRZ = 0.13 - 0.35 * k; p.elR = 0.18 + 1.9 * k; }
-        else if (f.kind === 'clothes') { p.shLX = 0.03 + 0.5 * k; p.shRX = 0.03 + 0.5 * k; p.elL = 0.18 + 0.9 * k; p.elR = 0.18 + 0.9 * k; p.headX = 0.3 * k; }
+        else if (f.kind === 'face') { p.shRX = 0.03 + 0.9 * k; p.shRY = 0.7 * k; p.shRZ = 0.13; p.elR = 0.18 + 2.1 * k; }
+        else if (f.kind === 'clothes') { p.shLX = 0.03 + 0.35 * k; p.shRX = 0.03 + 0.35 * k; p.shLY = -0.9 * k; p.shRY = 0.9 * k; p.elL = 0.18 + 1.3 * k; p.elR = 0.18 + 1.3 * k; p.headX = 0.3 * k; }
         else if (f.kind === 'stretch') { p.shLZ = -0.13 - 0.9 * k; p.shRZ = 0.13 + 0.9 * k; p.chestX = -0.12 * k; }
         else if (f.kind === 'shift') { hipsTilt += 0.05 * k; }
         if (f.t > 1.6) this.fidget = null;
@@ -874,16 +876,16 @@ export class HumanModel {
       case 'serve': case 'reach': p.shRX = 1.2 + swing(2, 0.2); p.elR = 0.3; break;
       case 'lecture': case 'preach': case 'talk':
         p.shRX = 0.5 + swing(2.3, 0.3); p.elR = 1.0 + swing(3.1, 0.3); p.shRZ = 0.2; p.shLX = 0.3 + swing(1.7, 0.2); p.elL = 0.6; break;
-      case 'play_music': p.shLX = 1.0; p.shLZ = -0.5; p.elL = 1.4; p.shRX = 0.8; p.elR = 1.2 + swing(8, 0.2); break;
-      case 'eat': case 'drink': { const k = (Math.sin(this.t * 1.6) + 1) / 2; p.shRX = 0.8 + k * 0.6; p.elR = 1.2 + k * 1.0; p.chestX = 0.05; break; }
+      case 'play_music': p.shLX = 0.9; p.shLY = -0.6; p.shLZ = -0.35; p.elL = 1.5; p.shRX = 0.5; p.shRY = 0.7; p.elR = 1.4 + swing(8, 0.2); break;
+      case 'eat': case 'drink': { const k = (Math.sin(this.t * 1.6) + 1) / 2; p.shRX = 0.45 + k * 0.35; p.shRY = 0.55; p.shRZ = 0.05; p.elR = 1.5 + k * 0.85; p.chestX = 0.05; break; }
       case 'wash': p.shLX = 0.9; p.shRX = 0.9; p.elL = 1.0 + swing(5, 0.4); p.elR = 1.0 - swing(5, 0.4); lean = 0.3; break;
-      case 'dress': p.shLX = 1.6 + swing(2, 0.3); p.shRX = 1.6 - swing(2, 0.3); p.elL = 1.4; p.elR = 1.4; break;
-      case 'pray': p.shLX = 0.7; p.shRX = 0.7; p.shLZ = 0.3; p.shRZ = -0.3; p.elL = 1.6; p.elR = 1.6; p.headX = 0.35; break;
+      case 'dress': p.shLX = 1.3 + swing(2, 0.3); p.shRX = 1.3 - swing(2, 0.3); p.shLY = -0.8; p.shRY = 0.8; p.elL = 1.6; p.elR = 1.6; break;
+      case 'pray': p.shLX = 0.55; p.shRX = 0.55; p.shLY = -0.95; p.shRY = 0.95; p.shLZ = 0.05; p.shRZ = -0.05; p.elL = 1.75; p.elR = 1.75; p.headX = 0.35; break;
       case 'stand_guard': p.shLZ = -0.05; p.shRZ = 0.05; p.chestX = -0.04; break;
       case 'look_around': p.headY = Math.sin(this.t * 0.8) * 0.9; break;
       case 'look_down': p.headX = 0.5; break;
-      case 'embrace': p.shLX = 1.3; p.shRX = 1.3; p.shLZ = 0.5; p.shRZ = -0.5; p.elL = 1.2; p.elR = 1.2; break;
-      case 'fight_stance': p.shLX = 1.2; p.shRX = 1.0; p.elL = 1.8; p.elR = 1.9; p.knL = -0.35; p.knR = -0.35; p.hipLX = 0.25; p.hipRX = 0.25; hipsY -= 0.08; lean = 0.1; break;
+      case 'embrace': p.shLX = 1.3; p.shRX = 1.3; p.shLY = -0.9; p.shRY = 0.9; p.shLZ = -0.2; p.shRZ = 0.2; p.elL = 1.3; p.elR = 1.3; break;
+      case 'fight_stance': p.shLX = 1.0; p.shRX = 0.8; p.shLY = -0.6; p.shRY = 0.5; p.elL = 1.9; p.elR = 2.0; p.knL = -0.35; p.knR = -0.35; p.hipLX = 0.25; p.hipRX = 0.25; hipsY -= 0.08; lean = 0.1; break;
       case 'vomit': lean = 0.8; p.shLX = 0.4; p.shRX = 0.4; break;
       case 'jump': p.hipLX = 0.6; p.hipRX = 0.6; p.knL = -1.0; p.knR = -1.0; p.shLX = -0.4; p.shRX = -0.4; break;
       case 'faint': case 'down': case 'unconscious': case 'dead': lieDown = 1; break;
@@ -893,11 +895,11 @@ export class HumanModel {
     }
     // poses
     switch (s.pose) {
-      case 'hands_on_hips': p.shLZ = -0.75; p.shRZ = 0.75; p.shLX = -0.1; p.shRX = -0.1; p.elL = 1.75; p.elR = 1.75; p.wrL = 0.3; p.wrR = 0.3; break;
-      case 'arms_crossed': p.shLX = 0.55; p.shRX = 0.55; p.shLZ = 0.25; p.shRZ = -0.25; p.elL = 1.9; p.elR = 1.9; break;
-      case 'cover_body': p.shLX = 0.5; p.shRX = 0.7; p.shLZ = 0.35; p.shRZ = -0.4; p.elL = 1.8; p.elR = 1.1; lean = 0.25; p.headX = 0.35; break;
-      case 'cower': p.shLX = 1.6; p.shRX = 1.6; p.shLZ = 0.4; p.shRZ = -0.4; p.elL = 2.0; p.elR = 2.0; lean = 0.4; hipsY -= 0.2; p.knL -= 0.6; p.knR -= 0.6; p.hipLX += 0.4; p.hipRX += 0.4; p.headX = 0.4; break;
-      case 'hands_on_counter': p.shLX = 0.7; p.shRX = 0.7; p.elL = 0.4; p.elR = 0.4; lean = 0.12; break;
+      case 'hands_on_hips': p.shLZ = -0.62; p.shRZ = 0.62; p.shLX = -0.18; p.shRX = -0.18; p.shLY = -1.45; p.shRY = 1.45; p.elL = 1.55; p.elR = 1.55; p.wrL = 0.2; p.wrR = 0.2; break;
+      case 'arms_crossed': p.shLX = 0.42; p.shRX = 0.42; p.shLY = -1.25; p.shRY = 1.25; p.shLZ = 0.0; p.shRZ = 0.0; p.elL = 1.95; p.elR = 1.85; break;
+      case 'cover_body': p.shLX = 0.45; p.shLY = -1.25; p.shLZ = 0.05; p.elL = 1.95; p.shRX = 0.3; p.shRY = 1.1; p.shRZ = -0.05; p.elR = 1.2; lean = 0.25; p.headX = 0.35; break;
+      case 'cower': p.shLX = 1.35; p.shRX = 1.35; p.shLY = -0.7; p.shRY = 0.7; p.shLZ = 0.1; p.shRZ = -0.1; p.elL = 2.1; p.elR = 2.1; lean = 0.4; hipsY -= 0.2; p.knL -= 0.6; p.knR -= 0.6; p.hipLX += 0.4; p.hipRX += 0.4; p.headX = 0.4; break;
+      case 'hands_on_counter': p.shLX = 0.65; p.shRX = 0.65; p.shLY = -0.3; p.shRY = 0.3; p.elL = 0.45; p.elR = 0.45; lean = 0.12; break;
       default: break;
     }
     if (s.crouch || s.duck) { hipsY -= d.legLen * (s.duck ? 0.15 : 0.25); p.hipLX += 0.7; p.hipRX += 0.7; p.knL -= 1.2; p.knR -= 1.2; p.anL += 0.45; p.anR += 0.45; lean += 0.3; }
@@ -939,7 +941,7 @@ export class HumanModel {
     j.spine.rotation.x = c.lean * 0.6 + (c.spineX || 0);
     j.chest.rotation.x = c.lean * 0.4 + (c.chestX || 0);
     j.chest.rotation.y = c.chestY || 0;
-    j.shoulderL.rotation.set(c.shLX, 0, c.shLZ); j.shoulderR.rotation.set(c.shRX, 0, c.shRZ);
+    j.shoulderL.rotation.set(c.shLX, c.shLY || 0, c.shLZ); j.shoulderR.rotation.set(c.shRX, c.shRY || 0, c.shRZ);
     j.elbowL.rotation.x = c.elL; j.elbowR.rotation.x = c.elR;
     j.wristL.rotation.x = c.wrL || 0; j.wristR.rotation.x = c.wrR || 0;
     j.hipL.rotation.set(c.hipLX, 0, c.hipLZ || 0); j.hipR.rotation.set(c.hipRX, 0, c.hipRZ || 0);
@@ -977,9 +979,10 @@ export class HumanModel {
     for (const l of this.lids) l.rotation.x = lerp(-0.75, 1.15, open);
     for (const b of this.brows) {
       const sd = b.userData.side;
-      const raise = lerp(0, ex[0], clamp(ei * 1.3)) * this.dims.hh * 0.12;
+      const raise = lerp(0, ex[0], clamp(ei * 1.3)) * this.dims.hh * 0.17;
       b.position.y = b.userData.base.y + raise;
-      b.rotation.z = sd * (lerp(0, ex[1], clamp(ei * 1.3)) * 0.35 - lerp(0, ex[2], clamp(ei * 1.3)) * 0.45);
+      // the face looks down -z, so a positive z-rotation appears clockwise to someone facing the person
+      b.rotation.z = -sd * (lerp(0, ex[1], clamp(ei * 1.3)) * 0.5 - lerp(0, ex[2], clamp(ei * 1.3)) * 0.62);
     }
     let mouthOpen = 0;
     if (s.speech && !closed) {
