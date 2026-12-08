@@ -64,6 +64,15 @@ def main(argv=None):
     print("=" * 64)
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    # closing the console window (Windows: SIGBREAK) or a terminate request: save, then stop
+    import signal
+    for sig_name in ("SIGBREAK", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, lambda *a: app.shutdown_event.set())
+            except (ValueError, OSError):
+                pass
     try:
         while not app.shutdown_event.is_set():
             time.sleep(0.25)
