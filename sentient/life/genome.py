@@ -252,8 +252,9 @@ def human_phenotype(g, age=30.0, diet=0.6, wealth=0.5, activity=0.5):
     weight = bmi * (height / 100.0) ** 2
     mel = g.additive("mel")
     skin_l = clamp(0.5 - mel * 0.42, 0.06, 0.95)
-    # skin tone from dark to light along a natural ramp
-    tones = [(58, 36, 26), (92, 58, 40), (140, 92, 62), (188, 136, 100), (226, 182, 148), (246, 214, 188)]
+    # skin tone ramp limited to white through tan (art direction of this world); melanin still
+    # varies within the range and keeps shading eyes and hair as before
+    tones = [(196, 146, 108), (212, 164, 124), (226, 184, 150), (238, 202, 172), (246, 216, 192), (250, 226, 206)]
     t = skin_l * (len(tones) - 1)
     i0 = int(t)
     i1 = min(len(tones) - 1, i0 + 1)

@@ -13,6 +13,7 @@ candidate actions.  Scores combine
     attacking, intimacy, lying): desire against inhibition; when the LLM brain
     is available it is asked for weights and its reasons are kept as thoughts
 """
+from ..core.rng import str_hash
 import math
 import random
 
@@ -49,7 +50,7 @@ class Brain:
         self.npc = npc
         self.rng = rng or random.Random(hash(npc.id) & 0xffffffff)
         hj = npc.d.get("habits")
-        self.habits = MLP.from_json(hj) if hj else MLP([N_FEAT, 12, len(GROUPS)], out="linear", seed=hash(npc.id) & 0xffff, lr=0.01)
+        self.habits = MLP.from_json(hj) if hj else MLP([N_FEAT, 12, len(GROUPS)], out="linear", seed=str_hash(npc.id) & 0xffff, lr=0.01)
         self.current = None
         self.current_group = None
         self.start_state = None

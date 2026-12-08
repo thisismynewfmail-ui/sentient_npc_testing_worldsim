@@ -10,3 +10,4 @@ __pycache__/
 /buildhere/dist/
 .DS_Store
 Thumbs.db
+/buildhere/.venv/

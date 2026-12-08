@@ -11,11 +11,11 @@ from . import VERSION, GAME_TITLE
 
 DEFAULT_KEYS = {
     "forward": ["KeyW", "ArrowUp"], "back": ["KeyS", "ArrowDown"], "left": ["KeyA", "ArrowLeft"], "right": ["KeyD", "ArrowRight"],
-    "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["ControlLeft", "KeyC"], "interact": ["KeyE", "Mouse2"],
+    "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["KeyC", "AltLeft"], "interact": ["KeyE", "Mouse2"],
     "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
     "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""],
     "party": ["KeyP", ""], "journal": ["KeyJ", ""], "market": ["KeyK", ""], "thoughts": ["KeyR", ""], "pause": ["Escape", ""],
-    "screenshot": ["F12", ""], "hotbar1": ["Digit1", ""], "hotbar2": ["Digit2", ""], "hotbar3": ["Digit3", ""],
+    "screenshot": ["F9", ""], "hotbar1": ["Digit1", ""], "hotbar2": ["Digit2", ""], "hotbar3": ["Digit3", ""],
     "hotbar4": ["Digit4", ""], "hotbar5": ["Digit5", ""], "hotbar6": ["Digit6", ""], "hotbar7": ["Digit7", ""],
     "hotbar8": ["Digit8", ""], "hotbar9": ["Digit9", ""], "zoom": ["KeyZ", ""], "walk_toggle": ["CapsLock", ""],
     "lean_left": ["", ""], "lean_right": ["", ""], "holster": ["KeyH", ""], "sit": ["KeyX", ""],
@@ -28,7 +28,8 @@ DEFAULT_SETTINGS = {
                  "npc_detail": "high", "max_fps": 0, "pixel_ratio": 1.0, "fog": True},
     "gameplay": {"aging": True, "bright_night": False, "time_scale": 1.0, "season_lock": None, "season": None,
                  "difficulty": "normal", "autosave_minutes": 5, "show_thoughts": True, "subtitles": True, "gore": True,
-                 "romance": True},
+                 "romance": True, "show_names": True, "show_block_names": True,
+                 "appearance": {"sex": "m", "skin": "#e6bc98", "hair": "#3a2a1a", "style": "crew", "eye": "#4a6a8a", "facial": "none"}},
     "audio": {"master": 0.8, "music": 0.5, "effects": 0.8, "voices": 0.8},
     "llm": {"enabled": True, "endpoint": "http://10.0.0.125:5080/v1", "api_key": "", "model": "", "context": 8192,
             "max_tokens": 320, "temperature": None, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
@@ -70,6 +71,7 @@ class App:
         from .ai.llm import LLMClient
         self.llm = LLMClient(self)
         self.menu_npc = None
+        self.shutdown_event = threading.Event()
 
     # ------------------------------------------------------------------ files
     def _read_json(self, path, default):
@@ -246,6 +248,14 @@ class App:
         if path == "quit":
             self.unload()
             return 200, {"ok": True}, "json"
+        if path == "shutdown":
+            # leave the game entirely: save, then let main() stop the server once this reply is out
+            self.unload()
+            threading.Timer(0.4, self.shutdown_event.set).start()
+            return 200, {"ok": True}, "json"
+        if path == "menu_npc/greet":
+            from .ai.menu_npc import greeting
+            return 200, greeting(self) or {"say": ""}, "json"
         if path == "delete":
             return 200, {"ok": self.delete_world(body.get("dir", ""))}, "json"
         if path == "settings":
@@ -272,7 +282,18 @@ class App:
         from .world import blocks as B
         from .items import items as I
         from .items import clothing as C
-        return {"blocks": B.client_registry(), "items": I.client_registry(), "clothes": C.client_templates()}
+        from .items import crafting as K
+        from .sim.creatures import SPECIES
+        from .sim.player import SKILLS, REP_TAGS
+        from .sim.clock import MONTHS, SEASONS
+        stations = [{"key": k, "label": lab, "prof": prof, "store": store, "color": "#%02x%02x%02x" % tuple(col), "motif": motif}
+                    for (k, lab, prof, store, col, motif) in B.STATION_DEFS]
+        species = {k: {"w": v[0], "h": v[1], "speed": v[2], "temper": v[5], "model": v[6], "color": "#%02x%02x%02x" % tuple(v[7])}
+                   for k, v in SPECIES.items()}
+        return {"blocks": B.client_registry(), "items": I.client_registry(), "clothes": C.client_templates(),
+                "recipes": K.client_recipes(), "upgrades": [{"station": k[0], "tier": k[1], "need": v} for k, v in K.UPGRADES.items()],
+                "stations": stations, "species": species, "skills": SKILLS, "rep_tags": REP_TAGS, "slots": C.SLOTS,
+                "months": MONTHS, "seasons": SEASONS, "palettes": C.PALETTES, "version": VERSION}
 
     # ------------------------------------------------------------------ favourite NPC on the menu
     def profile_view(self):

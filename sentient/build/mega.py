@@ -16,6 +16,7 @@ Stairwell geometry (one flight per storey, floor slab at f):
 """
 import math
 import random
+from collections import deque
 
 from ..world import blocks as B
 from .blueprint import Blueprint, PH_FOUND, PH_FLOOR, PH_WALL, PH_ROOF, PH_OPEN, PH_INTERIOR, PH_FURNISH
@@ -999,9 +1000,11 @@ class SpecialBuilder(MegaBase):
             for x in (hx0, hx0 + 1):
                 if plan.free(x, z):
                     before = plan.reach()
-                    if self._fits(plan, before, [(x, z)]):
-                        self._put(plan, x, z, f + 1, b("chest") if (x + z) % 4 == 0 else b("gravestone"), E_)
-                        if (x + z) % 4 == 0:
+                    chest = (x + z) % 4 == 0
+                    if self._fits(plan, before, [(x, z)], (x + 1, z) if chest else None):
+                        self._put(plan, x, z, f + 1, b("chest") if chest else b("gravestone"), E_)
+                        if chest:
+                            plan.mark(x + 1, z, "res")      # the spot in front of the chest stays clear
                             bp.anchor("storage", x, f + 1, z, block=b("chest"), loot="crypt", stand=(x + 1, f + 1, z))
                             bp.tile(x, f + 1, z, {"type": "chest", "loot": "crypt", "inv": []})
                         else:
@@ -1012,7 +1015,7 @@ class SpecialBuilder(MegaBase):
             bp.set(x, f + 3, (hz0 + hz1) // 2, b("lantern"))
         for i in range(6):
             x, z = rng.randint(hx0 + 2, hx1 - 1), rng.randint(hz0, hz1)
-            if plan.free(x, z) and bp.get(x, f + 1, z) in (None, 0):
+            if plan.free(x, z) and bp.get(x, f + 1, z) in (None, 0) and self._fits(plan, plan.reach(), [(x, z)]):
                 bp.set(x, f + 1, z, b("bone_block") if rng.random() < 0.3 else b("candle"))
                 plan.mark(x, z, "used")
         bp.anchor("haunt", (hx0 + hx1) // 2, f + 1, (hz0 + hz1) // 2, undead=True)
@@ -1542,23 +1545,25 @@ class OpenBuilder(MegaBase):
                 bp.set(x, 0, z, pave if (x + z) % 7 else (b("polished_granite") if self.tier >= 2 else pave))
         cx, cz = w // 2, d // 2
         bp.phase = PH_FURNISH
-        if self.tier >= 2:
+        # cells people must still be able to walk to from the entrance: the way in and every stand
+        keep = [(cx, 1)]
+        # a fountain needs room; a small square keeps a well so its market stalls fit around it
+        if self.tier >= 2 and min(w, d) >= 9:
             for x in range(cx - 1, cx + 2):
                 for z in range(cz - 1, cz + 2):
                     bp.set(x, 1, z, b("fountain"))
             bp.anchor("water_source", cx, 1, cz - 1, stand=(cx, 1, cz - 2), block=b("fountain"))
+            keep.append((cx, cz - 2))
         else:
             bp.set(cx, 1, cz, b("well"))
             bp.anchor("water_source", cx, 1, cz, stand=(cx, 1, cz - 1), block=b("well"))
+            keep.append((cx, cz - 1))
         statue = self.spec.get("statue")
-        if statue and w >= 9:
+        if statue and w >= 9 and cz + 3 <= d - 2:
             bp.set(cx, 1, cz + 3, b("statue"), N_)
             bp.tile(cx, 1, cz + 3, {"type": "statue", "text": statue})
             bp.anchor("statue", cx, 1, cz + 3, text=statue, stand=(cx, 1, cz + 2))
-        for (x, z, f) in ((1, cz, E_), (w - 2, cz, W_), (cx, 1, S_), (cx, d - 2, N_)):
-            if (x, z) != (cx, cz) and bp.get(x, 1, z) in (None, 0):
-                bp.set(x, 1, z, b("bench"), f)
-                bp.anchor("seat", x, 1, z, face=f, block=b("bench"))
+            keep.append((cx, cz + 2))
         light = p["light_out"]
         for (x, z) in ((1, 1), (w - 2, 1), (1, d - 2), (w - 2, d - 2)):
             if light == b("street_lamp"):
@@ -1568,34 +1573,107 @@ class OpenBuilder(MegaBase):
             else:
                 bp.set(x, 1, z, B.FENCE["oak"])
                 bp.set(x, 2, z, b("lantern") if self.tier >= 1 else b("torch"))
-        # market stalls along the edges (stations with an awning)
         stalls = list(self.spec.get("stations") or [])
-        spots = [(x, 2, S_) for x in range(3, w - 3, 3)] + [(x, d - 3, N_) for x in range(3, w - 3, 3)]
-        for (x, z, f) in spots:
+        self._market_stalls(stalls, cx, keep)
+        self.unplaced += stalls
+        # benches facing into the square, where they close nobody's way
+        start = (cx, 0)
+        for (x, z, f) in ((1, cz, E_), (w - 2, cz, W_), (cx, d - 2, N_)):
+            if (x, z) in keep or bp.get(x, 1, z) not in (None, 0):
+                continue
+            dx, dz = NEIGH[f]
+            front = (x + dx, z + dz)
+            seen = self._square_reach(start, ((x, z),))
+            if front in seen and all(k in seen for k in keep):
+                bp.set(x, 1, z, b("bench"), f)
+                bp.anchor("seat", x, 1, z, face=f, block=b("bench"))
+                keep.append(front)
+        seen = self._square_reach(start)
+        gather = next((c for c in ((cx, cz + 2), (cx, cz + 1), (cx, cz - 2), (cx, cz - 1), (cx, 1)) if c in seen), (cx, 1))
+        bp.anchor("door", cx, 1, 0, face=N_, outside=(cx, 1, -1), inside=(cx, 1, 1), main=True, open_air=True)
+        bp.anchor("gather", gather[0], 1, gather[1])
+        bp.room("plaza", 0, 0, w - 1, d - 1, 1, "public", floor=0)
+        return self.finish(floors=1, top=4, door=(cx, 1, 0), storey_h=4)
+
+    def _square_reach(self, start, blocked=()):
+        """Cells of an open square that can be walked to from `start` (nothing standing at y = 1)."""
+        bp = self.bp
+        w, d = self.w, self.d
+        blocked = set(blocked)
+        if start in blocked or bp.get(start[0], 1, start[1]) not in (None, 0):
+            return set()
+        seen = {start}
+        dq = deque([start])
+        while dq:
+            x, z = dq.popleft()
+            for dx, dz in NEIGH:
+                n = (x + dx, z + dz)
+                if n in seen or n in blocked or not (0 <= n[0] < w and 0 <= n[1] < d):
+                    continue
+                if bp.get(n[0], 1, n[1]) in (None, 0):
+                    seen.add(n)
+                    dq.append(n)
+        return seen
+
+    def _market_stalls(self, stalls, cx, keep):
+        """Market stalls on an open square: a counter, the vendor behind it, customers in front and, where
+        there is room, two posts carrying an awning.  Spots run in rows two cells in from the north and
+        south edges, mirrored about the entrance aisle, then in columns along the sides, then in rows one
+        cell in from the edge.  A stall is built only where the entrance, the well, the statue and every
+        earlier stall can still be walked to; where its posts would close a way it stands without them.
+        Placed stalls are removed from `stalls`; their stand and customer cells join `keep`."""
+        if not stalls:
+            return
+        bp = self.bp
+        w, d = self.w, self.d
+        start = (cx, 0)
+        cands = []
+
+        def rows(lines):
+            # outermost mirrored pairs first, north row before south row
+            for x in range(2, cx, 4):
+                for (z, f) in lines:
+                    for sx in (x, w - 1 - x):
+                        if sx != cx and (sx, z, f) not in cands:
+                            cands.append((sx, z, f))
+        rows(((2, S_), (d - 3, N_)))
+        for z in range(5, d - 5, 4):
+            for (x, f) in ((2, E_), (w - 3, W_)):
+                cands.append((x, z, f))
+        rows(((1, S_), (d - 2, N_)))
+
+        def open_cell(c):
+            return 0 <= c[0] < w and 0 <= c[1] < d and bp.get(c[0], 1, c[1]) in (None, 0) and c not in keep
+
+        for (x, z, f) in cands:
             if not stalls:
                 break
-            if abs(x - cx) <= 1:
+            dx, dz = NEIGH[f]
+            cell, front, back = (x, z), (x + dx, z + dz), (x - dx, z - dz)
+            # nothing is built on the square's axis: the way from the entrance to the well and the statue
+            if x == cx or start in (front, back) or not all(open_cell(c) for c in (cell, front, back)):
                 continue
-            vz = z - 1 if f == S_ else z + 1
-            czz = z + 1 if f == S_ else z - 1
-            cells = [(x + dx, z) for dx in (-1, 0, 1)] + [(x, vz), (x, czz)]
-            if any(bp.get(cx_, 1, cz_) not in (None, 0) for (cx_, cz_) in cells):
+            sides = [(x - 1, z), (x + 1, z)] if dx == 0 else [(x, z - 1), (x, z + 1)]
+            options = ([sides] if all(open_cell(c) and c[0] != cx for c in sides) else []) + [[]]
+            for posts in options:
+                seen = self._square_reach(start, [cell] + posts)
+                if front in seen and back in seen and all(k in seen for k in keep):
+                    break
+            else:
                 continue
             st = stalls.pop(0)
             sid = B.STATIONS[st]
             bp.set(x, 1, z, sid, f)
             bp.tile(x, 1, z, {"type": "station", "station": st, "tier": 1, "owner": None, "inv": []})
-            bp.anchor("station", x, 1, z, face=f, block=sid, station=st, stand=(x, 1, vz), customer=(x, 1, czz), stall=True)
-            for dx in (-1, 1):
-                bp.set(x + dx, 1, z, B.FENCE["oak"])
-                bp.set(x + dx, 2, z, B.FENCE["oak"])
-            for dx in (-1, 0, 1):
-                bp.set(x + dx, 3, z, self.p["awning"])
-        self.unplaced += stalls
-        bp.anchor("door", cx, 1, 0, face=N_, outside=(cx, 1, -1), inside=(cx, 1, 1), main=True, open_air=True)
-        bp.anchor("gather", cx, 1, cz + 1 if d > 4 else cz)
-        bp.room("plaza", 0, 0, w - 1, d - 1, 1, "public", floor=0)
-        return self.finish(floors=1, top=4, door=(cx, 1, 0), storey_h=4)
+            bp.anchor("station", x, 1, z, face=f, block=sid, station=st, stand=(back[0], 1, back[1]),
+                      customer=(front[0], 1, front[1]), stall=True)
+            for (px, pz) in posts:
+                bp.set(px, 1, pz, B.FENCE["oak"])
+                bp.set(px, 2, pz, B.FENCE["oak"])
+            if posts:
+                for (ax, az) in [cell] + posts:
+                    bp.set(ax, 3, az, self.p["awning"])
+            keep += [front, back]
 
     def _graveyard(self):
         bp = self.bp

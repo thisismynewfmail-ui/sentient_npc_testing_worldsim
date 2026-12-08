@@ -1,0 +1,5 @@
+*.bat text eol=crlf
+buildhere/README.txt text eol=crlf
+*.exe binary
+*.ico binary
+*.nupkg binary

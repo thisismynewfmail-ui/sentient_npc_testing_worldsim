@@ -163,7 +163,14 @@ class Mind:
 
     def explain(self, emo):
         srcs = self.sources.get(emo) or []
-        return [s["why"] for s in srcs[-3:] if s.get("why")]
+        out = []
+        for s in reversed(srcs):
+            w = s.get("why")
+            if w and w not in out:
+                out.append(w)
+            if len(out) >= 3:
+                break
+        return out
 
     def to_json(self):
         return {"needs": {k: round(v, 3) for k, v in self.needs.items()}, "emotions": {k: round(v, 3) for k, v in self.emotions.items()},

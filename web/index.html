@@ -1,1 +1,23 @@
-<!DOCTYPE html><html><head><title>Sentient World</title></head><body>loading</body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentient World</title>
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{"imports": {"three": "./lib/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="game" tabindex="0"></canvas>
+<div id="ui">
+  <div id="boot" class="screen center">
+    <div class="boot-title">SENTIENT&nbsp;WORLD</div>
+    <div class="boot-sub">initialising machinery&hellip;</div>
+    <div class="bar"><div id="boot-bar"></div></div>
+    <div id="boot-msg" class="muted"></div>
+  </div>
+</div>
+<noscript>This game needs JavaScript and WebGL2.</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

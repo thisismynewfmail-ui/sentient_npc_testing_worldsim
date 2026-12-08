@@ -269,8 +269,13 @@ def template_reply(rng, npc, text, ctx, player):
     rude = npc.tags.get("rude", 0) > 0.4 or like < -0.3
     out = {"say": "", "emotion": None, "action": "none", "like": 0.0}
     if intent == "greet":
-        out["say"] = rng.choice(["Hello! Don't think I know you.", "Good %s to you." % ctx.tod_word(), "Oh - hello."]) if rel["n"] < 2 else \
-            rng.choice(["Back again? Good to see you.", "Hello, friend!", "Ah, there you are."])
+        fam = rel.get("familiarity", 0.0)
+        if fam < 0.1:
+            out["say"] = rng.choice(["Hello! Don't think I know you.", "Good %s to you." % ctx.tod_word(), "Oh - hello.", "Hm? Hello, stranger."])
+        elif fam < 0.35:
+            out["say"] = rng.choice(["Oh, hello again.", "It's you - hello.", "Good %s." % ctx.tod_word()])
+        else:
+            out["say"] = rng.choice(["Back again? Good to see you.", "Hello, friend!", "Ah, there you are."])
         if rude:
             out["say"] = rng.choice(["What do you want?", "Hmph.", "Oh. It's you."])
     elif intent == "name":
