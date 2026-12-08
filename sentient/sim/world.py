@@ -8,10 +8,12 @@ import time
 from ..world import blocks as B
 from ..world import terrain as T
 from ..world.chunk import Chunk, CS, H
+from ..persist import writer
 
 
 class World:
     def __init__(self, save_dir, seed, wm, towns, workers=None, use_processes=True):
+        self.nav_cache = {}          # (cx, cz) -> {(x, y, z): node_ok result}
         self.save_dir = save_dir
         self.chunk_dir = os.path.join(save_dir, "chunks")
         os.makedirs(self.chunk_dir, exist_ok=True)
@@ -73,10 +75,14 @@ class World:
             if key in self.pending:
                 return None
             path = self._chunk_path(cx, cz)
-            if os.path.exists(path):
+            queued = writer.pending(path)           # saved a moment ago and not on disk yet
+            if queued is not None or os.path.exists(path):
                 try:
-                    with open(path, "rb") as f:
-                        c = Chunk.from_save(f.read())
+                    if queued is not None:
+                        c = Chunk.from_save(queued)
+                    else:
+                        with open(path, "rb") as f:
+                            c = Chunk.from_save(f.read())
                     c.touched = True
                     self.chunks[key] = c
                     self._notify_chunk(c)
@@ -111,11 +117,31 @@ class World:
         self._notify_chunk(c)
 
     def _notify_chunk(self, c):
+        self.nav_invalidate_chunk(c.cx, c.cz)
         for fn in list(self.chunk_listeners):
             try:
                 fn(c)
             except Exception as e:
                 print("chunk listener error", e)
+
+    # -- navigation cache ------------------------------------------------------
+    # node_ok() results per chunk, so path searches don't re-read the same blocks thousands of times.  A node at
+    # (x, y, z) depends on the blocks from y-1 (floor) to y+3 (headroom) in its column and on fence neighbours,
+    # so a block change at (x, y, z) clears nodes (x-1..x+1, y-3..y+1, z-1..z+1); a chunk arriving clears itself
+    # and its neighbours.
+    def nav_invalidate_block(self, x, y, z):
+        nc = self.nav_cache
+        for xx in (x - 1, x, x + 1):
+            for zz in (z - 1, z, z + 1):
+                d = nc.get((xx >> 4, zz >> 4))
+                if d:
+                    for yy in range(y - 3, y + 2):
+                        d.pop((xx, yy, zz), None)
+
+    def nav_invalidate_chunk(self, cx, cz):
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                self.nav_cache.pop((cx + dx, cz + dz), None)
 
     def get_chunk(self, cx, cz):
         return self.chunks.get((cx, cz))
@@ -185,10 +211,13 @@ class World:
         c = self.chunks.get((x >> 4, z >> 4))
         if c is None:
             return False
+        old = c.ids[(((x & 15) << 4) | (z & 15)) * H + y]
         c.set(x & 15, y, z & 15, bid, meta)
         if tile is not None:
             c.set_tile(x & 15, y, z & 15, tile)
         c.touched = True
+        if not (old == bid and bid and B.SHAPE[bid] == "door"):         # a door opening doesn't change where people can stand
+            self.nav_invalidate_block(x, y, z)
         for fn in list(self.listeners):
             try:
                 fn(x, y, z, bid, meta, cause)
@@ -213,10 +242,7 @@ class World:
             items = list(self.chunks.items())
         for key, c in items:
             if c.touched and c.dirty:
-                tmp = self._chunk_path(*key) + ".tmp"
-                with open(tmp, "wb") as f:
-                    f.write(c.to_save())
-                os.replace(tmp, self._chunk_path(*key))
+                writer.write_bytes(self._chunk_path(*key), c.to_save())
                 c.dirty = False
                 n += 1
         return n
@@ -234,12 +260,13 @@ class World:
                 if far:
                     drop.append(key)
         for key in drop:
+            self.nav_cache.pop(key, None)
+        for key in drop:
             c = self.chunks.get(key)
             if c is None:
                 continue
             if c.touched and c.dirty:
-                with open(self._chunk_path(*key), "wb") as f:
-                    f.write(c.to_save())
+                writer.write_bytes(self._chunk_path(*key), c.to_save())
                 c.dirty = False
             with self.lock:
                 self.chunks.pop(key, None)

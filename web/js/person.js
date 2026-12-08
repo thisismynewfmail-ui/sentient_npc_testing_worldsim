@@ -495,6 +495,7 @@ export class HumanModel {
       }
     } else this.fidget = null;
     let lieDown = 0;
+    if (anim !== 'despair') this.despT = 0;
     // ---- gaits
     if (moving && !s.sit && anim !== 'down' && anim !== 'sleep') {
       const run = speed > 3.2;
@@ -559,6 +560,49 @@ export class HumanModel {
       case 'jump': p.hipLX = 0.6; p.hipRX = 0.6; p.knL = -1.0; p.knR = -1.0; p.shLX = -0.4; p.shRX = -0.4; break;
       case 'dance': this._dance(p, B, (o) => { hipsY += o.dy || 0; spin = o.spin || 0; }); break;
       case 'clap': { const k = (Math.sin(this.t * 9) + 1) / 2; p.shLX = 0.9; p.shRX = 0.9; p.shLY = -0.7 - k * 0.25; p.shRY = 0.7 + k * 0.25; p.elL = 1.2; p.elR = 1.2; break; }
+      case 'cheer': {
+        // jumping for joy: little hops with both arms thrown up, a twirl now and then
+        const hop = Math.max(0, Math.sin(this.t * 7.5));
+        hipsY += px(0.16) * hop; p.hipLX = 0.25 * hop; p.hipRX = 0.25 * hop; p.knL = -0.5 * hop; p.knR = -0.5 * hop;
+        p.shLZ = -2.6 - swing(7.5, 0.2); p.shRZ = 2.6 + swing(7.5, 0.2); p.elL = 0.3; p.elR = 0.3; p.chestX = -0.12; p.headX = -0.2;
+        if (Math.sin(this.t * 0.9) > 0.85) spin = 7;
+        break;
+      }
+      case 'giddy': { // a happy little sway and clap for those past jumping
+        const k = (Math.sin(this.t * 6) + 1) / 2; p.shLX = 0.9; p.shRX = 0.9; p.shLY = -0.7 - k * 0.25; p.shRY = 0.7 + k * 0.25; p.elL = 1.2; p.elR = 1.2;
+        p.pelvisZ = swing(3, 0.07); p.headZ = swing(3, 0.1); p.headX = -0.12; break;
+      }
+      case 'cry': {
+        // face in the hands, shoulders shaking with each sob
+        const sob = Math.max(0, Math.sin(this.t * 5.5)) * (Math.sin(this.t * 0.7) > -0.3 ? 1 : 0.3);
+        p.shLX = 1.55; p.shRX = 1.55; p.shLY = -0.55; p.shRY = 0.55; p.shLZ = 0.15; p.shRZ = -0.15; p.elL = 2.35; p.elR = 2.35;
+        p.headX = 0.45 + sob * 0.06; p.chestX = 0.18 + sob * 0.05; p.spineX = 0.1; lean = 0.12;
+        p.shLZ += sob * 0.05; p.shRZ -= sob * 0.05; p.knL = -0.12; p.knR = -0.05;
+        break;
+      }
+      case 'despair': {
+        // sinking down: first onto the knees, then forward onto the hands - head hanging, sobbing
+        this.despT = (this.despT || 0) + dt;
+        const k = clamp(this.despT / 2.5);                 // knees
+        const f = clamp((this.despT - 4) / 2.5);           // forward onto all fours
+        const sob = Math.max(0, Math.sin(this.t * 4.5));
+        p.hipLX = 1.35 * k - 0.2 * f; p.hipRX = 1.35 * k - 0.2 * f; p.knL = -2.6 * k; p.knR = -2.6 * k; p.anL = 1.2 * k; p.anR = 1.2 * k;
+        lean = 0.25 * k + 0.85 * f;
+        // arms: first to the face, then down to the floor in front of the knees (palms on the ground)
+        p.shLX = lerp(1.5, -1.25, f) + sob * 0.05 * (1 - f); p.shRX = lerp(1.5, -1.25, f); p.elL = lerp(2.3, 0.1, f); p.elR = lerp(2.3, 0.1, f);
+        p.shLY = -0.5 * (1 - f); p.shRY = 0.5 * (1 - f); p.shLZ = -0.1 * f; p.shRZ = 0.1 * f;
+        p.headX = 0.5 + sob * 0.08; p.chestX = 0.1 + sob * 0.06;
+        break;
+      }
+      case 'rage': {
+        // fists clenched, stamping, a fist shaken at the sky
+        const st = Math.max(0, Math.sin(this.t * 6));
+        p.hipLX = 0.5 * st; p.knL = -0.7 * st; p.shLX = 0.25; p.shLZ = -0.25; p.elL = 1.9; p.shRX = 2.6 + swing(12, 0.15); p.shRZ = 0.2; p.elR = 0.7 + swing(12, 0.3);
+        p.chestX = 0.1; p.headX = -0.25; lean = 0.08; break;
+      }
+      case 'sulk': p.shLX = 0.42; p.shRX = 0.42; p.shLY = -1.25; p.shRY = 1.25; p.elL = 1.95; p.elR = 1.85; p.headX = 0.25; p.headZ = 0.12;
+        p.pelvisZ = 0.06; p.knR = -0.3; p.anR = 0.2; break;
+      case 'phone': p.shRX = 1.0; p.shRY = 0.9; p.shRZ = 0.35; p.elR = 2.5; p.headZ = 0.12; p.shLX = 0.15; p.elL = 0.5; break;
       case 'faint': case 'down': case 'unconscious': case 'dead': lieDown = 1; break;
       case 'sleep': lieDown = s.sit ? 0 : 1; break;
       case 'crouch': case 'sneak': p.hipLX += 0.9; p.hipRX += 0.9; p.knL -= 1.5; p.knR -= 1.5; p.anL += 0.6; p.anR += 0.6; lean += 0.35; break;
@@ -566,6 +610,9 @@ export class HumanModel {
     }
     // ---- poses (server-chosen or idle)
     this._pose(p, s.pose, B);
+    // ---- the body shows the feeling: posture, tension and tremble layered over whatever they are doing
+    const busyAnim = ['cheer', 'giddy', 'cry', 'despair', 'rage', 'sulk', 'dance', 'sleep', 'down', 'dead', 'faint', 'unconscious', 'fight_stance'].includes(anim);
+    if (!lieDown && !busyAnim) this._emotionLayer(p, s, B, moving, (o) => { if (o.lean) lean += o.lean; if (o.dy) hipsY += o.dy; });
     if (s.crouch || s.duck) { p.hipLX += 0.7; p.hipRX += 0.7; p.knL -= 1.2; p.knR -= 1.2; p.anL += 0.45; p.anR += 0.45; lean += s.duck ? 0.45 : 0.3; }
     if (s.sit && !lieDown) {
       hipsY = px(0.04) + B.legD * 0.3; p.hipLX = 1.5; p.hipRX = 1.5; p.knL = -1.45; p.knR = -1.45; p.anL = 0; p.anR = 0;
@@ -672,6 +719,66 @@ export class HumanModel {
     this.setHeld(s.held || null);
   }
 
+  // emotional body language. s.em = [strongest feeling, intensity], s.cold = cold stress, s.pain = pain
+  _emotionLayer(p, s, B, moving, set) {
+    const [emo, xi] = s.em || [null, 0];
+    const k = clamp(xi);
+    const free = !s.pose && !s.sit;                  // arms are free unless a pose or a seat already uses them
+    const t = this.t;
+    if (s.cold > 0.4) {                               // shivering: a fast fine tremble, arms in when standing
+      const sh = Math.sin(t * 34) * 0.03 * s.cold;
+      p.chestX += 0.06 * s.cold + sh; p.headX = (p.headX || 0) + 0.12 * s.cold;
+      if (free && !moving) { p.shLX = 0.7; p.shRX = 0.7; p.shLY = -1.05; p.shRY = 1.05; p.elL = 2.0; p.elR = 2.0; p.shLZ = 0.18 + sh; p.shRZ = -0.18 - sh; }
+    }
+    if (s.pain > 0.45) { p.chestX += 0.1 * s.pain; set({ lean: 0.08 * s.pain }); if (free && !moving) { p.shRX = 0.9; p.elR = 1.4; } }
+    if (!emo || k < 0.15) return;
+    switch (emo) {
+      case 'joy': case 'contentment': case 'gratitude': case 'hope': {
+        p.chestX -= 0.06 * k; p.headX = (p.headX || 0) - 0.1 * k;
+        if (!moving) { set({ dy: Math.max(0, Math.sin(t * 5)) * 0.012 * k }); p.pelvisZ += Math.sin(t * 2.5) * 0.04 * k; }
+        else { p.shLX *= 1 + 0.4 * k; p.shRX *= 1 + 0.4 * k; set({ dy: Math.abs(Math.sin(this.phase)) * 0.02 * k }); }
+        break;
+      }
+      case 'pride': p.chestX -= 0.1 * k; p.headX = (p.headX || 0) - 0.15 * k; if (free && !moving && k > 0.5) this._pose(p, 'hands_on_hips', B); break;
+      case 'affection': case 'attraction':
+        p.headZ = (p.headZ || 0) + 0.12 * k; p.pelvisZ += Math.sin(t * 1.6) * 0.05 * k;
+        if (free && !moving && k > 0.4) this._pose(p, 'hands_clasped', B); break;
+      case 'embarrassment': case 'shame':
+        p.headX = (p.headX || 0) + 0.35 * k; p.chestX += 0.08 * k; if (free && !moving && k > 0.35) this._pose(p, 'shy', B); break;
+      case 'sadness': case 'grief': case 'loneliness': {
+        // slumped: shoulders rolled in, head hanging, a slower heavier walk
+        p.chestX += 0.18 * k; p.spineX += 0.08 * k; p.headX = (p.headX || 0) + 0.38 * k;
+        p.shLZ += 0.12 * k; p.shRZ -= 0.12 * k; p.shLX *= 1 - 0.5 * k; p.shRX *= 1 - 0.5 * k;
+        if (free && !moving && k > 0.55 && emo === 'loneliness') this._pose(p, 'hug_self', B);
+        if (k > 0.7 && !moving) p.shLZ += Math.max(0, Math.sin(t * 5)) * 0.03;           // a sob
+        break;
+      }
+      case 'fear': case 'anxiety': {
+        // hunched and tense, a tremble, eyes darting
+        const tr = Math.sin(t * 27) * 0.02 * k;
+        p.chestX += 0.12 * k + tr; p.shLZ += 0.08 * k; p.shRZ -= 0.08 * k; p.headY = (p.headY || 0) + Math.sin(t * 2.3) * 0.35 * k;
+        if (free && !moving) { p.elL = Math.max(p.elL, 1.1 * k); p.elR = Math.max(p.elR, 1.1 * k); p.shLX = Math.max(p.shLX, 0.35 * k); p.shRX = Math.max(p.shRX, 0.35 * k); }
+        if (emo === 'anxiety' && free && !moving) { p.shLY = -0.7 * k; p.shRY = 0.7 * k; p.elL = 1.4 + Math.sin(t * 4) * 0.15; p.elR = 1.4 - Math.sin(t * 4) * 0.15; }
+        break;
+      }
+      case 'anger': case 'jealousy': {
+        // fists, squared shoulders, chin forward, a heavier stamp to the step
+        p.chestX -= 0.04 * k; p.headX = (p.headX || 0) + 0.12 * k; p.shLZ -= 0.12 * k; p.shRZ += 0.12 * k;
+        if (free) { p.elL = Math.max(p.elL, 0.9 * k); p.elR = Math.max(p.elR, 0.9 * k); }
+        if (!moving && k > 0.5 && free) { p.shRX = 0.4 + Math.max(0, Math.sin(t * 3)) * 0.8 * (k - 0.5); }
+        break;
+      }
+      case 'disgust': set({ lean: -0.08 * k }); p.headY = (p.headY || 0) + 0.4 * k; p.headX = (p.headX || 0) - 0.1 * k;
+        if (free && !moving && k > 0.4) { p.shRX = 0.9; p.elR = 1.6; } break;
+      case 'surprise': p.headX = (p.headX || 0) - 0.2 * k; set({ lean: -0.06 * k }); if (free && k > 0.4) { p.shLX = 0.5 * k; p.shRX = 0.5 * k; p.elL = 1.3 * k; p.elR = 1.3 * k; } break;
+      case 'boredom':
+        p.chestX += 0.1 * k; p.headX = (p.headX || 0) + 0.1 * k; p.pelvisZ += 0.07 * k;
+        if (!moving && free) { p.headY = (p.headY || 0) + Math.sin(t * 0.4) * 0.6 * k; if (Math.sin(t * 0.21) > 0.9) { p.shLZ -= 0.3; p.shRZ += 0.3; } } break;
+      case 'curiosity': set({ lean: 0.06 * k }); p.headZ = (p.headZ || 0) + 0.15 * k; break;
+      default: break;
+    }
+  }
+
   _pose(p, pose, B) {
     switch (pose) {
       case 'hands_on_hips': p.shLZ = -0.7; p.shRZ = 0.7; p.shLX = -0.2; p.shRX = -0.2; p.shLY = -1.45; p.shRY = 1.45; p.elL = 1.6; p.elR = 1.6; break;
@@ -687,6 +794,13 @@ export class HumanModel {
       case 'cower': p.shLX = 1.35; p.shRX = 1.35; p.shLY = -0.7; p.shRY = 0.7; p.shLZ = 0.1; p.shRZ = -0.1; p.elL = 2.1; p.elR = 2.1; p.knL -= 0.6; p.knR -= 0.6; p.hipLX += 0.4; p.hipRX += 0.4; p.headX = 0.4; break;
       case 'hands_on_counter': p.shLX = 0.65; p.shRX = 0.65; p.shLY = -0.3; p.shRY = 0.3; p.elL = 0.45; p.elR = 0.45; break;
       case 'wave': p.shRZ = 2.5; p.shRX = 0.2; p.elR = 0.5 + Math.sin(this.t * 9) * 0.45; p.headZ = 0.08; break;
+      case 'hug_self': { // cold or lonely: arms wrapped around the body, a shiver now and then
+        const sh = Math.sin(this.t * 31) * 0.025;
+        p.shLX = 0.75; p.shRX = 0.75; p.shLY = -1.1; p.shRY = 1.1; p.shLZ = 0.2; p.shRZ = -0.2; p.elL = 2.1; p.elR = 2.1;
+        p.chestX = 0.12 + sh; p.headX = 0.2; p.shLZ += sh; p.shRZ -= sh; break;
+      }
+      case 'hands_to_fire': p.shLX = 1.2; p.shRX = 1.2; p.shLY = -0.25; p.shRY = 0.25; p.elL = 0.35; p.elR = 0.35; p.chestX = 0.05; break;
+      case 'tend_wound': p.shLX = 1.3; p.shRX = 1.2; p.shLY = -0.4; p.shRY = 0.5; p.elL = 1.0; p.elR = 1.2; p.headX = 0.5; break;
       case 'stretch': { const k = (Math.sin(this.t * 0.8) + 1) / 2; p.shLZ = -2.7 - k * 0.2; p.shRZ = 2.7 + k * 0.2; p.elL = 0.25; p.elR = 0.25; p.chestX = -0.1 * k; p.headX = -0.15; break; }
       default: break;
     }

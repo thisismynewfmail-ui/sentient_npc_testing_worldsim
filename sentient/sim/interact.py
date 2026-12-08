@@ -31,6 +31,7 @@ from ..items import items as I
 from ..items import clothing as C
 from ..items import crafting as K
 from ..items.inventory import same_kind
+from ..persist import writer
 from ..life.genome import Genome, random_flower, flower_phenotype
 
 WATER = B.bid("water")
@@ -70,12 +71,10 @@ class Interact:
         return os.path.join(self.s.dir, "growth.json")
 
     def save(self):
-        tmp = self._growth_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.growth, f)
-        os.replace(tmp, self._growth_path())
+        writer.write_json(self._growth_path(), self.growth)
 
     def restore(self):
+        writer.flush()                    # read back what was just saved, not an older copy
         try:
             with open(self._growth_path(), "r", encoding="utf-8") as f:
                 self.growth = json.load(f)

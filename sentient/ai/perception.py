@@ -152,7 +152,7 @@ def hear(world, ear, noise, sensitivity=1.0):
     dz = noise.pos[2] - ear[2]
     d = math.sqrt(dx * dx + dy * dy + dz * dz)
     base = {"footsteps": 10.0, "voice": 22.0, "shout": 45.0, "scream": 60.0, "gunshot": 140.0, "thunder": 220.0, "door": 14.0,
-            "break": 18.0, "fight": 30.0, "music": 30.0, "explosion": 160.0, "animal": 26.0, "bell": 120.0}.get(noise.kind, 20.0)
+            "break": 18.0, "fight": 30.0, "music": 30.0, "explosion": 160.0, "animal": 26.0, "bell": 120.0, "callout": 55.0}.get(noise.kind, 20.0)
     rng = base * noise.loud * sensitivity
     if d > rng:
         return 0.0, None, d

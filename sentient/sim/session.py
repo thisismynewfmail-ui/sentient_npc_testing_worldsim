@@ -8,6 +8,7 @@ import random
 import threading
 import time
 import traceback
+from ..persist import writer
 import zlib
 
 from .. import VERSION
@@ -29,10 +30,7 @@ b = B.bid
 
 
 def _dump(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, separators=(",", ":"))
-    os.replace(tmp, path)
+    writer.write_json(path, obj)          # encoded now, written by the background writer
 
 
 def _load(path, default=None):

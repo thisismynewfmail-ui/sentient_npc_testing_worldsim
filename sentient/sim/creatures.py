@@ -103,8 +103,14 @@ class Creature:
         return self.name or self.species.replace("_", " ")
 
     def combatant(self):
-        return {"id": self.id, "skills": {"unarmed": 0.5}, "stats": {"agility": 0.5 * self.phen.get("speed", 1.0), "strength": 0.6},
-                "body": self.body, "outfit": {}, "held": {"k": "_claws"}, "pos": self.pos, "name": "the " + self.label()}
+        sp = SPECIES.get(self.species)
+        bite = sp[4] if sp else 6
+        out = {"id": self.id, "skills": {"unarmed": 0.5}, "stats": {"agility": 0.5 * self.phen.get("speed", 1.0), "strength": 0.6},
+               "body": self.body, "outfit": {}, "held": {"k": "_claws"}, "pos": self.pos, "name": "the " + self.label(),
+               "dmg_scale": max(0.1, bite / 6.0) * self.phen.get("size", 1.0)}
+        if sp and (sp[6] in ("small", "insect") or sp[1] < 0.5):
+            out["parts"] = ["l_shin", "r_shin", "l_foot", "r_foot"] + (["l_thigh", "r_thigh"] if sp[1] >= 0.35 else [])
+        return out
 
     def to_json(self):
         return {"species": self.species, "pos": self.pos, "genome": self.genome.to_json(), "owner": self.owner, "name": self.name,
@@ -294,8 +300,9 @@ class CreatureManager:
         if c.temper in ("hostile", "undead") or (c.temper == "predator" and (s.clock.is_night() or c.body.hunger > 0.5)):
             best = None
             night = s.clock.is_night()
+            given_up = getattr(c, "given_up", {})
             for tid, pos, alive in self._targets(c):
-                if not alive:
+                if not alive or given_up.get(tid, 0) > s.clock.t:
                     continue
                 d = math.dist(pos, c.pos)
                 if d < (24 if c.temper != "predator" else 14) and (best is None or d < best[0]):
@@ -308,6 +315,18 @@ class CreatureManager:
                             continue
                     best = (d, tid)
             if best:
+                # prey that stays out of reach (behind a door, up a wall) is given up on for a while
+                if c.state == "hunt" and c.target == best[1]:
+                    c.hunt_t = getattr(c, "hunt_t", 0.0) + dt
+                    if best[0] < getattr(c, "hunt_best", 1e9) - 0.75:
+                        c.hunt_best, c.hunt_t = best[0], 0.0
+                    if c.hunt_t > 25.0:
+                        c.__dict__.setdefault("given_up", {})[best[1]] = s.clock.t + 300.0
+                        c.state, c.target, c.hunt_t, c.hunt_best = "wander", None, 0.0, 1e9
+                        c.timer = self.rng.uniform(8, 16)
+                        return
+                else:
+                    c.hunt_t, c.hunt_best = 0.0, best[0]
                 c.state, c.target = "hunt", best[1]
                 return
             if c.state == "hunt":
@@ -320,6 +339,11 @@ class CreatureManager:
                     return
         if c.body.health() < 0.5 and c.temper not in ("undead", "hostile"):
             c.state = "flee"
+            return
+        if c.temper == "hostile" and c.species not in NIGHT_KINDS and c.body.health() < 0.4:
+            c.state = "flee"                        # a wounded beast slinks off (guards can drive them away)
+            if c.target is None:
+                c.target = s.player.id
             return
         if c.timer <= 0:
             c.timer = self.rng.uniform(3, 9)

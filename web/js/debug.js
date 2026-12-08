@@ -75,28 +75,40 @@ export class Debug {
     const ui = document.getElementById('ui');
     this.el = h('div', { id: 'debug' });
     ui.appendChild(this.el);
-    this.scan = h('div', { id: 'debugscan', class: this.npcDebug ? '' : 'hidden' });
-    ui.appendChild(this.scan);
-    this.labels = h('div', { style: { position: 'fixed', inset: '0', pointerEvents: 'none' } });
-    ui.appendChild(this.labels);
+    this._overlay();
     this._fetch();
     this.fetchT = setInterval(() => this._fetch(), 2500);
     this.render();
+  }
+
+  // the NPC overlay (scanlines + floating readouts) lives on its own: F10 shows it with or without the panel
+  _overlay() {
+    const ui = document.getElementById('ui');
+    if (!this.scan) { this.scan = h('div', { id: 'debugscan' }); ui.appendChild(this.scan); }
+    if (!this.labels) { this.labels = h('div', { style: { position: 'fixed', inset: '0', pointerEvents: 'none' } }); ui.appendChild(this.labels); }
+    this.scan.classList.toggle('hidden', !this.npcDebug);
   }
 
   disable() {
     if (!this.enabled) return;
     this.enabled = false;
     clearInterval(this.fetchT);
-    for (const el of [this.el, this.scan, this.labels]) if (el) el.remove();
-    this.setNpcDebug(false);
+    if (this.el) this.el.remove();
+    this.el = null;
+    if (!this.npcDebug) this._dropOverlay();
+  }
+
+  _dropOverlay() {
+    for (const el of [this.scan, this.labels]) if (el) el.remove();
+    this.scan = this.labels = null;
   }
 
   setNpcDebug(on) {
     this.npcDebug = on;
     this.game.link.send({ t: 'npc_debug_all', on });
-    if (this.scan) this.scan.classList.toggle('hidden', !on);
     if (!on) { for (const it of this.items.values()) this._dispose(it); this.items.clear(); }
+    if (on || this.enabled) this._overlay();
+    else this._dropOverlay();
     this.render();
   }
 
@@ -159,10 +171,11 @@ export class Debug {
 
   update(dt) {
     this.t += dt;
-    if (!this.enabled) return;
-    this.panelT += dt;
-    if (this.panelT > 0.5) { this.panelT = 0; this.render(); }
-    if (!this.npcDebug) return;
+    if (this.enabled) {
+      this.panelT += dt;
+      if (this.panelT > 0.5) { this.panelT = 0; this.render(); }
+    }
+    if (!this.npcDebug || !this.labels) return;
     const g = this.game;
     const cam = g.admin.active ? g.admin.camera : g.camera;
     const seen = new Set();

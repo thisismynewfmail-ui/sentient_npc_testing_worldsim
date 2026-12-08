@@ -69,6 +69,9 @@ class Body:
         self.sys_bp = 118.0
         self.spo2 = 98.0
         self.temp = 37.0
+        self.shiver = 0.0
+        self.cold_stress = 0.0
+        self.heat_stress = 0.0
         self.consciousness = 1.0
         self.pain = 0.0
         self.nausea = 0.0
@@ -85,6 +88,9 @@ class Body:
         self.energy = 1.0              # 1 rested .. 0 exhausted
         self.hunger = 0.15             # 0 sated .. 1 starving
         self.thirst = 0.15
+        self.dehyd = 0.0               # damage from going without water at full thirst (1 = fatal, ~2 days)
+        self.starve = 0.0              # damage from going without food at full hunger (1 = fatal, ~8 days)
+        self.collapsed = False         # passed out from exhaustion (sleeps where they fell)
         self.bladder = 0.1
         self.hygiene = 0.9
         self.wet = 0.0
@@ -150,6 +156,11 @@ class Body:
         if len(self.sensations) > 40:
             self.sensations = self.sensations[-40:]
         return ev
+
+    def bleeding(self):
+        """Total open bleeding (ml per second)."""
+        return sum(p["bleed"] for p in self.parts.values() if not p["dressed"]) + \
+            sum(p["bleed"] * 0.3 for p in self.parts.values() if p["dressed"])
 
     def hit(self, part=None, dmg=10.0, dtype="blunt", source=None, rng=None, armor=0.0):
         """Apply an injury.  Returns a list of event strings."""
@@ -223,9 +234,9 @@ class Body:
             cause = "hyperthermia"
         elif self.toxin > 1.0:
             cause = "poisoning"
-        elif self.hunger >= 1.0 and self.energy <= 0.0:
+        elif self.starve >= 1.0:
             cause = "starvation"
-        elif self.thirst >= 1.0:
+        elif self.dehyd >= 1.0:
             cause = "dehydration"
         elif self.bac > 0.45:
             cause = "alcohol poisoning"
@@ -355,8 +366,9 @@ class Body:
         bleed = 0.0
         for p in self.parts.values():
             if p["bleed"] > 0:
-                clot = 0.004 if not p["dressed"] else 0.06
-                p["bleed"] = max(0.0, p["bleed"] * (1 - clot * dt) - 0.02 * dt)
+                # small wounds clot within a minute or two; binding them stops them much sooner
+                clot = 0.012 if not p["dressed"] else 0.06
+                p["bleed"] = max(0.0, p["bleed"] * (1 - clot * dt) - 0.05 * dt)
                 bleed += p["bleed"]
                 if not p["dressed"] and p["hp"] < p["max"]:
                     p["infect"] = min(1.0, p["infect"] + 0.00002 * dt * (1 - self.immune) * (1.5 - self.hygiene))
@@ -392,21 +404,45 @@ class Body:
         else:
             self.breath = min(1.0, self.breath + dt * 0.3)
         self.spo2 += (target_spo2 - self.spo2) * min(1.0, dt * (0.3 if target_spo2 < self.spo2 else 0.15))
-        # temperature
+        # temperature: a heat balance in watts on the body's heat capacity (~245 kJ per degree), run on
+        # game hours. The body defends its core first - narrowing skin vessels (cuts heat loss by up to
+        # 40%), then shivering (up to 300 W, tiring), sweating when hot - so people feel cold long before
+        # the core cools; only when those defences are overwhelmed (wet, windy, freezing, exhausted)
+        # does the core temperature fall. cold_stress / heat_stress (0..1) are what the mind feels.
         amb = env.get("temp_c", 18.0)
-        warmth = env.get("warmth", 0.5)
+        warmth = env.get("warmth", 0.5) + (1.4 if env.get("blanket") else 0.0)
         if env.get("near_fire"):
             amb += 15
         if env.get("sheltered"):
             amb = amb * 0.5 + 18 * 0.5
         wet = max(self.wet, env.get("wet", 0.0))
-        loss = (37.0 - amb) * 0.0009 * (1.4 - min(1.2, warmth)) * (1 + wet * 1.5)
-        gain = exertion * 0.006 + self.adrenaline * 0.001
-        self.temp += (gain - loss) * dt * 0.5
-        if amb < 37 and self.temp < 37.0 and loss < 0.002:
-            self.temp += (37.0 - self.temp) * 0.01 * dt
-        if self.temp > 37.0 and amb < 30:
-            self.temp -= (self.temp - 37.0) * 0.01 * dt
+        # outfit warmth is ~1 for summer clothes, ~1.8 for winter wear (0 = nothing on)
+        k = 24.0 / (1.0 + 2.0 * max(0.0, warmth)) * (1 + wet * 1.5)
+        loss = (34.0 - amb) * k                                   # negative when the air is hotter than skin
+        base = 80.0 + exertion * 600.0 + self.adrenaline * 60.0
+        vaso = shiver = sweat = 0.0
+        if loss > base:
+            vaso = min(0.4, (loss - base) / max(1.0, loss))
+            loss *= 1.0 - vaso
+            cap = 300.0 * (0.4 + 0.6 * self.energy) * (1 - sed * 0.5)
+            shiver = min(1.0, max(0.0, loss - base) / max(1.0, cap))
+            prod = base + shiver * cap
+        else:
+            prod = base
+            sweat = min(1.0, max(0.0, base - loss) / 600.0) if base - loss > 40.0 else 0.0
+            loss += sweat * 600.0 * (0.5 if env.get("humid") else 1.0)
+        self.energy = max(0.0, self.energy - shiver * 0.05 * gh)
+        # balanced: the core settles near its set point (a touch low while shivering, high while sweating);
+        # unbalanced: it drifts by the leftover heat
+        setp = 37.0 - shiver * 0.4 + sweat * 0.5
+        net = prod - loss
+        self.temp += net * 0.0147 * gh
+        if abs(net) < 15.0:
+            self.temp += (setp - self.temp) * min(1.0, 2.0 * gh)
+        self.temp = max(20.0, min(44.0, self.temp))
+        self.shiver = shiver
+        self.cold_stress = min(1.0, vaso * 1.2 + shiver * 0.7 + max(0.0, 36.0 - self.temp) * 0.5)
+        self.heat_stress = min(1.0, sweat * 0.8 + max(0.0, self.temp - 37.8) * 0.6)
         self.wet = max(0.0, wet - dt * (0.01 if not env.get("raining") else -0.02))
         self.wet = min(1.0, self.wet)
         # alcohol and toxins
@@ -424,10 +460,27 @@ class Body:
             self.nausea *= 0.4
             self.toxin *= 0.8
             self.hunger = min(1.0, self.hunger + 0.15)
-        # needs (per game hour)
+        # needs (per game hour). Full hunger or thirst is a warning, not a death sentence: harm builds up
+        # while it lasts (about two days without water, a week or more without food) and heals once fed.
         self.hunger = min(1.0, self.hunger + 0.028 * gh * (1 + exertion))
         self.thirst = min(1.0, self.thirst + 0.04 * gh * (1 + exertion + max(0.0, amb - 28) * 0.05))
-        self.energy = max(0.0, self.energy - 0.045 * gh * (1 + exertion * 0.8) * (1 - stim * 0.6))
+        if self.thirst >= 0.999:
+            self.dehyd = min(1.0, self.dehyd + gh / 40.0)
+        else:
+            self.dehyd = max(0.0, self.dehyd - gh / 12.0)
+        if self.hunger >= 0.999:
+            self.starve = min(1.0, self.starve + gh / 200.0)
+        else:
+            self.starve = max(0.0, self.starve - gh / 60.0)
+        if self.collapsed:
+            # passed out: the body rests where it lies until there is a little strength again
+            self.energy = min(1.0, self.energy + 0.14 * gh)
+            if self.energy >= 0.3:
+                self.collapsed = False
+        else:
+            self.energy = max(0.0, self.energy - 0.045 * gh * (1 + exertion * 0.8) * (1 - stim * 0.6))
+            if self.energy <= 0.0:
+                self.collapsed = True
         self.bladder = min(1.0, self.bladder + 0.06 * gh)
         self.hygiene = max(0.0, self.hygiene - 0.012 * gh * (1 + exertion))
         self.stamina = max(0.0, min(1.0, self.stamina + (-exertion * 0.25 + (1 - exertion) * 0.12 * (0.5 + self.fitness)) * dt))
@@ -443,6 +496,9 @@ class Body:
         c -= max(0.0, 33 - self.temp) * 0.2
         if self.energy <= 0.02:
             c -= 0.6
+        if self.collapsed:
+            c -= 0.8
+        c -= max(0.0, self.dehyd - 0.3) * 0.8 + max(0.0, self.starve - 0.5) * 0.6
         c = max(0.0, min(1.0, c))
         if c < self.consciousness:
             self.consciousness = c
@@ -484,7 +540,8 @@ class Body:
         d = {k: getattr(self, k) for k in ("species", "mass", "height", "fitness", "sex", "age", "blood_max", "blood", "hr", "sys_bp",
                                            "spo2", "temp", "consciousness", "pain", "nausea", "bac", "toxin", "toxin_kind", "sedation",
                                            "stimulant", "adrenaline", "stamina", "energy", "hunger", "thirst", "bladder", "hygiene",
-                                           "wet", "alive", "cause_of_death", "pregnant", "effects", "immune", "god", "breath")}
+                                           "wet", "alive", "cause_of_death", "pregnant", "effects", "immune", "god", "breath",
+                                           "dehyd", "starve", "collapsed")}
         d["parts"] = self.parts
         d["organs"] = self.organs
         return d

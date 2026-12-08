@@ -171,6 +171,8 @@ def surface(world, x, y, z):
     if not bx1:
         return None
     top = max(b[4] for b in bx1)
+    if top > 1.0 + 1e-6:
+        return None              # fences, walls and gates are 1.5 high: nobody stands on top of them
     if top >= 0.85:
         return y - 1 + min(1.0, top)
     return None
@@ -192,15 +194,61 @@ def headroom(world, x, y, z, s):
     return ceil - s
 
 
+def embedded(world, pos, w=W_HALF, h=STAND_H):
+    """True if a standing body at pos overlaps solid blocks (stuck inside a fence, wall or furniture)."""
+    return _overlaps(world, pos[0] - w + 0.02, pos[1] + 0.05, pos[2] - w + 0.02, pos[0] + w - 0.02, pos[1] + min(h, DUCK_H) - 0.05,
+                     pos[2] + w - 0.02)
+
+
+# set by the NPC manager: door_occupied(x, y, z, who) -> True while someone (else) stands in or right by a doorway
+door_occupied = None
+
+
+def _door_at(world, x, y, z):
+    bid = world.get(x, y, z)
+    return bool(bid) and B.SHAPE[bid] == "door"
+
+
+def column_clear(world, x, z, lo, hi):
+    """True if nothing solid in column (x, z) overlaps the height range lo..hi."""
+    for yy in range(int(math.floor(lo)), int(math.floor(hi)) + 1):
+        bid = world.get(x, yy, z)
+        if bid is None:
+            return False
+        if not bid:
+            continue
+        for b in block_boxes(world, x, yy, z, bid, doors_open=True):
+            if yy + b[1] < hi - 1e-3 and yy + b[4] > lo + 1e-3:
+                return False
+    return True
+
+
+_MISS = object()
+
+
 def node_ok(world, x, y, z):
-    """(surface, clearance) if a body can stand or duck at this cell."""
+    """(surface, clearance) if a body can stand or duck at this cell.  Cached per chunk on the world
+    (see World.nav_cache); results for chunks that aren't loaded are never cached."""
+    nc = getattr(world, "nav_cache", None)
+    ck = (x >> 4, z >> 4)
+    if nc is not None:
+        d = nc.get(ck)
+        if d is not None:
+            r = d.get((x, y, z), _MISS)
+            if r is not _MISS:
+                return r
+    r = None
     s = surface(world, x, y, z)
-    if s is None:
-        return None
-    hr = headroom(world, x, y, z, s)
-    if hr < DUCK_H:
-        return None
-    return s, hr
+    if s is not None:
+        hr = headroom(world, x, y, z, s)
+        if hr >= DUCK_H:
+            r = (s, hr)
+    if nc is not None and world.chunks.get(ck) is not None:
+        d = nc.get(ck)
+        if d is None:
+            d = nc[ck] = {}
+        d[(x, y, z)] = r
+    return r
 
 
 def is_ladder(world, x, y, z):
@@ -218,134 +266,193 @@ _FACE = {(0, -1): 0, (1, 0): 1, (0, 1): 2, (-1, 0): 3}
 LAVA = B.bid("lava")
 
 
-def find_path(world, start, goal, max_nodes=3000, cost_fn=None, near=0.0, allow_swim=True, can_open_doors=True):
-    """A* from feet cell start to goal (both (x,y,z)).  near > 0 accepts any node within that distance of goal.
+class PathSearch:
+    """A* from feet cell start to goal that can run a little at a time (step(budget) expands up to `budget`
+    nodes), so path planning is spread over game ticks instead of stalling them.  near > 0 accepts any node within
+    that distance of goal.  When done, .result is a list of waypoints [(x, y, z, s, flags)] or None; .partial()
+    gives the path to the reachable node closest to the goal.  flags: 'duck', 'door', 'ladder', 'swim', 'drop'."""
 
-    Returns a list of waypoints [(x, y, z, s, flags)] or None.  flags: 'duck', 'door', 'ladder', 'swim', 'drop'.
-    """
-    sx, sy, sz = start
-    gx, gy, gz = goal
-    st = node_ok(world, sx, sy, sz)
-    if st is None:
-        # start may be mid-air or slightly off: search a few cells around
-        for dy in (0, 1, -1, 2, -2):
-            st = node_ok(world, sx, sy + dy, sz)
-            if st:
-                sy += dy
-                break
-    if st is None:
-        return None
-    start = (sx, sy, sz)
+    def __init__(self, world, start, goal, max_nodes=3000, cost_fn=None, near=0.0, allow_swim=True, can_open_doors=True):
+        self.world, self.goal, self.max_nodes, self.cost_fn = world, tuple(goal), max_nodes, cost_fn
+        self.near, self.allow_swim, self.can_open_doors = near, allow_swim, can_open_doors
+        self.done = False
+        self.result = None
+        self.failed = False
+        sx, sy, sz = start
+        st = node_ok(world, sx, sy, sz)
+        if st is None:
+            # start may be mid-air or slightly off: search a few cells around
+            for dy in (0, 1, -1, 2, -2):
+                st = node_ok(world, sx, sy + dy, sz)
+                if st:
+                    sy += dy
+                    break
+        if st is None:
+            # standing in a cell shared with a thin post or rail (a fence by a balcony edge): start beside it
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                for dy in (0, 1, -1):
+                    st = node_ok(world, sx + dx, sy + dy, sz + dz)
+                    if st:
+                        sx, sy, sz = sx + dx, sy + dy, sz + dz
+                        break
+                if st:
+                    break
+        if st is None:
+            self.done = self.failed = True
+            return
+        self.start = (sx, sy, sz)
+        self.openh = [(self.h(*self.start), 0.0, self.start)]
+        self.came = {self.start: None}
+        self.gcost = {self.start: 0.0}
+        self.info = {self.start: (st[0], "duck" if st[1] < STAND_H else "")}
+        self.expanded = 0
+        self.best = (self.h(*self.start), self.start)
 
-    def h(x, y, z):
-        return math.sqrt((x - gx) ** 2 + (y - gy) ** 2 * 1.5 + (z - gz) ** 2)
-    openh = [(h(*start), 0.0, start)]
-    came = {start: None}
-    gcost = {start: 0.0}
-    info = {start: (st[0], "duck" if st[1] < STAND_H else "")}
-    expanded = 0
-    best = (h(*start), start)
-    while openh and expanded < max_nodes:
-        f, gc, cur = heapq.heappop(openh)
-        if gc > gcost.get(cur, 1e18) + 1e-9:
-            continue
-        expanded += 1
-        x, y, z = cur
-        hd = h(x, y, z)
-        if hd < best[0]:
-            best = (hd, cur)
-        if cur == (gx, gy, gz) or (near > 0 and math.sqrt((x - gx) ** 2 + (y - gy) ** 2 + (z - gz) ** 2) <= near):
-            return _reconstruct(came, info, cur)
-        s_cur = info[cur][0]
-        for (dx, dz, base) in _DIRS8:
-            nx, nz = x + dx, z + dz
-            diag = dx != 0 and dz != 0
-            for ny in (y, y + 1, y - 1, y - 2, y - 3):
-                ok = node_ok(world, nx, ny, nz)
-                if not ok:
-                    continue
-                s_n, hr = ok
-                rise = s_n - s_cur
-                flag = ""
-                if rise > STEP + 1e-6:
-                    # climbing stairs in their ascending direction
-                    if rise <= 1.0 + 1e-6 and not diag:
-                        sb = world.get(nx, ny - 1, nz)
-                        if not (sb and B.SHAPE[sb] == "stairs" and (world.get_meta(nx, ny - 1, nz) & 3) == _FACE.get((dx, dz))
-                                and not (world.get_meta(nx, ny - 1, nz) & 4)):
+    def h(self, x, y, z):
+        # slightly greedy (x1.25): paths stay near-optimal while the search explores far fewer cells
+        gx, gy, gz = self.goal
+        return math.sqrt((x - gx) ** 2 + (y - gy) ** 2 * 2.0 + (z - gz) ** 2) * 1.25
+
+    def partial(self):
+        if self.failed or not hasattr(self, "came"):
+            return None
+        return _reconstruct(self.came, self.info, self.best[1])
+
+    def run(self):
+        while not self.done:
+            self.step(1 << 30)
+        return self.result
+
+    def step(self, budget):
+        """Expand up to `budget` nodes.  Returns True once the search is finished."""
+        if self.done:
+            return True
+        world, openh, came, gcost, info = self.world, self.openh, self.came, self.gcost, self.info
+        gx, gy, gz = self.goal
+        near, cost_fn, h = self.near, self.cost_fn, self.h
+        n = 0
+        while openh and self.expanded < self.max_nodes and n < budget:
+            f, gc, cur = heapq.heappop(openh)
+            if gc > gcost.get(cur, 1e18) + 1e-9:
+                continue
+            self.expanded += 1
+            n += 1
+            x, y, z = cur
+            hd = h(x, y, z)
+            if hd < self.best[0]:
+                self.best = (hd, cur)
+            if cur == self.goal or (near > 0 and math.sqrt((x - gx) ** 2 + (y - gy) ** 2 + (z - gz) ** 2) <= near):
+                self.result = _reconstruct(came, info, cur)
+                self.done = True
+                return True
+            s_cur = info[cur][0]
+            for (dx, dz, base) in _DIRS8:
+                nx, nz = x + dx, z + dz
+                diag = dx != 0 and dz != 0
+                for ny in (y, y + 1, y - 1, y - 2, y - 3):
+                    ok = node_ok(world, nx, ny, nz)
+                    if not ok:
+                        continue
+                    s_n, hr = ok
+                    rise = s_n - s_cur
+                    flag = ""
+                    if rise > STEP + 1e-6:
+                        # up stairs in their ascending direction, or a hop up a one-block ledge (terrain steps,
+                        # a raised plaza) - hops cost a little more, so stairs and ramps are preferred
+                        if rise <= 1.0 + 1e-6 and not diag:
+                            sb = world.get(nx, ny - 1, nz)
+                            if not (sb and B.SHAPE[sb] == "stairs" and (world.get_meta(nx, ny - 1, nz) & 3) == _FACE.get((dx, dz))
+                                    and not (world.get_meta(nx, ny - 1, nz) & 4)):
+                                # a hop is only onto plain ground or a plain block (a terrace, a raised floor) - never
+                                # onto furniture, a bed, a chest, or up the side of a staircase
+                                if not sb or B.SHAPE[sb] not in ("cube", "farmland") or B.FURNITURE[sb] or B.CONTAINER[sb] \
+                                        or B.IS_STATION[sb]:
+                                    continue
+                                flag = "jump"
+                        else:
                             continue
-                    else:
+                    if rise < -3.2:
                         continue
-                if rise < -3.2:
-                    continue
-                if rise < -1.2:
-                    flag = "drop"
-                # headroom while the body moves up from the current cell
-                if rise > 0 and headroom(world, x, y, z, s_cur) < rise + (DUCK_H if hr < STAND_H else STAND_H) - 0.05:
-                    continue
-                if diag:
-                    ok1 = node_ok(world, x + dx, ny, z) or node_ok(world, x + dx, y, z)
-                    ok2 = node_ok(world, x, ny, z + dz) or node_ok(world, x, y, z + dz)
-                    if not ok1 or not ok2 or abs(rise) > 0.1:
+                    if rise < -1.2:
+                        flag = "drop"
+                    # going down: the neighbour column must be open from where we land up to head height at
+                    # the top (never step or drop "through" a floor, a table or the upper storey)
+                    if rise < -0.1 and not column_clear(world, nx, nz, s_n, s_cur + (DUCK_H if hr < STAND_H else STAND_H) - 0.05):
                         continue
-                cost = base + (0.3 if rise > 0.1 else 0) + (0.6 if flag == "drop" else 0)
-                if hr < STAND_H:
-                    cost += 0.6
-                    flag = (flag + " duck").strip()
-                b_feet = world.get(nx, ny, nz)
-                if b_feet and B.SHAPE[b_feet] == "door":
-                    if not can_open_doors:
+                    # headroom while the body moves up from the current cell
+                    if rise > 0 and headroom(world, x, y, z, s_cur) < rise + (DUCK_H if hr < STAND_H else STAND_H) - 0.05:
                         continue
-                    cost += 1.5
-                    flag = (flag + " door").strip()
-                below = world.get(nx, ny - 1, nz)
-                if below == LAVA or world.get(nx, ny, nz) == LAVA:
-                    continue
-                if cost_fn:
-                    extra = cost_fn(nx, ny, nz)
-                    if extra is None:
+                    if diag:
+                        ok1 = node_ok(world, x + dx, ny, z) or node_ok(world, x + dx, y, z)
+                        ok2 = node_ok(world, x, ny, z + dz) or node_ok(world, x, y, z + dz)
+                        if not ok1 or not ok2 or abs(rise) > 0.1:
+                            continue
+                    cost = base + (0.3 if rise > 0.1 else 0) + (0.6 if flag == "drop" else 0) + (1.2 if flag == "jump" else 0)
+                    if hr < STAND_H:
+                        cost += 0.6
+                        flag = (flag + " duck").strip()
+                    b_feet = world.get(nx, ny, nz)
+                    if b_feet and B.SHAPE[b_feet] == "door":
+                        if not self.can_open_doors:
+                            continue
+                        cost += 1.5
+                        flag = (flag + " door").strip()
+                    below = world.get(nx, ny - 1, nz)
+                    if below == LAVA or b_feet == LAVA:
                         continue
-                    cost += extra
-                nk = (nx, ny, nz)
-                ng = gc + cost
-                if ng < gcost.get(nk, 1e18):
-                    gcost[nk] = ng
-                    came[nk] = cur
-                    info[nk] = (s_n, flag)
-                    heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
-                break  # only one vertical option per column
-        # ladders
-        for dy in (1, -1):
-            ny = y + dy
-            if is_ladder(world, x, y, z) or is_ladder(world, x, ny, z) or (dy < 0 and is_ladder(world, x, y - 1, z)):
-                b = world.get(x, ny, z)
-                b2 = world.get(x, ny + 1, z)
-                if b is None or b2 is None:
-                    continue
-                if (b and B.SOLID[b] and not B.CLIMB[b]) or (b2 and B.SOLID[b2] and not B.CLIMB[b2]):
-                    continue
-                nk = (x, ny, z)
-                ng = gc + 1.6
-                if ng < gcost.get(nk, 1e18):
-                    gcost[nk] = ng
-                    came[nk] = cur
-                    info[nk] = (float(ny), "ladder")
-                    heapq.heappush(openh, (ng + h(x, ny, z), ng, nk))
-        # swimming
-        if allow_swim and (is_water(world, x, y, z) or is_water(world, x, y - 1, z)):
-            for (dx, dy, dz) in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0)):
-                nx, ny, nz = x + dx, y + dy, z + dz
-                if is_water(world, nx, ny, nz) or (dy == 1 and node_ok(world, nx, ny, nz)):
+                    if cost_fn:
+                        extra = cost_fn(nx, ny, nz)
+                        if extra is None:
+                            continue
+                        cost += extra
                     nk = (nx, ny, nz)
-                    ng = gc + 3.0
+                    ng = gc + cost
                     if ng < gcost.get(nk, 1e18):
                         gcost[nk] = ng
                         came[nk] = cur
-                        info[nk] = (float(ny), "swim")
+                        info[nk] = (s_n, flag)
                         heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
-    if near < 0:
-        return _reconstruct(came, info, best[1])
-    return None
+                    break  # only one vertical option per column
+            # ladders
+            for dy in (1, -1):
+                ny = y + dy
+                if is_ladder(world, x, y, z) or is_ladder(world, x, ny, z) or (dy < 0 and is_ladder(world, x, y - 1, z)):
+                    b = world.get(x, ny, z)
+                    b2 = world.get(x, ny + 1, z)
+                    if b is None or b2 is None:
+                        continue
+                    if (b and B.SOLID[b] and not B.CLIMB[b]) or (b2 and B.SOLID[b2] and not B.CLIMB[b2]):
+                        continue
+                    nk = (x, ny, z)
+                    ng = gc + 1.6
+                    if ng < gcost.get(nk, 1e18):
+                        gcost[nk] = ng
+                        came[nk] = cur
+                        info[nk] = (float(ny), "ladder")
+                        heapq.heappush(openh, (ng + h(x, ny, z), ng, nk))
+            # swimming
+            if self.allow_swim and (is_water(world, x, y, z) or is_water(world, x, y - 1, z)):
+                for (dx, dy, dz) in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0)):
+                    nx, ny, nz = x + dx, y + dy, z + dz
+                    if is_water(world, nx, ny, nz) or (dy == 1 and node_ok(world, nx, ny, nz)):
+                        nk = (nx, ny, nz)
+                        ng = gc + 3.0
+                        if ng < gcost.get(nk, 1e18):
+                            gcost[nk] = ng
+                            came[nk] = cur
+                            info[nk] = (float(ny), "swim")
+                            heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
+        if openh and self.expanded < self.max_nodes:
+            return False                     # budget used up for now; continue next time
+        self.done = True
+        if near < 0:
+            self.result = _reconstruct(came, info, self.best[1])
+        return True
+
+
+def find_path(world, start, goal, max_nodes=3000, cost_fn=None, near=0.0, allow_swim=True, can_open_doors=True):
+    """A* from feet cell start to goal, all at once (see PathSearch for the incremental version)."""
+    return PathSearch(world, start, goal, max_nodes, cost_fn, near, allow_swim, can_open_doors).run()
 
 
 def _reconstruct(came, info, end):
@@ -401,10 +508,11 @@ class Mover:
         cx, cz = tx + 0.5, tz + 0.5
         dx, dz = cx - ent.pos[0], cz - ent.pos[2]
         dist = math.hypot(dx, dz)
-        # doors on the way: open the next door cell before walking into it
-        for k in range(self.i, min(len(self.path), self.i + 2)):
+        # doors on the way: open the next door cell before walking into it - and the one we stand in, if
+        # somebody shut it on us
+        for k in range(max(0, self.i - 1), min(len(self.path), self.i + 2)):
             px, py, pz, ps, pf = self.path[k]
-            if "door" in pf:
+            if "door" in pf or (k == max(0, self.i - 1) and _door_at(world, px, py, pz)):
                 for yy in (py, py + 1):
                     bid = world.get(px, yy, pz)
                     if bid and B.SHAPE[bid] == "door":
@@ -415,9 +523,10 @@ class Mover:
                                 self.opened.append((px, yy, pz))
                             if on_door:
                                 on_door(px, yy, pz, True)
-        # close doors we have passed (polite NPCs close them)
+        # close doors we have passed (polite NPCs close them) - but never on someone standing in the doorway
         for d in list(self.opened):
-            if math.hypot(d[0] + 0.5 - ent.pos[0], d[2] + 0.5 - ent.pos[2]) > 1.6 and getattr(ent, "closes_doors", True):
+            if math.hypot(d[0] + 0.5 - ent.pos[0], d[2] + 0.5 - ent.pos[2]) > 1.6 and getattr(ent, "closes_doors", True) \
+                    and not (door_occupied and door_occupied(d[0], d[1], d[2], ent)):
                 bid = world.get(*d)
                 if bid and B.SHAPE[bid] == "door":
                     m = world.get_meta(*d)
@@ -426,6 +535,15 @@ class Mover:
                         if on_door:
                             on_door(d[0], d[1], d[2], False)
                 self.opened.remove(d)
+        if "door" in flag:
+            # an open door's panel stands along one side of its doorway: walk through the free part, not into it
+            bid = world.get(tx, ty, tz)
+            if bid and B.SHAPE[bid] == "door":
+                m = world.get_meta(tx, ty, tz) | 4
+                ox, oz = B.DIRS[((m & 3) + (1 if (m & 8) else 3)) % 4]
+                cx, cz = tx + 0.5 - ox * 0.11, tz + 0.5 - oz * 0.11
+                dx, dz = cx - ent.pos[0], cz - ent.pos[2]
+                dist = math.hypot(dx, dz)
         ent.crouch = "duck" in flag or (self.i > 0 and "duck" in self.path[self.i - 1][4])
         sp = self.speed * (0.55 if ent.crouch else 1.0)
         if "ladder" in flag:
@@ -449,7 +567,7 @@ class Mover:
             np_, nv, og, hit = move_entity(world, ent.pos, ent.vel, dt, h=DUCK_H if ent.crouch else STAND_H)
         ent.pos, ent.vel, ent.on_ground = np_, nv, og
         if hit and og and (ts - ent.pos[1]) > 0.6:
-            ent.vel[1] = 7.5  # small jump onto a ledge
+            ent.vel[1] = 8.1  # hop onto a ledge: apex ~1.25 blocks, a little margin over one block
         # waypoint reached?
         if dist < 0.35 and abs(ent.pos[1] - ts) < 0.7:
             self.i += 1

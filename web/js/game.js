@@ -305,6 +305,7 @@ export class Game extends Emitter {
         }
         case 'admin': this.admin.toggle(); break;
         case 'debug': this.debug.toggle(); break;
+        case 'npc_debug': this.debug.setNpcDebug(!this.debug.npcDebug); this.ui.notify('system', 'Full NPC debug ' + (this.debug.npcDebug ? 'on' : 'off')); break;
         case 'screenshot': this._screenshot(); break;
         case 'pause':
           if (open) { const w = this.ui.top(); if (w && w.kind !== 'death') this.ui.close(w); else if (!w) this.ui.closeChat(); }

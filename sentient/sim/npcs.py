@@ -33,7 +33,24 @@ from ..ai import combat as CB
 from ..ai.brain import Brain
 from ..ai import actions as A
 from ..ai.swarm import Swarm
+from ..ai import society as SOCIETY
 from . import background as BG
+from ..persist import writer
+
+
+def is_meal(it):
+    """Something a person would actually eat as it is (not raw meat, not a seed, not a drink)."""
+    d = I.get(it["k"]) if it else None
+    f = d.get("food") if d else None
+    return bool(f and "raw" not in d.get("tags", []) and "drink" not in d.get("tags", []) and f.get("nutrition", 0) >= 1
+                and not f.get("poison"))
+
+
+def is_drink(it):
+    """A thirst-quenching drink (not spirits)."""
+    d = I.get(it["k"]) if it else None
+    f = d.get("food") if d else None
+    return bool(f and f.get("hydration", 0) > 3 and f.get("alcohol", 0) <= 0.15)
 
 ACTIVE_RADIUS = 72.0
 RELEASE_RADIUS = 104.0
@@ -41,6 +58,7 @@ MAX_ACTIVE = 48
 b = B.bid
 
 STATION_PROF = {k: prof for k, label, prof, store, col, motif in B.STATION_DEFS}
+PATH_BUDGET = 500          # path-search nodes expanded per game tick, shared by everyone planning a route
 GENERIC_JOBS = {"field": "farmer", "guardroom": "guard", "mine": "miner", "pier": "fisher", "barracks": "soldier", "nave": "priest",
                 "classroom": "teacher", "library": "librarian", "ward": "doctor", "factory_floor": "laborer", "warehouse": "laborer",
                 "office": "clerk", "executive": "executive", "stable": "animal_trainer"}
@@ -370,15 +388,15 @@ class NPCManager:
     def _write(self, d):
         dd = dict(d)
         dd.pop("phen", None)  # recomputed from genome and age on load
-        tmp = self._path(d["id"]) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dd, f, separators=(",", ":"))
-        os.replace(tmp, self._path(d["id"]))
+        writer.write_json(self._path(d["id"]), dd)
 
     def load_record(self, nid):
         if nid in self.active:
             return self.active[nid].to_json()
         try:
+            queued = writer.pending(self._path(nid))
+            if queued is not None:
+                return json.loads(queued)
             with open(self._path(nid), "r", encoding="utf-8") as f:
                 return json.load(f)
         except (OSError, ValueError):
@@ -392,12 +410,10 @@ class NPCManager:
             n.d["habits"] = self.brains[n.id].to_json() if n.id in self.brains else n.d.get("habits")
             self._write(n.to_json())
         idx = {"next_id": self.next_id, "index": self.index, "stats": self.stats}
-        tmp = os.path.join(self.dir, "_index.json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(idx, f, separators=(",", ":"))
-        os.replace(tmp, os.path.join(self.dir, "_index.json"))
+        writer.write_json(os.path.join(self.dir, "_index.json"), idx)
 
     def restore(self):
+        writer.flush()                    # read back what was just saved, not an older copy
         try:
             with open(os.path.join(self.dir, "_index.json"), "r", encoding="utf-8") as f:
                 idx = json.load(f)
@@ -605,15 +621,31 @@ class NPCManager:
                 self.light_cache = {}
                 self.light_t = now
         gh = dt * s.clock.scale / 50.0
-        for nid, n in list(self.active.items()):
+        # path planning shares a node budget per tick (searches continue over the next ticks), and the update
+        # order rotates so nobody waits behind the same people every tick
+        self.path_left = PATH_BUDGET
+        items = list(self.active.items())
+        if items:
+            k = self.s.tick_n % len(items)
+            items = items[k:] + items[:k]
+        for nid, n in items:
             try:
                 self._update_npc(n, dt, gh, now)
             except Exception:
                 traceback.print_exc()
+        if nav.door_occupied is None or getattr(nav.door_occupied, "__self__", None) is not self:
+            self._install_hooks()
+        try:
+            SOCIETY.separate(self, dt)          # personal space: bodies never stand inside one another
+        except Exception:
+            traceback.print_exc()
         self._background(dt)
         while self.birth_q:
             ev = self.birth_q.pop(0)
             self._birth(ev)
+
+    def _install_hooks(self):
+        nav.door_occupied = self.door_occupied
 
     def _update_npc(self, n, dt, gh, now):
         if not n.alive:
@@ -622,6 +654,10 @@ class NPCManager:
             return
         env = self.s.weather.env_at(n.pos)
         env["warmth"] = C.outfit_warmth(n.outfit)
+        if getattr(n, "near_fire", False):
+            env["near_fire"] = True
+        if getattr(n, "blanket", False) or n.sleeping:
+            env["blanket"] = True
         env["exertion"] = 0.75 if n.anim == "run" else (0.3 if n.anim in ("work", "hammer", "chop", "mine", "build", "farm") else 0.08)
         if n.is_god():
             n.body.hunger = n.body.thirst = 0.0
@@ -646,6 +682,7 @@ class NPCManager:
         if int(now) % 5 == 0 and int(now - dt) % 5 != 0:
             ctx_flags = self._need_ctx(n)
             n.mind.tick_needs(5 * self.s.clock.scale / 50.0, ctx_flags)
+            n.mind.intents.tick(now, 5 * self.s.clock.scale / 50.0)
             if n.body.pregnant and now >= n.body.pregnant.get("due", 1e18):
                 self.birth_q.append({"mother": n.id, "father": n.body.pregnant.get("father"), "t": now})
                 n.body.pregnant = None
@@ -659,6 +696,13 @@ class NPCManager:
         if now >= n.next_perceive:
             n.next_perceive = now + 0.35
             self._perceive(n, now)
+            self._unstick(n)
+            last = getattr(n, "soc_last", now)
+            n.soc_last = now
+            SOCIETY.update_company(self, n, max(0.0, min(5.0, now - last)))
+            if now >= getattr(n, "next_observe", 0.0):
+                n.next_observe = now + 2.5
+                SOCIETY.observe(self, n, now)
         # touch sensations from the nervous system
         if n.body.sensations:
             sens, n.body.sensations = n.body.sensations, []
@@ -695,6 +739,12 @@ class NPCManager:
         if n.on_ground and n.fall_start is not None:
             self._landed(n)
         n.expression = n.mind.expression()
+        face = {"cry": ("crying", 1.0), "despair": ("crying", 1.0), "cheer": ("happy", 1.0), "giddy": ("happy", 0.8),
+                "rage": ("angry", 1.0), "sulk": ("bored", 0.8)}.get(n.anim)
+        if face:
+            n.expression = face
+        elif getattr(n.body, "cold_stress", 0) > 0.7 and n.expression[1] < 0.4:
+            n.expression = ("uneasy", 0.6)
         # ducking when the ceiling is low
         c = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
         s_ = n.pos[1]
@@ -713,6 +763,28 @@ class NPCManager:
             ev = n.body.hit(part, (h - 3.2) * 5.0, "fall", None, self.rng)
             n.mind.feel("fear", 0.3, None, "I fell", None, self.s.clock.t)
             self.shout(n, "Argh!", "scream")
+
+    def _unstick(self, n):
+        """Safety net: a body found inside solid blocks (pushed into a fence, spawned in furniture) steps out
+        to the nearest free place to stand.  Sitting and lying people are placed on purpose and left alone."""
+        if n.sitting or n.sleeping or n.body.unconscious or not n.alive:
+            n.stuck_in = 0
+            return
+        if nav.embedded(self.s.world, n.pos):
+            n.stuck_in = getattr(n, "stuck_in", 0) + 1
+            if n.stuck_in >= 3:                      # about a second inside geometry
+                c = nav.nearest_standable(self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2])), 3)
+                if c:
+                    ok = nav.node_ok(self.s.world, *c)
+                    n.pos = [c[0] + 0.5, ok[0] if ok else c[1], c[2] + 0.5]
+                    n.vel = [0.0, 0.0, 0.0]
+                    br = self.brains.get(n.id)
+                    if br and br.current is not None:
+                        br.current.mover = None
+                        br.current.search = None
+                n.stuck_in = 0
+        else:
+            n.stuck_in = 0
 
     def _need_ctx(self, n):
         priv = self.privacy_of(n)
@@ -771,11 +843,22 @@ class NPCManager:
             lvl, yaw, d = P.hear(w, eye, nz, sens)
             if lvl > 0.08:
                 heard.append((nz.pos, lvl, nz.kind, nz.src, yaw))
-                if nz.kind in ("gunshot", "scream", "explosion"):
+                if nz.kind in ("gunshot", "explosion"):
                     n.mind.feel("fear", 0.35 * lvl * (1.2 - n.stats.get("courage", 0.5)), nz.src, "I heard a %s" % nz.kind, None, now)
                     br = self.brains.get(n.id)
                     if br:
                         br.interrupt = "noise"
+                elif nz.kind == "scream":
+                    # someone screaming is in trouble, not the trouble: the fear has no face, only a place
+                    n.mind.feel("fear", 0.18 * lvl * (1.2 - n.stats.get("courage", 0.5)), None, "someone screamed", nz.pos, now)
+                    br = self.brains.get(n.id)
+                    if br and lvl > 0.25:
+                        br.interrupt = "noise"
+                elif nz.kind == "callout" and nz.src in self.active and not n.sleeping:
+                    w = 0.2 + n.tags.get("kind", 0) * 0.35 + n.tags.get("outgoing", 0) * 0.25 + max(0.0, n.mind.rel_of(nz.src).get("like", 0)) * 0.4 \
+                        - (1.0 - n.mind.company) * 0.3
+                    if w > 0.25:
+                        n.mind.intents.add("answer", w, now, target=nz.src, data={"pos": [round(v, 1) for v in nz.pos]}, ttl=SOCIETY.GAME_HOUR * 2)
                 elif nz.kind == "footsteps" and self.s.clock.is_night() and n.mind.stress > 0.3:
                     n.mind.feel("anxiety", 0.1 * lvl, nz.src, "footsteps in the dark", None, now)
                 if lvl > 0.3 and n.look is None:
@@ -879,10 +962,12 @@ class NPCManager:
             self.player_talk(best[1], text, None)
 
     def witness(self, pos, crime, culprit, victim):
-        """Everyone who can see the place reacts: fear, anger, reputation, guards respond."""
+        """Everyone who can see the place reacts: fear, anger, a memory, perhaps a wish to report it; a guard who
+        sees it acts.  Nobody else learns of it except by being told."""
         now = self.s.clock.t
+        seen_by = []
         for n in self.active.values():
-            if n.id in (culprit, victim) or not n.alive:
+            if n.id in (culprit, victim) or not n.alive or n.sleeping or n.body.unconscious:
                 continue
             if math.dist(n.pos, pos) > 24:
                 continue
@@ -892,13 +977,21 @@ class NPCManager:
                 continue
             n.mind.feel("fear" if n.stats.get("courage", 0.5) < 0.5 else "anger", 0.3, culprit, "I saw a %s" % crime, None, now)
             n.mind.adjust(culprit, like=-0.2, trust=-0.3)
-            n.mind.remember(now, "witness", "I saw %s commit %s" % (self.name_of(culprit), crime), culprit, None, -0.6, 0.7)
+            SOCIETY.witnessed(self, n, crime, culprit, victim, pos, now)
+            seen_by.append(n)
             if n.profession in ("guard", "soldier") and n.id in self.brains:
+                # a guard who saw it with their own eyes acts at once
                 self.brains[n.id].switch(A.Fight(target=culprit), self)
-        if culprit == self.s.player.id:
+                if culprit == self.s.player.id:
+                    fine = {"theft": 25.0, "assault": 60.0, "murder": 400.0}.get(crime, 30.0)
+                    self.s.player.bounty = round(getattr(self.s.player, "bounty", 0.0) + fine, 1)
+        if culprit == self.s.player.id and seen_by:
+            # a reputation only suffers as far as people actually saw it (and later, as far as the story travels)
             town = self.s.townreg.town_at(pos[0], pos[2])
             tag = {"theft": "thief", "assault": "thug", "murder": "murderer"}.get(crime, "enemy")
-            self.s.player.add_rep([town["id"] if town else None, (town or {}).get("civ")], {"theft": -4, "assault": -8, "murder": -30}.get(crime, -5), tag, 0.2)
+            k = min(1.0, 0.35 + 0.15 * len(seen_by))
+            self.s.player.add_rep([town["id"] if town else None, (town or {}).get("civ")],
+                                  {"theft": -4, "assault": -8, "murder": -30}.get(crime, -5) * k, tag, 0.2 * k)
 
     def witness_theft(self, thief, owner, item, pos):
         self.witness(pos, "theft", thief, owner)
@@ -1099,9 +1192,170 @@ class NPCManager:
             return n.combat
         fear_src = n.mind.sources.get("fear") or []
         for s in reversed(fear_src):
-            if s.get("src") and self.entity_pos(s["src"]) and math.dist(self.entity_pos(s["src"]), n.pos) < 20 and self.s.clock.t - s["t"] < 30:
-                return s["src"]
+            src = s.get("src")
+            if src and self.entity_pos(src) and math.dist(self.entity_pos(src), n.pos) < 20 and self.s.clock.t - s["t"] < 30 \
+                    and self._dangerous(n, src):
+                return src
         return best
+
+    def patrol_point(self, n):
+        """Somewhere on the town's streets for a guard to walk to: a random built building's door, or the square."""
+        lst = [e for e in self.s.townreg.buildings.get(n.town, []) if e.get("status") == "built"]
+        self.rng.shuffle(lst)
+        for e in lst[:6]:
+            for a in e.get("anchors", []):
+                if a["k"] == "door" and a.get("o"):
+                    o, i = a["o"], a.get("i") or a["p"]
+                    st = self.stand_near([o[0] + (o[0] - i[0]), o[1], o[2] + (o[2] - i[2])])   # a step out into the street
+                    if st:
+                        return st
+        t = self.s.town_by_id.get(n.town)
+        if t:
+            return self.stand_near([int(t["x"]), int(n.pos[1]), int(t["z"])])
+        return None
+
+    def armed(self, n):
+        for it in n.inv.slots:
+            d = I.get(it["k"]) if it else None
+            if d and d.get("weapon"):
+                return True
+        return False
+
+    def hostile_in_view(self, n, rng=24.0):
+        """The nearest hostile animal or night creature this person can see."""
+        best = None
+        for pc in n.percepts:
+            if pc["kind"] == "creature" and pc.get("hostile") and pc["dist"] < rng:
+                if best is None or pc["dist"] < best[0]:
+                    best = (pc["dist"], pc["id"])
+        return best[1] if best else None
+
+    # -- society helpers used by actions (see ai/society.py) ---------------------------------
+    def npc(self, nid):
+        return self.active.get(nid)
+
+    def has_phone(self, n):
+        return SOCIETY.has_phone(n)
+
+    def any_guard(self, n):
+        return SOCIETY.any_guard(self, n)
+
+    def nearest_guard(self, n):
+        return SOCIETY.nearest_guard(self, n)
+
+    def deliver_report(self, reporter, guard, it, by_phone=False):
+        SOCIETY.deliver_report(self, reporter, guard, it, self.now(), by_phone)
+
+    def call_out(self, n):
+        line = self.rng.choice(["Hello? Is anyone there?", "Hey! Anybody around?", "Hellooo?", "Is anyone out there?"])
+        if n.tags.get("anxious", 0) > 0.4 or SOCIETY.lonely(n) > 0.9:
+            line = self.rng.choice(["Please, someone... anyone?", "Why is nobody ever here?!", "HELLO?!"])
+        self.say(n, line)
+        self.hear_noise(n.pos, 1.0, "callout", n.id)
+        n.mind.feel("loneliness", 0.03, None, "I called and called", None, self.now())
+
+    def quiet_spot(self, n):
+        """Somewhere with nobody about: their own room if the house is quiet, else a spot away from the crowd."""
+        home = self._home(n)
+        if home:
+            for a in self._anchors(home, ("bed", "seat")):
+                aa = self._with_stand(a)
+                if aa and not any(o is not n and math.dist(o.pos, aa["s"]) < 5 for o in self.active.values()):
+                    return aa["s"]
+        others = [o.pos for o in self.active.values() if o is not n and math.dist(o.pos, n.pos) < 12]
+        cx = sum(p[0] for p in others) / len(others) if others else n.pos[0]
+        cz = sum(p[2] for p in others) / len(others) if others else n.pos[2]
+        best = None
+        for _ in range(8):
+            ang = self.rng.uniform(0, math.tau)
+            away = math.atan2(n.pos[2] - cz, n.pos[0] - cx) if others else ang
+            a = away + self.rng.uniform(-1.2, 1.2)
+            r = self.rng.uniform(10, 22)
+            c = nav.nearest_standable(self.s.world, int(n.pos[0] + math.cos(a) * r), int(n.pos[1]), int(n.pos[2] + math.sin(a) * r), 3)
+            if not c or not self.privacy_ok(n, c):
+                continue
+            crowd = sum(1 for o in self.active.values() if o is not n and math.dist(o.pos, c) < 7)
+            if best is None or crowd < best[0]:
+                best = (crowd, c)
+        return list(best[1]) if best else None
+
+    def company_spot(self, n):
+        """Where people are likely to be: a friend's usual haunt, the tavern, the market, the town square."""
+        now = self.now()
+        best = None
+        for oid, r in n.mind.rel.items():
+            o = self.active.get(oid)
+            if o is None or not o.alive or not r.get("seen") or r.get("like", 0) < 0.15 or now - r["seen"][3] > SOCIETY.GAME_DAY / 2:
+                continue
+            sc = r.get("like", 0) + r.get("familiarity", 0) * 0.5 - math.dist(r["seen"][:3], n.pos) / 80.0
+            if best is None or sc > best[0]:
+                best = (sc, o.pos)
+        if best:
+            return best[1]
+        for kind in ("company", "food", "drink"):
+            k = SOCIETY.known_place(self, n, kind, min_w=0.1)
+            if k:
+                return k.get("s") or k["p"]
+        t = self.s.town_by_id.get(n.town)
+        if t:
+            return self.stand_near([int(t["x"]), int(n.pos[1]), int(t["z"])])
+        return None
+
+    def confront(self, guard, tid, it):
+        """A guard catches up with a suspect."""
+        crime = (it.get("data") or {}).get("crime") or "a crime"
+        if tid == self.s.player.id:
+            p = self.s.player
+            owed = round(getattr(p, "bounty", 0.0), 1)
+            self.say(guard, "You there! You're wanted for %s.%s" % (crime, (" That's a fine of %.0f coins - pay it at the guardhouse, or else." % owed) if owed else ""))
+            self.engaged[guard.id] = self.now() + 6
+            guard.mind.remember(self.now(), "confront", "I confronted %s about %s" % (p.name, crime), tid, list(guard.pos), -0.2, 0.5,
+                                tags=["law", crime])
+            return
+        o = self.active.get(tid)
+        if o is None:
+            return
+        self.say(guard, "%s! You're under arrest for %s!" % (o.d["first"], crime))
+        o.mind.feel("fear", 0.4, guard.id, "a guard came for me", None, self.now())
+        br = self.brains.get(guard.id)
+        if br:
+            br.switch(A.Fight(target=tid), self)
+        ob = self.brains.get(tid)
+        if ob and o.stats.get("courage", 0.5) < 0.5:
+            ob.switch(A.Flee(threat=guard.id), self)
+
+    def on_action_end(self, n, act, ok):
+        try:
+            SOCIETY.on_action_end(self, n, act, ok)
+        except Exception:
+            traceback.print_exc()
+
+    def is_vermin(self, eid):
+        """A small hostile animal (rat, scorpion, crab...) that people shoo away rather than flee."""
+        c = self.s.creatures.get(eid) if hasattr(self.s, "creatures") else None
+        if c is None:
+            return False
+        from .creatures import SPECIES
+        sp = SPECIES.get(c.species)
+        return bool(sp and (sp[6] in ("small", "insect") and sp[3] <= 10))
+
+    def _dangerous(self, n, src):
+        """Is this someone (or something) to run from - rather than a frightened neighbour?"""
+        c = self.s.creatures.get(src) if hasattr(self.s, "creatures") else None
+        if c is not None:
+            return bool(getattr(c, "hostile", False))
+        r = n.mind.rel.get(src) or {}
+        if r.get("fear", 0) > 0.3 or r.get("like", 0) < -0.4:
+            return True
+        o = self.active.get(src)
+        if o is not None:
+            br = self.brains.get(src)
+            return bool(o.combat) or bool(br and br.current and br.current.group == "combat")
+        if src == self.s.player.id:
+            held = self.s.player.held()
+            d = I.get(held["k"]) if held else None
+            return bool(d and ("weapon" in d.get("tags", []) or d.get("cat") == "weapon"))
+        return False
 
     def grudge_target(self, n):
         for pc in n.percepts:
@@ -1173,13 +1427,43 @@ class NPCManager:
             return tuple(e["door"]) if e.get("door") else tuple(e["outside"])
         return None
 
-    def home_pantry(self, n):
+    def home_pantry(self, n, drink=False):
         e = self._home(n)
         for a in self._anchors(e, ("pantry", "storage", "counter_k")):
             tile = self.s.world.get_tile(*a["p"])
-            if tile is None or any(it and (I.get(it["k"]) or {}).get("food") for it in tile.get("inv") or []):
+            if tile is None or any(it and is_drink(it) if drink else it and is_meal(it)
+                                   for it in tile.get("inv") or []):
                 return a
         return None
+
+    def warm_spot(self, n):
+        """Somewhere warm and dry: the hearth or stove at home, else the nearest built tavern, temple or
+        home-like room with a fire or seats (any roof beats standing in the rain)."""
+        home = self._home(n)
+        for kinds in (("hearth", "stove"), ("bed", "seat", "table")):
+            for a in self._anchors(home, kinds):
+                a = self._with_stand(a)
+                if a:
+                    return a
+        best = None
+        for e in self.s.townreg.buildings.get(n.town, []):
+            if e.get("status") != "built" or not (e.get("store") in ("tavern", "eatery", "inn") or e.get("kind") in ("tavern", "temple", "inn", "guardhouse", "market_hall")):
+                continue
+            for a in e.get("anchors", []):
+                if a["k"] in ("hearth", "stove", "seat"):
+                    d = math.dist(a["p"], n.pos) - (6 if a["k"] in ("hearth", "stove") else 0)
+                    if best is None or d < best[0]:
+                        best = (d, a)
+        return self._with_stand(best[1]) if best else None
+
+    def _with_stand(self, a):
+        """An anchor with a place to stand beside it (fires and beds are not stood in)."""
+        st = a.get("s")
+        if st and list(st) != list(a["p"]) and nav.node_ok(self.s.world, *st):
+            return a
+        p = a["p"]
+        cell = self.s.townreg._stand_beside(p[0], p[1], p[2], self.s.world.get_meta(*p) or 0)
+        return dict(a, s=cell) if cell else None
 
     def home_storage(self, n):
         st = self._anchors(self._home(n), ("storage",))
@@ -1198,17 +1482,78 @@ class NPCManager:
         return f[0] if f else None
 
     def find_water(self, n):
-        t = self.s.town_by_id.get(n.town)
+        """Somewhere to drink: a well or fountain, the tap at home (sink or bath), the tavern's keg for a
+        grown-up who can pay, else the nearest river, lake or pond bank they can stand beside."""
+        known = SOCIETY.known_place(self, n, "water")
+        if known and (known.get("k") != "keg" or (n.age >= 18 and n.wallet >= 2)):
+            return known                                  # the well they always use
         best = None
+        home = (n.d.get("home") or {}).get("key")
         for e in self.s.townreg.buildings.get(n.town, []):
             for a in e.get("anchors", []):
-                if a["k"] in ("water_source", "sink"):
-                    if a["k"] == "sink" and e["key"] != (n.d.get("home") or {}).get("key"):
+                k = a["k"]
+                if k in ("sink", "bath"):
+                    if e["key"] != home:
                         continue
-                    d = math.dist(a["p"], n.pos)
-                    if best is None or d < best[0]:
-                        best = (d, a)
+                    w = 1.0
+                elif k == "water_source":
+                    w = 1.0
+                elif k == "keg":
+                    if n.age < 18 or n.wallet < 2 or e["status"] != "built":
+                        continue
+                    w = 1.5                       # rather water, but a cup of ale beats walking twice as far
+                else:
+                    continue
+                d = math.dist(a["p"], n.pos) * w
+                if best is None or d < best[0]:
+                    best = (d, dict(a, src=e["key"]))
+        if best is not None and best[0] < 60:
+            return best[1]
+        nat = self.natural_water(n)
+        if nat is not None and (best is None or math.dist(nat["p"], n.pos) < best[0]):
+            n.mind.places.learn("water", nat["p"], self.now(), stand=nat.get("s"), town=n.town, info={"k": "water_source", "natural": True})
+            return nat
         return best[1] if best else None
+
+    def natural_water(self, n, radius=44):
+        """The nearest bank of a river, lake or pond within reach (cached per area for a while)."""
+        cache = self.__dict__.setdefault("_water_cache", {})
+        key = (int(n.pos[0]) >> 3, int(n.pos[2]) >> 3)
+        hit = cache.get(key)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < 90.0:
+            return hit[1]
+        w = self.s.world
+        water = B.bid("water")
+        px, pz = int(math.floor(n.pos[0])), int(math.floor(n.pos[2]))
+        found = None
+        for r in range(1, radius + 1, 2):
+            ring = []
+            for i in range(-r, r + 1, 2):
+                ring += [(px + i, pz - r), (px + i, pz + r), (px - r, pz + i), (px + r, pz + i)]
+            for (x, z) in ring:
+                h = w.surface_y(x, z)
+                if h is None:
+                    continue
+                for y in (h, h - 1, h + 1):
+                    if w.get(x, y, z) != water:
+                        continue
+                    for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        st = nav.nearest_standable(w, x + dx, y + 1, z + dz, 0)
+                        if st and w.get(st[0], st[1], st[2]) != water and w.get(st[0], st[1] - 1, st[2]) != water \
+                                and abs(st[1] - (y + 1)) <= 1:
+                            found = {"k": "water_source", "p": [x, y, z], "s": list(st), "natural": True}
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if found:
+                break
+        cache[key] = (now, found)
+        if len(cache) > 400:
+            cache.clear()
+        return found
 
     def best_food(self, n, drink=False):
         best = None
@@ -1224,7 +1569,7 @@ class NPCManager:
                     continue
                 score = f["hydration"]
             else:
-                if "raw" in d["tags"] or f.get("nutrition", 0) < 2:
+                if not is_meal(s):
                     continue
                 score = f["nutrition"]
             if best is None or score > best[0]:
@@ -1236,7 +1581,11 @@ class NPCManager:
         if tile is None:
             # an uninitialised household pantry: the household's own supply
             if anchor["k"] in ("pantry", "storage", "counter_k"):
-                n.inv.add(I.make(self.rng.choice(["bread", "cheddar", "apple", "porridge", "baked_potato"]), 1))
+                probe = I.make("water_flask", 1)
+                if pred(probe):
+                    n.inv.add(I.make(self.rng.choice(["water_flask", "water_flask", "milk_bottle", "juice", "tea"]), 1))
+                else:
+                    n.inv.add(I.make(self.rng.choice(["bread", "cheddar", "apple", "porridge", "baked_potato"]), 1))
                 return True
             return False
         inv = tile.setdefault("inv", [])
@@ -1269,8 +1618,16 @@ class NPCManager:
         self.s.world.set_tile(*anchor["p"], tile)
 
     def find_vendor(self, n, want):
-        """Nearest open shop selling what we want: (building key, counter/stall anchor)."""
+        """A shop selling what we want: the one they know and trust, else the nearest open one in town:
+        (building key, counter/stall anchor)."""
         t = n.town
+        known = SOCIETY.known_place(self, n, want) if want in SOCIETY.VENDOR_KINDS else None
+        if known and known.get("src"):
+            e = next((x for x in self.s.townreg.buildings.get(t, []) if x["key"] == known["src"]), None)
+            if e and e.get("status") == "built":
+                a = next((x for x in e["anchors"] if x["k"] in ("counter", "station") and list(x["p"]) == list(known["p"])), None)
+                if a:
+                    return (e["key"], a)
         best = None
         types = {"food": ("bakery", "greengrocer", "butchery", "eatery", "general_store", "market_hall", "fish_market", "creamery", "tavern"),
                  "drink": ("tavern", "brewery", "eatery"), "clothes": ("clothier", "boutique", "pawnshop")}.get(want, ())
@@ -1347,7 +1704,7 @@ class NPCManager:
                         return (A.Vend, {"anchor": a, "building": e["key"]})
                     return (A.Work, {"anchor": a})
         if prof in ("guard", "soldier"):
-            return (A.Wander, {})
+            return (A.Patrol, {"town": n.town})
         counters = [x for x in e["anchors"] if x["k"] in ("counter", "desk", "reception")]
         if counters:
             return (A.Vend, {"anchor": counters[0], "building": e["key"]})
@@ -1372,8 +1729,9 @@ class NPCManager:
         if not sch["working"] and not sch["night"] and wd.get("work") and same(wd["work"]) and wd.get("casual") and not same(wd["casual"]):
             return (care * 0.45, "casual", "Work's done - time to change")
         env = self.s.weather.env_at(n.pos)
-        if env.get("temp_c", 15) < 4 and C.outfit_warmth(cur) < 1.6 and wd.get("extra"):
-            return (0.5, "warm", "It's freezing; I need something warmer")
+        if (env.get("temp_c", 15) < 4 or getattr(n.body, "cold_stress", 0) > 0.55) and C.outfit_warmth(cur) < 1.6 and wd.get("extra") \
+                and any(cur.get(g["slot"], {}).get("name") != g.get("name") for g in wd["extra"]):
+            return (0.5 + getattr(n.body, "cold_stress", 0) * 0.3, "warm", "It's freezing; I need something warmer")
         if n.modesty_exposure() > 0.2:
             return (0.9, "casual", "I need to get dressed")
         return None
@@ -1445,6 +1803,12 @@ class NPCManager:
             return e is not None and (e["key"] == (n.d.get("home") or {}).get("key") or e["key"] == (n.d.get("job") or {}).get("key"))
         return True
 
+    def path_budget(self, n, want):
+        """How many path-search nodes this person may expand now (shared per tick)."""
+        k = min(want, max(0, getattr(self, "path_left", PATH_BUDGET)))
+        self.path_left = getattr(self, "path_left", PATH_BUDGET) - k
+        return k
+
     def path_cost(self, n):
         reg = self.s.townreg
         home = (n.d.get("home") or {}).get("key")
@@ -1460,10 +1824,22 @@ class NPCManager:
                     c = 0.0
                 else:
                     priv = reg.privacy_at(x, y, z)
-                    c = {"private": 40.0, "home": 10.0, "staff": 6.0}.get(priv, 0.0)
+                    # other people's rooms are avoided, not walled off (big penalties make the search explode)
+                    c = {"private": 6.0, "home": 2.5, "staff": 1.5}.get(priv, 0.0)
                 cache[key] = c
             return c
         return cost
+
+    def door_occupied(self, x, y, z, who=None):
+        """Is anyone (other than who) standing in or right by this doorway?"""
+        cx, cz = x + 0.5, z + 0.5
+        p = self.s.player
+        if p is not who and abs(p.pos[1] - y) < 2.0 and math.hypot(p.pos[0] - cx, p.pos[2] - cz) < 1.1:
+            return True
+        for o in self.active.values():
+            if o is not who and o.alive and abs(o.pos[1] - y) < 2.0 and math.hypot(o.pos[0] - cx, o.pos[2] - cz) < 1.1:
+                return True
+        return False
 
     def on_door(self, x, y, z, opened):
         self.hear_noise((x + 0.5, y, z + 0.5), 0.6, "door", None)
@@ -1808,6 +2184,11 @@ class NPCManager:
             self.s.app.broadcast({"t": "say", "id": n.id, "text": text, "name": n.d["first"]})
 
     def shout(self, n, text, kind="shout"):
+        if kind == "scream":
+            # nobody screams non-stop: once, then they save their breath for running
+            if self.now() - getattr(n, "last_scream", -1e9) < 25.0:
+                return
+            n.last_scream = self.now()
         self.say(n, text)
         self.hear_noise(n.pos, 1.0, kind, n.id)
         if kind == "scream":
@@ -1834,10 +2215,52 @@ class NPCManager:
         if bb is None or not bb.alive:
             return False
         speaker, listener = (a, bb) if self.convos.get(a.id, {}).get("turn", 0) % 2 == 0 else (bb, a)
-        topic = SOC.choose_topic(self.rng, speaker, listener, self)
-        line = SOC.render_line(self.rng, topic, speaker, listener, self)
-        self.say(speaker, line)
-        react = SOC.apply_topic(self.rng, topic, speaker, listener, self)
+        now = self.now()
+        # topics from memory and intentions (news, a crime to report, something to buy) compete with small talk
+        extra = SOCIETY.topic_weights(self, speaker, listener)
+        topic = None
+        if extra:
+            tot = sum(extra.values())
+            if self.rng.random() < tot / (tot + 3.0):
+                x = self.rng.random() * tot
+                for k, w in extra.items():
+                    x -= w
+                    if x <= 0:
+                        topic = k
+                        break
+        if topic == "share":
+            mem, line = SOCIETY.share_line(self, speaker, listener)
+            self.say(speaker, line)
+            react = SOCIETY.apply_share(self, speaker, listener, mem, now)
+            if mem is not None:
+                speaker.mind.intents.bump("tell", None, -0.3)
+        elif topic == "report":
+            it = speaker.mind.intents.top("report")
+            self.say(speaker, "Guard, I saw %s %s." % (self.name_of(it.get("target")), (it.get("data") or {}).get("crime", "do something terrible")))
+            SOCIETY.deliver_report(self, speaker, listener, it, now)
+            react = None
+        elif topic == "trade":
+            want = SOCIETY.trade_want(speaker)
+            self.say(speaker, self.rng.choice(["Could I buy some %s from you?", "Have you any %s to spare? I'll pay.",
+                                               "I'm parched - any %s?" if want == "drink" else "I'm starving - any %s?"]) % ("food" if want == "food" else "drink"))
+            react = SOCIETY.do_trade(self, speaker, listener, now)
+        else:
+            topic = SOC.choose_topic(self.rng, speaker, listener, self)
+            news = SOCIETY.third_party_news(self, speaker, listener) if topic == "gossip" else None
+            if topic == "gossip" and news is not None:
+                # gossip is something they actually remember about someone, and it travels on as a memory
+                who = news.get("who") or news.get("about")
+                core = SOCIETY.core_of(news, speaker.d["first"])
+                self.say(speaker, "Did you hear about %s? %s." % (self.name_of(who), core[:1].upper() + core[1:]))
+                react = SOCIETY.apply_share(self, speaker, listener, news, now)
+            elif topic == "gossip":
+                self.say(speaker, self.rng.choice(["Not much news about anyone lately.", "It's been quiet around here.",
+                                                   "Nobody's done anything worth talking about, for once."]))
+                react = None
+            else:
+                line = SOC.render_line(self.rng, topic, speaker, listener, self)
+                self.say(speaker, line)
+                react = SOC.apply_topic(self.rng, topic, speaker, listener, self)
         speaker.mind.remember(self.now(), "talk", "talked with %s about %s" % (listener.d["first"], topic), listener.id, None, 0.1, 0.15)
         listener.mind.remember(self.now(), "talk", "%s talked to me about %s" % (speaker.d["first"], topic), speaker.id, None, 0.1, 0.15)
         if react:
@@ -1886,21 +2309,40 @@ class NPCManager:
         self.engaged[n.id] = self.now() + 12
         hist = n.d.setdefault("chat_player", [])
         hist.append(("user", text))
+        self._chat_log(n, "you", text)
+        n._chat_query = text
         n.mind.adjust(p.id, familiarity=0.03)
         n.mind.rel_of(p.id)["last"] = self.now()
 
         def apply(res):
             if not res or not res.get("say"):
                 res = SOC.template_reply(self.rng, n, text, self, p.id)
+            # stage directions are acted out, never spoken: '*waves* Hi!' becomes a wave and "Hi!"
+            spoken, acts = SOC.stage_directions(res["say"])
+            res["say"] = spoken or "..."
+            if (not res.get("action") or res.get("action") == "none") and acts:
+                res["action"] = next((a for a in acts if a not in ("sigh", "blush")), "none")
+            if "sigh" in acts and not res.get("emotion"):
+                res["emotion"] = "sadness"
+            if "blush" in acts and not res.get("emotion"):
+                res["emotion"] = "embarrassment"
             self.say(n, res["say"])
             hist.append(("assistant", res["say"]))
             if len(hist) > 12:
                 del hist[:len(hist) - 12]
+            self._chat_log(n, "npc", res["say"])
             if res.get("emotion"):
                 n.mind.feel(res["emotion"], res.get("intensity", 0.3), p.id, "talking with %s" % p.name, None, self.now())
             if res.get("like"):
                 n.mind.adjust(p.id, like=res["like"])
             act = res.get("action")
+            act = self._chat_act(n, act, conn)
+            # the conversation is remembered: what was asked, what they said, and what they did about it
+            intent = SOC.classify(text)
+            weight = 0.45 if (act and act != "none") or abs(res.get("like") or 0) > 0.05 or intent in ("flirt", "insult", "follow") else 0.2
+            n.mind.remember(self.now(), "chat", "%s said \"%s\" and I said \"%s\"%s" % (
+                p.name, text[:80], res["say"][:80], (" - then I %s" % act.replace("_", " ")) if act and act != "none" else ""),
+                p.id, [round(v) for v in n.pos], (res.get("like") or 0) * 4, weight, tags=["player", intent] + ([act] if act and act != "none" else []))
             if act == "follow":
                 if n.id not in p.party:
                     p.party.append(n.id)
@@ -1919,8 +2361,6 @@ class NPCManager:
                 br = self.brains.get(n.id)
                 if br:
                     br.switch(A.Flee(threat=p.id), self)
-            elif act in ("hug", "laugh", "cry", "shake_hands"):
-                n.anim = act
             self.s.app.broadcast({"t": "npc_reply", "id": n.id, "text": res["say"], "action": act, "emotion": res.get("emotion"),
                                   "rel": self.rel_view(n)})
         if self.llm_ok():
@@ -1931,6 +2371,99 @@ class NPCManager:
             n._pending_apply = apply
         else:
             apply(None)
+
+    def _chat_log(self, n, role, text):
+        """The chat window's history with the player (kept with the person, shown whenever the window opens)."""
+        log = n.d.setdefault("chat_log", [])
+        log.append([role, str(text)[:400], round(self.now(), 1)])
+        if len(log) > 80:
+            del log[:len(log) - 80]
+
+    def _chat_act(self, n, act, conn):
+        """What was agreed in conversation is really done: following, waiting, leaving, gifts, hugs, dances..."""
+        p = self.s.player
+        br = self.brains.get(n.id)
+        done = act
+        if act in ("follow", "stop_following", "wait_here", "leave", "go_home", "attack", "flee", "dance", "sit_down", "cry"):
+            self.engaged[n.id] = 0                 # stop facing the player: go and do it
+        if act == "follow":
+            if n.id not in p.party:
+                p.party.append(n.id)
+            n.d["party"] = True
+            n.d["party_wait"] = False
+            self.index[n.id]["party"] = True
+            if br:
+                br.switch(A.Follow(target=p.id), self)
+        elif act in ("stop_following", "wait_here"):
+            if act == "stop_following" and n.id in p.party:
+                p.party.remove(n.id)
+                n.d["party"] = False
+                self.index[n.id]["party"] = False
+            elif act == "wait_here":
+                n.d["party_wait"] = True
+            if br:
+                br.switch(A.Idle(dur=60.0), self)
+        elif act in ("leave", "go_home"):
+            self.engaged[n.id] = 0
+            if br:
+                home = self.home_stand(n) if act == "go_home" else None
+                br.switch(A.GoTo(pos=home, label="going home") if home else A.Wander(), self)
+        elif act == "attack":
+            if br:
+                br.switch(A.Fight(target=p.id), self)
+        elif act == "flee":
+            if br:
+                br.switch(A.Flee(threat=p.id), self)
+        elif act == "give_gift":
+            done = self._gift_to_player(n, conn) or "none"
+        elif act == "trade":
+            key = (n.d.get("job") or {}).get("key") if (n.d.get("job") or {}).get("store") else None
+            if key and conn is not None:
+                self.s.economy.on_message(conn, {"t": "shop_open", "key": key})     # their wares, right there
+        elif act == "dance":
+            if br:
+                br.switch(A.Dance(here=True), self)
+        elif act == "sit_down":
+            seat = self.find_seat(n, "any")
+            if seat and br:
+                br.switch(A.SitAt(anchor=seat[1], building=seat[0], what="rest"), self)
+        elif act == "cry":
+            if br:
+                n.last_emote_t = -1e9
+                br.switch(A.Emote(kind="cry"), self)
+        elif act in ("hug", "shake_hands", "wave", "nod", "laugh"):
+            # a gesture: hold the animation for a few seconds while still facing the player
+            n.anim = {"hug": "embrace", "shake_hands": "reach", "laugh": "clap"}.get(act, act)
+            n.pose = "wave" if act == "wave" else None
+            if act == "laugh":
+                n.mind.feel("joy", 0.15, p.id, "a laugh with %s" % p.name, None, self.now())
+            if act == "hug":
+                n.mind.adjust(p.id, like=0.02, familiarity=0.02)
+        return done
+
+    def _gift_to_player(self, n, conn):
+        """Hand the player something they can spare (never the last food, never a weapon)."""
+        p = self.s.player
+        best = None
+        for i, it in enumerate(n.inv.slots):
+            d = I.get(it["k"]) if it else None
+            if not d or it.get("fav") or d.get("weapon"):
+                continue
+            v = d.get("value", 1)
+            if best is None or v < best[0]:
+                best = (v, i)
+        if best is None:
+            return None
+        part = n.inv.take_slot(best[1], 1)
+        left = p.inv.add(part)
+        if left:
+            n.inv.add(left)
+            return None
+        self.s.push_inventory(conn) if conn is not None else self.s.push_inventory()
+        self.s.notify("gift", "%s gave you a %s." % (n.d["first"], I.name_of(part).lower()))
+        n.mind.remember(self.now(), "gift", "I gave %s a %s" % (p.name, I.name_of(part).lower()), p.id, None, 0.3, 0.4, tags=["gift", "player"])
+        n.anim = "reach"
+        return "give_gift"
 
     def ask_moral(self, n, kind, other, drive, brake, cb):
         desc = {"attack": "attack %s, whom you dislike" % self.name_of(other), "steal": "take something that belongs to %s" % self.name_of(other)}.get(kind, kind)
@@ -2301,6 +2834,14 @@ class NPCManager:
                         "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current and n.alive else None,
                         "uncon": n.body.unconscious, "party": bool(n.d.get("party")), "fav": bool(n.d.get("favorite")),
                         "god": n.is_god(), "age": round(n.age, 1), "sex": n.sex})
+            # body language: the strongest feeling (raw, not mapped to a face), and cold / pain the body shows
+            em = n.mind.dominant(1)
+            if em and em[0][1] > 0.12:
+                out[-1]["em"] = [em[0][0], round(em[0][1], 2)]
+            if getattr(n.body, "cold_stress", 0) > 0.45 or getattr(n.body, "shiver", 0) > 0.15:
+                out[-1]["cold"] = round(max(n.body.cold_stress, n.body.shiver), 2)
+            if n.body.pain > 0.3:
+                out[-1]["pain"] = round(n.body.pain, 2)
             if self.debug_all and d < 48:
                 out[-1]["dbg"] = self._debug_view(n, br)
         return out
@@ -2383,7 +2924,8 @@ class NPCManager:
             self.s.send(conn, {"t": "npc_menu", "id": n.id, "name": n.name, "menu": [m for m in menu if m], "rel": self.rel_view(n),
                                "emotions": n.mind.dominant(4), "mood": n.mind.mood(), "activity": n.d.get("activity"),
                                "store": (n.d.get("job") or {}).get("key") if (n.d.get("job") or {}).get("store") else None,
-                               "thought": n.mind.thoughts[-1][1] if n.mind.thoughts else None})
+                               "thought": n.mind.thoughts[-1][1] if n.mind.thoughts else None,
+                               "log": n.d.get("chat_log", [])[-40:]})
             return True
         if t == "npc_action":
             self._player_action(conn, msg)

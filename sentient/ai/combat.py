@@ -86,7 +86,9 @@ def resolve(attacker, target, rng=None, aim_part=None, distance=1.5, world=None,
     part = aim_part
     if part is None or rng.random() > 0.35 + skill * 0.5:
         part = None
-    dmg = w["dmg"]
+    dmg = w["dmg"] * attacker.get("dmg_scale", 1.0)        # a rat's bite is not a bear's
+    if attacker.get("parts"):
+        part = rng.choice(attacker["parts"])                  # small things only reach legs and feet
     if not ranged:
         dmg *= 0.65 + st.get("strength", 0.5) * 0.7
     dmg *= rng.uniform(0.8, 1.2) * (1.0 + skill * 0.25)
