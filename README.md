@@ -80,6 +80,12 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   and books. Sight cones, light and foliage-aware stealth, directional hearing, shame and modesty
   awareness, festivals and tavern dancing, courtship and family life (adults only, consensual, never
   explicit), pregnancy and birth with inheritance of looks, persona, belongings and home.
+  Feelings fit the person: temperament sets how strongly each one is felt, opposite feelings push each
+  other down for as long as they last (shame keeps joy and affection low until the person changes
+  something - gets dressed, gets away, is comforted), good things lose their shine when they keep
+  coming, and nobody is mortified and delighted at once. Modesty answers to anyone's eyes - other people
+  looking count just like the player - and someone seen underdressed hides or covers up. Furniture is
+  noticed live: move or break a bed and its owner knows (a sleeper wakes up), put one in and they take it.
   Body-shape genes (bust, hips, waist, thighs, shoulders) give women hourglass, pear, athletic, slender
   and other figures (stylized and clothed); feelings show in the body as well as the face - slumped
   and head-down in sadness, trembling in fear, fists in anger, jumping for joy, crying into their hands,
@@ -136,7 +142,7 @@ sentient/
 web/                    browser client: people (person.js, skin.js, face.js), world, UI (three.js r170 in web/lib)
 tools/                  Windows cross-build (C launcher + payload builder)
 buildhere/              SentientWorldSim.exe, build.bat, icon
-tests/                  smoke test, NPC life, building, store and collision tests, WebSocket client
+tests/                  smoke test, NPC life and awareness, building, store and collision tests, WebSocket client
 docs/                   developer documentation: how every system works and how to extend it
 ```
 
@@ -179,6 +185,16 @@ Runs a town for a game day without the LLM (about two minutes): nobody may die o
 eating and drinking errands must succeed, standing people keep their personal space, everyone learns where
 water and food are, a theft seen by bystanders is remembered and reported, a stranger talked round really
 follows, the chat history persists, and minds round-trip through saves.
+
+```bash
+python tests/test_npc_awareness.py
+```
+
+About 35 seconds: feelings stay balanced and fit the persona (shame keeps joy down, temperament scales
+feelings, praise wears off but fear and loneliness don't), someone seen underdressed by another NPC - with
+the player far away - feels it and hides, a sleeper wakes when their bed is broken and takes a new bed put
+in its place, Pause meters holds hunger, thirst and tiredness without God mode or feelings, and Save & quit
+returns at once with the save on disk.
 
 ```bash
 python tests/test_collision.py

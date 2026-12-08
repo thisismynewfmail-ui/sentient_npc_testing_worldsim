@@ -89,6 +89,7 @@ class NPC:
         self.outfit = d.get("outfit", {})
         self.body = Body.from_json(d["body"]) if d.get("body") else self._new_body()
         self.mind = Mind.from_json(d.get("mind"))
+        self.mind.set_persona((self.phen or {}).get("temper"), self.tags, self.values)
         self.state = d.get("state", "background")
         self.pos = list(d.get("pos") or [0.0, 0.0, 0.0])
         self.yaw = d.get("yaw", 0.0)
@@ -107,6 +108,10 @@ class NPC:
         self.speech_t = 0.0
         self.percepts = []
         self.heard = []
+        self.watched = 0.0          # how watched they feel right now (0..1), by anyone - see npcs._watched
+        self.watched_str = 0.0      # the same, counting only people outside family and partner
+        self.watched_by = []        # [(id, weight)] of the eyes on them, strongest first
+        self.p_seen = 0.0           # how long the player's view has been on them (smoothed)
         self.next_think = 0.0
         self.next_perceive = 0.0
         self.busy_until = 0.0

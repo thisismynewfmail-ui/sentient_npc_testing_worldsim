@@ -9,6 +9,7 @@ from ..world import blocks as B
 from ..world import terrain as T
 from ..world.chunk import Chunk, CS, H
 from ..persist import writer
+from ..core import pools
 
 
 class World:
@@ -91,19 +92,33 @@ class World:
                     pass
             ov = self._overrides_for(cx, cz)
             t0 = time.time()
+            self.pending[key] = (None, t0)          # reserved: being handed to a generator
+            pool = self.pool
+        # hand the work over WITHOUT holding the world lock: the pool's own thread takes that lock to deliver
+        # finished chunks (_done), and submit() can wait on the pool - holding both could deadlock the game
+        try:
+            if pool is None:
+                raise RuntimeError("world is shutting down")
             if self.pool_kind == "process":
-                fut = self.pool.submit(T.worker_generate, cx, cz, ov)
+                fut = pool.submit(T.worker_generate, cx, cz, ov)
             else:
-                fut = self.pool.submit(self._gen_local, cx, cz, ov)
-            self.pending[key] = (fut, t0)
-            fut.add_done_callback(lambda f, k=key: self._done(k, f))
+                fut = pool.submit(self._gen_local, cx, cz, ov)
+        except Exception:
+            with self.lock:
+                self.pending.pop(key, None)
             return None
+        with self.lock:
+            if key in self.pending:
+                self.pending[key] = (fut, t0)
+        fut.add_done_callback(lambda f, k=key: self._done(k, f))
+        return None
 
     def _done(self, key, fut):
         try:
             data = fut.result()
         except Exception as e:
-            print("chunk generation failed", key, e)
+            if self.pool is not None:                # (cancelled because the world is closing: not a failure)
+                print("chunk generation failed", key, e)
             with self.lock:
                 self.pending.pop(key, None)
             return
@@ -274,7 +289,5 @@ class World:
         return len(drop)
 
     def shutdown(self):
-        try:
-            self.pool.shutdown(wait=False, cancel_futures=True)
-        except TypeError:
-            self.pool.shutdown(wait=False)
+        pool, self.pool = self.pool, None
+        pools.retire(pool)                          # in the background; never blocks quitting

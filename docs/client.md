@@ -54,5 +54,16 @@ nearby lamps (`setLight(brightness, torchShare)`). Both finish with the same sof
 
 * F7 - diagnostics panel: render and server timing, weather, population, the learning networks.
 * F10 - Full NPC Debug, anywhere: vision cones, hearing rings, what each NPC perceives, heard noises, paths,
-  awareness, emotions and needs over every active person. Works with or without the F7 panel.
-* F6 - admin view: a free camera and the admin tools; click a person to inspect them (also F2).
+  emotions and needs over every active person. `AWARE nn% seen by ...` is how watched that person feels -
+  by anyone looking at them, other people as much as you (see npc-mind.md, "Being watched"); `SEES YOU` is
+  their own awareness of you, and the vision fan glows red once they have spotted you. `METERS PAUSED`
+  marks someone whose meters are paused. Works with or without the F7 panel.
+* F6 - admin view: a free camera and the admin tools; click a person to inspect them (also F2). The NPC
+  panel has God mode and **Pause meters** side by side.
+
+## Leaving a world
+
+"Save & quit to menu" (`Game.quitToMenu`) shows "Saving the world...", waits for the server's reply (sent once
+the save is on disk) but never more than 45 s, then tears the game down step by step (`Game.stop`: each step
+guarded, so one failure can't leave the game half-closed and the menu never shown) and returns to the menu.
+A second click while saving does nothing.

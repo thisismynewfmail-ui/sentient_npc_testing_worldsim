@@ -86,19 +86,22 @@ export class Game extends Emitter {
 
   stop() {
     this.running = false;
-    clearInterval(this.repTimer);
-    window.removeEventListener('resize', this._resize);
-    window.removeEventListener('beforeunload', this._unload);
-    this.input.wantLock = false;
-    this.input.unlock();
-    this.ui.closeAll();
-    this.ui.show(false);
-    this.link.close();
-    this.entities.clear();
-    this.world.dispose();
-    this.debug.disable();
-    this.admin.disable(true);
-    for (const off of this._offs || []) off();
+    // every step on its own: one failing must never leave the game half torn down (and the menu never shown)
+    const steps = [
+      () => clearInterval(this.repTimer),
+      () => window.removeEventListener('resize', this._resize),
+      () => window.removeEventListener('beforeunload', this._unload),
+      () => { this.input.wantLock = false; this.input.unlock(); },
+      () => this.ui.closeAll(),
+      () => this.ui.show(false),
+      () => this.link.close(),
+      () => this.entities.clear(),
+      () => this.world.dispose(),
+      () => this.debug.disable(),
+      () => this.admin.disable(true),
+      () => { for (const off of this._offs || []) off(); this._offs = []; },
+    ];
+    for (const fn of steps) { try { fn(); } catch (e) { console.error('stop:', e); } }
   }
 
   playerApp() {
@@ -269,10 +272,20 @@ export class Game extends Emitter {
   }
 
   async quitToMenu() {
-    this.ui.closeAll();
-    try { await apiPost('quit', {}); } catch (e) { /* ignore */ }
+    if (this._quitting) return;              // a second click while saving does nothing
+    this._quitting = true;
+    try { this.ui.closeAll(); } catch (e) { console.error(e); }
+    const note = document.createElement('div');
+    note.className = 'saving-note';
+    note.textContent = 'Saving the world...';
+    document.body.appendChild(note);
+    // the server answers once the save is on disk; never wait forever for it
+    const saved = apiPost('quit', {}).then(() => true, () => false);
+    const ok = await Promise.race([saved, new Promise((r) => setTimeout(() => r(null), 45000))]);
+    if (ok === null) console.warn('quit: the server is taking unusually long to save; returning to the menu');
     this.stop();
-    this.boot.showMenu();
+    note.remove();
+    try { await this.boot.showMenu(); } catch (e) { console.error(e); }
   }
 
   creatureMenu(e) { this.openWin(P.creatureWindow(this, e)); }

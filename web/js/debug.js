@@ -206,7 +206,7 @@ export class Debug {
       it.fan.position.set(e.pos[0], eyeY, e.pos[2]);
       it.fan.rotation.set(0, d.hy ?? s.yaw, 0);
       it.fan.material.uniforms.uTime.value = this.t + e.id.length;
-      it.fan.material.uniforms.uAlert.value = clamp(((d.aw || 0) - 0.4) * 1.6);
+      it.fan.material.uniforms.uAlert.value = clamp(((d.sp || 0) - 0.4) * 1.6);   // the fan glows when it has spotted you
       // hearing ring breathes with sensitivity
       const rr = 2.5 + (d.sens || 1) * 4 + Math.sin(this.t * 3 + e.id.length) * 0.25;
       it.ring.position.set(e.pos[0], e.pos[1] + 0.06, e.pos[2]);
@@ -250,17 +250,21 @@ export class Debug {
         const top = (d.sc || [])[0];
         const em = (d.em || []).map((x) => `${x[0]} ${Math.round(x[1] * 100)}`).join(' ');
         const lowNeed = Object.entries(d.needs || {}).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([k, x]) => `${k} ${Math.round(x * 100)}`).join(' ');
-        const key = [s.name, s.act, Math.round(aw * 20), top && top[1], em, lowNeed, d.light, (d.mood || [])[0]].join('|');
+        const wb = (d.wb || []).map((x) => x[0]).join(', ');
+        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0].join('|');
         if (it.key !== key) {
           it.key = key;
           clear(it.label);
           it.label.appendChild(h('div', {}, h('b', {}, (s.name || '').toUpperCase()), mark ? h('span', { class: 'aw' }, ' ' + mark) : null));
           it.label.appendChild(h('div', {}, '> ' + (s.act || 'idle') + (top ? `  [${top[1]} ${top[0]}]` : '')));
-          it.label.appendChild(h('div', {}, 'AWARE ' + Math.round(aw * 100) + '%'));
+          // AWARE: how watched this person feels - by anyone looking at them, other people as much as you
+          it.label.appendChild(h('div', {}, 'AWARE ' + Math.round(aw * 100) + '%' + (wb ? '  seen by ' + wb : '')));
           it.label.appendChild(h('div', { class: 'bar' }, h('div', { style: { width: Math.round(aw * 100) + '%', background: aw > 0.6 ? '#ff5a4a' : '#6f9' } })));
+          if ((d.sp || 0) > 0.05) it.label.appendChild(h('div', {}, 'SEES YOU ' + Math.round(d.sp * 100) + '%'));
           if (em) it.label.appendChild(h('div', {}, 'EMO ' + em));
           if (lowNeed) it.label.appendChild(h('div', {}, 'NEED ' + lowNeed));
           it.label.appendChild(h('div', {}, `LUX ${d.light ?? '?'}  STRESS ${d.stress ?? '?'}  MOOD ${d.mood ? d.mood[0] : '?'}`));
+          if (d.paused) it.label.appendChild(h('div', {}, 'METERS PAUSED'));
           if (d.touch) it.label.appendChild(h('div', { class: 'aw' }, `TOUCH ${d.touch.part} ${d.touch.kind} -> ${d.touch.reaction || ''}`));
         }
         it.label.style.left = (v.x * w2 + w2) + 'px';

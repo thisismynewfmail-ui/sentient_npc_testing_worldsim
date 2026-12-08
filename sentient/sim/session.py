@@ -179,24 +179,34 @@ class Session:
             if hasattr(sub, "restore"):
                 sub.restore()
 
-    def save(self):
-        with self.lock:
-            self.meta["last_played"] = time.time()
-            self.meta["clock"] = self.clock.to_json()
-            self.meta["day"] = self.clock.day
-            self.meta["time_label"] = self.clock.label()
-            self.meta["npcs"] = self.npcs.count() if hasattr(self, "npcs") else 0
-            self.meta["version"] = VERSION
-            _dump(os.path.join(self.dir, "world.json"), self.meta)
-            _dump(os.path.join(self.dir, "player.json"), self.player.to_json())
-            _dump(os.path.join(self.dir, "entities.json"), self.entities.to_json())
-            for sub in self.subsystems:
-                if hasattr(sub, "save"):
-                    try:
-                        sub.save()
-                    except Exception:
-                        traceback.print_exc()
-            n = self.world.save()
+    def save(self, lock_timeout=None):
+        # quitting must not hang if the game thread is wedged: after lock_timeout, save without the lock
+        got = self.lock.acquire(timeout=lock_timeout) if lock_timeout else self.lock.acquire()
+        if not got:
+            print("save: the game loop did not let go - saving anyway")
+        try:
+            return self._save_locked()
+        finally:
+            if got:
+                self.lock.release()
+
+    def _save_locked(self):
+        self.meta["last_played"] = time.time()
+        self.meta["clock"] = self.clock.to_json()
+        self.meta["day"] = self.clock.day
+        self.meta["time_label"] = self.clock.label()
+        self.meta["npcs"] = self.npcs.count() if hasattr(self, "npcs") else 0
+        self.meta["version"] = VERSION
+        _dump(os.path.join(self.dir, "world.json"), self.meta)
+        _dump(os.path.join(self.dir, "player.json"), self.player.to_json())
+        _dump(os.path.join(self.dir, "entities.json"), self.entities.to_json())
+        for sub in self.subsystems:
+            if hasattr(sub, "save"):
+                try:
+                    sub.save()
+                except Exception:
+                    traceback.print_exc()
+        n = self.world.save()
         self.last_save = time.time()
         return n
 
@@ -537,8 +547,8 @@ class Session:
                 meta |= 4
         elif shape == "slab":
             meta = 1 if (hit and hit[1] - y > 0.5 and face != 1) or face == 0 else 0
-        elif shape in ("chair", "pew", "sofa", "station", "bench") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None:
-            meta = (f + 2) & 3
+        elif shape != "bed" and (shape in ("chair", "pew", "sofa", "station", "bench") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None):
+            meta = (f + 2) & 3                      # (beds are furniture too, but two blocks long: handled below)
         elif shape in ("torch", "ladder", "sign", "painting", "banner"):
             # face: 0 bottom,1 top,2 north,3 south,4 west,5 east (three.js-free convention used by the client)
             meta = {2: 0, 3: 2, 4: 3, 5: 1}.get(face, 0)

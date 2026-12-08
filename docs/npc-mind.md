@@ -11,7 +11,9 @@ Files: `sentient/life/npc.py` (the person), `life/body.py`, `life/mind.py`, `lif
    intentions fade (`Intentions.tick`).
 3. **Senses** every 0.35 s - `_perceive`: vision (view cone, light, line of sight, awareness that builds up),
    hearing (`noises`: footsteps, voices, shouts, screams, call-outs, gunshots...), touch (from the nervous
-   system). Percepts land in `n.percepts`; `appraise_sight` turns them into feelings. Then:
+   system). Percepts land in `n.percepts`; `appraise_sight` turns them into feelings. `_watched` works out
+   how watched they feel (see "Being watched" below) and the self-awareness check turns being seen
+   underdressed into shame. Then:
    * `_unstick` frees a body found inside a block;
    * `society.update_company` runs the company meter;
    * every 2.5 s `society.observe` updates the map of places and where people were last seen.
@@ -67,6 +69,59 @@ class Stretch(Action):
 * Anything held (food taken out of the pocket) must be given back in `stop` if the action is cut short.
 * `interruptible = False` for short actions that must finish (eating, binding a wound); emergencies still
   interrupt them through `Brain.interrupt`.
+
+## Feelings (`life/mind.py`)
+
+Emotions are numbers 0..1 in `Mind.emotions`, each contribution remembered with its source and reason
+(`Mind.sources`, so a person can say why they feel something). Five rules keep them believable and in
+keeping with who the person is:
+
+* **Temperament** - `Mind.set_persona(temper, tags, values)` (called when the NPC is built) sets a
+  reactivity per emotion (`Mind.react`: good feelings scale with extraversion, bad ones with neuroticism,
+  shame and embarrassment with modesty and shyness, anger with aggression...) and a few resting levels
+  (`Mind.baseline`: a calm or cheerful person drifts back to a little contentment, an anxious one keeps a
+  little worry). The same event moves a shy, modest person far more than a bold one.
+* **Saturation** - `feel(emo, amount)` adds `amount * (1 - current)^1.3`: the stronger a feeling already is,
+  the less more of the same adds.
+* **Habituation, for good things only** - joy, affection, pride, surprise... from the same cause (emotion and
+  reason) wear off when they keep coming: each dose is divided by how much of it arrived in the last minute
+  or so (`Mind._habit`, on the mind's own clock). Bad feelings do not habituate: a gun that stays pointed
+  keeps someone afraid, days alone keep deepening loneliness.
+* **Opposites** - `OPPOSE` lists what each feeling pushes down (shame -> joy, pride, contentment, affection;
+  fear -> joy, contentment, curiosity; joy -> sadness, loneliness, boredom...). A new feeling damps its
+  opposites at once, and in `Mind.decay` every feeling above 0.15 keeps pressing on its opposites for as
+  long as it lasts - shame that won't go away keeps joy and affection down until the person changes
+  something (gets dressed, gets away, is comforted).
+* **Balance** - `Mind._balance`: the strongest good feeling can't exceed `1 - 0.75 x` the strongest bad one
+  (and bad ones are capped more gently by good ones; grief is never trimmed). Nobody is mortified and
+  delighted at the same moment.
+
+Use `feel()` for events (something happened) and `Mind.approach(emo, level, rate)` for feelings that belong to
+a situation: they rise toward the level the situation calls for (times the person's reactivity) and no
+further, then fade by decay once things change. Shame and embarrassment at being seen underdressed work this
+way: the level comes from how bare they are, how many eyes are on them and their modesty.
+
+## Being watched (`NPCManager._watched`)
+
+Every NPC keeps `n.d["aware"]` - how aware they are of each person and creature around (built up by their own
+sight checks, lost when out of range). `_watched` turns everybody else's awareness **of this person** into
+`n.watched` (0..1): each pair of eyes counts by how aware its owner is of them, how close they are, and
+whether the person has noticed being looked at (they can see the watcher, or the watcher is right beside
+them). The player counts the same way, from the player's own view cone and line of sight (`n.p_seen`).
+`n.watched_str` counts only outsiders (not family or a partner) - what matters at home - and
+`n.watched_by` lists the strongest watchers.
+
+Modesty runs on it: shame and embarrassment rise with `watched` (anyone looking, NPC or player),
+`shame_pressure` sends people to `Hide` when they are seen underdressed, and `Hide` moves on if someone keeps
+staring at the hiding place. Unobserved, an underdressed person feels only a little uneasy. The F10 overlay
+shows it as `AWARE nn% seen by ...` (and `SEES YOU` for their awareness of the player).
+
+## Pausing an NPC's meters (admin)
+
+The admin panel's **Pause meters** box (next to God mode) sets `n.d["paused"]`: `NPCManager._hold_meters`
+then stops time wearing that person's meters down - hunger, thirst, bladder, energy, hygiene, the
+psychological needs, the company meter - while still letting them get better (eating, drinking, sleep, a good
+talk). It is not God mode: no protection, no healing, no feelings about it (they don't know).
 
 ## Persona tags
 

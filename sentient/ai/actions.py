@@ -699,9 +699,31 @@ class AtAnchor(Action):
         a = self.kw.get("anchor")
         return a
 
+    def relocate(self, npc, ctx):
+        """The thing this errand was for is gone from its spot: where is it (or another like it) now?  None: give up."""
+        return None
+
+    def _anchor_still_there(self, npc, ctx):
+        """Furniture can be moved or broken at any time: check the thing is still where we think, and if not, look
+        for where it is now (relocate) - so nobody walks to a bed that is no longer there."""
+        ok_fn = getattr(ctx, "anchor_ok", None)
+        if ok_fn is None or ok_fn(self.a):
+            return True
+        gone = getattr(ctx, "anchor_gone", None)
+        if gone is not None:
+            gone(npc, self.a)
+        na = self.relocate(npc, ctx)
+        if not na or not ok_fn(na):
+            return False
+        self.a = na
+        self.kw["anchor"] = na
+        return True
+
     def start(self, npc, ctx):
         self.a = self.anchor_target(npc, ctx)
         if not self.a:
+            return False
+        if not self._anchor_still_there(npc, ctx):
             return False
         stand = self.a.get("s") or self.a.get("p")
         self.d = random.uniform(*self.dur)
@@ -719,11 +741,25 @@ class AtAnchor(Action):
             npc.yaw = math.atan2(-dx, -dz)
 
     def step(self, npc, ctx, dt):
+        self._chk = getattr(self, "_chk", 0.0) + dt
+        if self._chk > 1.5:
+            self._chk = 0.0
+            old = self.a
+            if not self._anchor_still_there(npc, ctx):
+                return "fail"
+            if self.a is not old:
+                if self.phase != "go":
+                    return "fail"                  # it went from under them: get up and decide afresh
+                if not self.go(npc, ctx, self.a.get("s") or self.a.get("p"), near=0.0, max_nodes=9000):
+                    return "fail"
+                return "run"
         if self.phase == "go":
             r = self.move(npc, ctx, dt)
             if r == "stuck":
                 return "fail"
             if r == "arrived":
+                if not self._anchor_still_there(npc, ctx):
+                    return "fail"
                 # use things standing beside them, never from across the room
                 p = self.a["p"]
                 dx = max(p[0] - npc.pos[0], 0.0, npc.pos[0] - (p[0] + 1))
@@ -747,6 +783,10 @@ class Sleep(AtAnchor):
     label = "sleeping"
     group = "sleep"
     dur = (60.0, 90.0)
+
+    def relocate(self, npc, ctx):
+        fn = getattr(ctx, "my_bed", None)
+        return fn(npc) if fn else None             # the bed was moved: the one the house has now
 
     def on_arrive(self, npc, ctx):
         bed = self.a
@@ -1354,6 +1394,14 @@ class Hide(Action):
         if self.reason == "shame":
             if npc.modesty_exposure() > 0.2:
                 ctx.cover_up(npc)
+                # still being stared at here (by anyone - a neighbour as much as the player)? find somewhere else
+                if getattr(npc, "watched", 0.0) > 0.45 and self.t > 4.0 and self.kw.get("moves", 0) < 2:
+                    goal = ctx.safe_spot(npc)
+                    if goal and self.go(npc, ctx, goal, near=0.8, run=True):
+                        self.kw["moves"] = self.kw.get("moves", 0) + 1
+                        self.phase = "go"
+                        self.t = 0.0
+                        return "run"
             if npc.mind.emotions.get("shame", 0) < 0.15 and npc.modesty_exposure() < 0.2:
                 return "done"
         else:

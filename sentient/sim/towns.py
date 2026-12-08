@@ -32,6 +32,19 @@ from ..persist import writer
 
 RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
 
+# The anchor a piece of furniture makes when someone puts it inside a building (blocks.py "furniture" kind -> anchor kind)
+FURN_ANCHOR = {"bed": "bed", "seat": "seat", "storage": "storage", "wardrobe": "wardrobe", "bath": "bath", "toilet": "toilet",
+               "sink": "sink", "stove": "stove", "keg": "keg", "fireplace": "hearth", "table": "table", "bookshelf": "bookshelf",
+               "desk": "desk", "counter": "counter_k", "trough": "trough", "training": "training", "lectern": "lectern",
+               "terminal": "terminal", "water_source": "water_source"}
+# ...and what an anchor of each kind must still find at its spot to be real (None: any block will do).  Anchor kinds not
+# listed (doors, stairs, signs, spots on the floor) are not furniture and are never checked.
+ANCHOR_FURN = {"bed": ("bed",), "seat": ("seat",), "storage": ("storage",), "pantry": ("storage",), "wardrobe": ("wardrobe",),
+               "bath": ("bath",), "toilet": ("toilet",), "sink": ("sink",), "stove": ("stove", "fireplace"), "keg": ("keg",),
+               "table": ("table",), "bookshelf": ("bookshelf",), "desk": ("desk",), "counter_k": ("counter",),
+               "trough": ("trough",), "training": ("training",), "lectern": ("lectern",), "terminal": ("terminal",),
+               "water_source": ("water_source",), "hearth": None, "vault": None, "station": None}
+
 
 def _anchor_world(a, ox, oy, oz, rot, w, d):
     def tw(p):
@@ -315,8 +328,73 @@ class TownRegistry:
         info = STORES.get(e.get("store")) if e.get("store") else None
         return [a for a in e.get("anchors", []) if a["k"] == "station" and (info is None or a.get("station") in info["stations"])]
 
+    # ------------------------------------------------------------------ furniture: anchors follow the world, live
+    def anchor_ok(self, a):
+        """Is the thing an anchor stands for still there?  Furniture can be broken, moved or replaced at any time, and
+        people check before they rely on it (an unloaded spot is given the benefit of the doubt)."""
+        k = a.get("k")
+        if k not in ANCHOR_FURN or not a.get("p") or a.get("natural"):
+            return True                             # not furniture (or a river bank, which nobody can carry off)
+        p = a["p"]
+        bid = self.s.world.get(int(p[0]), int(p[1]), int(p[2]))
+        if bid is None:
+            return True
+        if bid == 0:
+            return False
+        if k == "station":
+            return bool(B.IS_STATION[bid])
+        want = ANCHOR_FURN[k]
+        if want is None:
+            return True
+        return B.FURNITURE[bid] in want or (k in ("storage", "pantry") and bool(B.CONTAINER[bid]))
+
+    def drop_anchor(self, e, a):
+        """Forget an anchor whose furniture turned out to be gone (found missing by someone who went to use it)."""
+        if e is not None and a in e.get("anchors", []):
+            e["anchors"].remove(a)
+            self.s.npcs.furniture_changed(e, a, False, None)
+
+    def _furniture_placed(self, x, y, z, bid, meta, actor, kind):
+        e = self.building_at(x, z)
+        if e is None or e.get("status") not in ("built", None) or not (e.get("y", y) - 4 <= y <= e.get("y", y) + 60):
+            return                                  # furniture out in the open belongs to no building
+        f = meta & 3
+        a = {"k": kind, "p": [x, y, z], "f": f, "placed": True}
+        stand = None
+        if kind == "bed":
+            dx, dz = B.DIRS[f]
+            a["p"] = [x + dx, y, z + dz]            # the head; the block placed is the foot
+            a["ft"] = [x, y, z]
+            stand = self._stand_beside(x, y, z, meta) or self._stand_beside(x + dx, y, z + dz, meta)
+            _, room = self.room_at(x, y, z)
+            if room:
+                a["room"] = room.get("name")
+        elif kind not in ("hearth", "seat", "table"):
+            stand = self._stand_beside(x, y, z, meta)
+        if stand:
+            a["s"] = stand
+        # a stale anchor at the same spot (the old bed put back where it was) is replaced, not doubled
+        e["anchors"] = [b for b in e.get("anchors", []) if not (b["k"] in ANCHOR_FURN and (list(b["p"]) in (a["p"], a.get("ft"))
+                                                                                          or (b.get("ft") and list(b["ft"]) in (a["p"], a.get("ft")))))]
+        e["anchors"].append(a)
+        self.s.npcs.furniture_changed(e, a, True, actor)
+
+    def _furniture_broken(self, x, y, z, cause):
+        e = self.building_at(x, z)
+        if e is None:
+            return
+        p = [x, y, z]
+        gone = [a for a in e.get("anchors", []) if a["k"] in ANCHOR_FURN and a["k"] != "station"
+                and (list(a["p"]) == p or list(a.get("ft") or ()) == p)]
+        for a in gone:
+            e["anchors"].remove(a)
+            self.s.npcs.furniture_changed(e, a, False, cause)
+
     def on_block_placed(self, x, y, z, bid, meta, actor):
         if not B.IS_STATION[bid]:
+            kind = FURN_ANCHOR.get(B.FURNITURE[bid])
+            if kind:
+                self._furniture_placed(x, y, z, bid, meta, actor, kind)
             return
         station = B.block_name(bid)
         e = self.building_at(x, z)
@@ -351,6 +429,8 @@ class TownRegistry:
 
     def on_block_broken(self, x, y, z, bid, meta, tile, cause):
         if not B.IS_STATION[bid]:
+            if B.FURNITURE[bid] is not None:
+                self._furniture_broken(x, y, z, cause)
             return
         e = self.building_at(x, z)
         if e is None:
