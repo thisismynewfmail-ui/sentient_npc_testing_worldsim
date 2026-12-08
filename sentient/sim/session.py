@@ -719,7 +719,27 @@ class Session:
                     return r
         if path == "perf":
             return 200, self.perf_info(), "json"
+        if path == "nn":
+            return 200, self.nn_info(q.get("id")), "json"
         return None
+
+    def nn_info(self, nid=None):
+        """Weights of the learning networks for the debug overlay."""
+        def view(net, labels_in=None, labels_out=None):
+            if net is None:
+                return None
+            return {"sizes": net.sizes, "W": [[[round(w, 3) for w in row] for row in W] for W in net.W], "steps": net.steps,
+                    "loss": None if net.loss_ema is None else round(net.loss_ema, 5), "in": labels_in, "out": labels_out}
+        out = {"aesthetic": view(getattr(self.townreg.aest, "net", None) if self.townreg.aest else None),
+               "market": view(self.economy.predictor), "habit": None}
+        br = self.npcs.brains.get(nid) if nid else None
+        if br is None and self.npcs.brains:
+            nid, br = next(iter(self.npcs.brains.items()))
+        if br is not None:
+            from ..ai.brain import GROUPS
+            out["habit"] = view(br.habits, None, list(GROUPS))
+            out["habit_npc"] = self.npcs.active[nid].name if nid in self.npcs.active else nid
+        return out
 
     def http_post(self, path, body):
         for sub in self.subsystems:

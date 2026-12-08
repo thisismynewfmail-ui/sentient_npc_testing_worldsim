@@ -1,0 +1,602 @@
+// Client world: chunk storage, streaming from the server, meshing through a worker pool,
+// the chunk shader (day/night, seasons, snow cover, wetness, fog) and voxel raycasting.
+import * as THREE from 'three';
+import { fetchChunk } from './net.js';
+import { T, collisionBoxes, visualBoxes } from './shapes.js';
+import { hexToRgb } from './util.js';
+
+export const CS = 16, H = 128, VOL = CS * CS * H;
+const PAD = 8;
+const W = CS + 2 * PAD;
+
+export class ClientChunk {
+  constructor(cx, cz) {
+    this.cx = cx; this.cz = cz;
+    this.ids = null; this.meta = null; this.tiles = {};
+    this.version = 0;
+    this.light = null;
+    this.meshes = [];
+    this.dirty = false;
+    this.meshing = false;
+    this.meshedVersion = -1;
+    this.changeCounter = 0;
+    this.height = new Uint8Array(256);   // highest rain-blocking block + 1 per column
+    this.top = 0;
+  }
+  computeHeights() {
+    let top = 0;
+    for (let lx = 0; lx < 16; lx++) for (let lz = 0; lz < 16; lz++) {
+      const base = ((lx << 4) | lz) * H;
+      let hgt = 0;
+      for (let y = H - 1; y >= 0; y--) {
+        const id = this.ids[base + y];
+        if (id && (T.solid[id] || T.liquid[id] || T.leaves[id])) { hgt = y + 1; break; }
+      }
+      this.height[(lz << 4) | lx] = hgt;
+      if (hgt > top) top = hgt;
+    }
+    this.top = top;
+  }
+}
+
+// --------------------------------------------------------------------------- shader
+const VERT = /* glsl */`
+in vec4 aNor;
+in vec2 aUv;
+in float aLayer;
+in vec4 aTint;
+in vec4 aLight;
+uniform float uTime;
+uniform float uWind;
+uniform vec2 uWindDir;
+out vec3 vUv;
+out vec4 vTint;
+out vec3 vLight;
+out vec3 vNormal;
+out vec3 vWorld;
+out float vDist;
+flat out float vFlag;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  float flag = aTint.w;
+  if (flag == 2.0) {
+    float s = sin(uTime * 1.6 + wp.x * 0.6 + wp.z * 0.45 + wp.y * 0.3);
+    wp.xz += uWindDir * s * 0.035 * (0.4 + uWind);
+    wp.y += cos(uTime * 1.3 + wp.x * 0.8) * 0.01 * (0.4 + uWind);
+  } else if (flag == 4.0 || flag == 5.0 || flag == 7.0) {
+    float top = 1.0 - aUv.y / 16.0;
+    float s = sin(uTime * 2.1 + wp.x * 0.9 + wp.z * 0.7);
+    wp.xz += uWindDir * s * 0.09 * top * (0.3 + uWind);
+  } else if (flag == 3.0 && aNor.y > 0.5) {
+    wp.y += (sin(uTime * 1.3 + wp.x * 0.9) + cos(uTime * 1.07 + wp.z * 0.8)) * 0.025 * (0.6 + uWind) - 0.04;
+  }
+  vWorld = wp.xyz;
+  vec4 mv = viewMatrix * wp;
+  gl_Position = projectionMatrix * mv;
+  vDist = length(mv.xyz);
+  vUv = vec3(aUv / 16.0, aLayer);
+  vTint = aTint;
+  vLight = aLight.xyz;
+  vNormal = aNor.xyz;
+  vFlag = flag;
+}`;
+
+const FRAG = /* glsl */`
+precision highp float;
+precision highp sampler2DArray;
+uniform sampler2DArray uAtlas;
+uniform float uDaylight;
+uniform vec3 uSkyColor;
+uniform vec3 uTorchColor;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
+uniform float uSnow;
+uniform float uWet;
+uniform vec3 uGrass;
+uniform vec3 uLeaf;
+uniform float uAlphaTest;
+uniform float uMinLight;
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uFlash;
+uniform float uCut;
+in vec3 vUv;
+in vec4 vTint;
+in vec3 vLight;
+in vec3 vNormal;
+in vec3 vWorld;
+in float vDist;
+flat in float vFlag;
+out vec4 fragColor;
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+  if (vWorld.y > uCut) discard;
+  vec4 tex = texture(uAtlas, vUv);
+  float flag = vFlag;
+  if (flag == 3.0) {
+    // animated water: scroll two layers
+    vec4 t2 = texture(uAtlas, vec3(vUv.xy + vec2(uTime * 0.02, uTime * 0.013), vUv.z));
+    tex = mix(tex, t2, 0.5);
+  }
+  if (tex.a < uAlphaTest) discard;
+  vec3 col = tex.rgb;
+  if (flag == 1.0 || flag == 4.0) col *= uGrass * (0.92 + 0.16 * vnoise(vWorld.xz * 0.07));
+  else if (flag == 2.0) col *= uLeaf * (0.94 + 0.12 * vnoise(vWorld.xz * 0.11 + vWorld.y));
+  else if (flag == 5.0) { float wht = step(0.7, min(tex.r, min(tex.g, tex.b))); col = mix(col, vTint.rgb / 255.0, wht * 0.92); }
+  else if (flag == 7.0) col *= mix(vec3(1.0), uGrass, 0.35);
+  float sky = vLight.x / 240.0;
+  float blk = vLight.y / 240.0;
+  float ao = vLight.z / 3.0;
+  float skyF = pow(sky, 1.7);
+  float blkF = pow(blk, 1.5);
+  vec3 light = uSkyColor * skyF * uDaylight + uTorchColor * blkF * (1.0 - 0.45 * skyF * uDaylight);
+  light += vec3(uMinLight) * (0.35 + 0.65 * sky);
+  light += vec3(0.85, 0.9, 1.0) * uFlash * sky;
+  float dirShade = vNormal.y > 0.5 ? 1.0 : (vNormal.y < -0.5 ? 0.55 : (abs(vNormal.x) > 0.5 ? 0.76 : 0.88));
+  float sunF = max(0.0, dot(normalize(vNormal + vec3(0.0001)), uSunDir));
+  dirShade *= 0.9 + 0.2 * sunF * uDaylight * skyF;
+  float aoF = 0.5 + 0.5 * ao;
+  col *= light * dirShade * aoF;
+  if (uSnow > 0.001 && vNormal.y > 0.5 && sky > 0.93 && flag != 3.0) {
+    float n = vnoise(floor(vWorld.xz * 4.0) * 0.37) * 0.8 + vnoise(vWorld.xz * 0.15) * 0.4;
+    float cover = smoothstep(n - 0.12, n + 0.12, uSnow * 1.35);
+    col = mix(col, vec3(0.92, 0.95, 1.0) * (light * aoF), cover);
+  }
+  if (uWet > 0.001 && sky > 0.85 && flag != 3.0) {
+    col *= 1.0 - 0.3 * uWet;
+    if (vNormal.y > 0.5) col += vec3(0.06, 0.07, 0.09) * uWet * uDaylight * vnoise(vWorld.xz * 2.0 + uTime * 0.2);
+  }
+  if (flag == 6.0) col = max(col, tex.rgb * 0.92);
+  float alpha = tex.a;
+  if (flag == 3.0) {
+    float fres = clamp(1.0 - abs(vNormal.y) * 0.5, 0.0, 1.0);
+    col = mix(col, uSkyColor * uDaylight * 0.6 + vec3(0.02, 0.05, 0.1), 0.25);
+    col += vec3(0.25, 0.3, 0.35) * pow(sunF, 18.0) * uDaylight;
+    alpha = 0.72 + 0.15 * fres;
+  }
+  float fog = smoothstep(uFogNear, uFogFar, vDist);
+  col = mix(col, uFogColor, fog);
+  fragColor = vec4(col, alpha);
+}`;
+
+export function makeChunkMaterials(atlasTex) {
+  const shared = {
+    uAtlas: { value: atlasTex }, uDaylight: { value: 1 }, uSkyColor: { value: new THREE.Color(1, 1, 1) },
+    uTorchColor: { value: new THREE.Color(1.0, 0.78, 0.5) }, uFogColor: { value: new THREE.Color(0.6, 0.7, 0.8) },
+    uFogNear: { value: 60 }, uFogFar: { value: 110 }, uSnow: { value: 0 }, uWet: { value: 0 }, uGrass: { value: new THREE.Color(1, 1, 1) },
+    uLeaf: { value: new THREE.Color(1, 1, 1) }, uMinLight: { value: 0.05 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(1, 0) }, uFlash: { value: 0 }, uCut: { value: 9999 },
+  };
+  const mk = (alphaTest, transparent, side) => new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: VERT,
+    fragmentShader: FRAG,
+    uniforms: Object.assign({}, shared, { uAlphaTest: { value: alphaTest } }),
+    transparent,
+    depthWrite: !transparent,
+    side: side || THREE.FrontSide,
+  });
+  return { shared, opaque: mk(0.0, false), cutout: mk(0.5, false), blend: mk(0.02, true, THREE.DoubleSide) };
+}
+
+export function makeAtlas(tex) {
+  const t = new THREE.DataArrayTexture(tex.data, tex.size, tex.size, tex.count);
+  t.format = THREE.RGBAFormat;
+  t.type = THREE.UnsignedByteType;
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.NearestMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+}
+
+// --------------------------------------------------------------------------- world
+export class World {
+  constructor(game) {
+    this.game = game;
+    this.chunks = new Map();
+    this.loading = new Map();
+    this.viewDist = 7;
+    this.center = [0, 0];
+    this.workers = [];
+    this.jobs = [];
+    this.busy = 0;
+    this.group = new THREE.Group();
+    this.group.name = 'chunks';
+    this.materials = null;
+    this.stats = { meshed: 0, meshMs: 0, loaded: 0, faces: 0 };
+    this.listeners = [];
+    this.maxConcurrent = 6;
+  }
+
+  init(reg, tex, scene) {
+    this.reg = reg;
+    this.materials = makeChunkMaterials(makeAtlas(tex));
+    scene.add(this.group);
+    const n = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+    const faces = new Uint16Array(reg.blocks.length * 6);
+    const front = new Int32Array(reg.blocks.length).fill(-1);
+    const colors = reg.blocks.map((b) => b.color);
+    for (const b of reg.blocks) {
+      const t = b.tex || {};
+      const L = (name) => (tex.index.has(name) ? tex.index.get(name) : 0);
+      const all = t.all || t.side || t.top;
+      const top = t.top || all, bottom = t.bottom || t.all || t.top, side = t.side || t.all || t.top;
+      faces[b.id * 6] = L(bottom); faces[b.id * 6 + 1] = L(top);
+      for (let f = 2; f < 6; f++) faces[b.id * 6 + f] = L(side);
+      if (t.front) front[b.id] = L(t.front);
+    }
+    const blocks = reg.blocks.map((b) => ({ shape: b.shape, name: b.name, solid: b.solid, opaque: b.opaque, light: b.light, pass: b.pass,
+      replaceable: b.replaceable, climb: b.climb, tags: b.tags, tint: b.tint, station: b.station, furniture: b.furniture }));
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(new URL('./mesher_worker.js', import.meta.url), { type: 'module' });
+      w.onmessage = (ev) => this._onWorker(w, ev.data);
+      w.onerror = (e) => console.error('mesher worker', e.message || e);
+      w.postMessage({ type: 'init', blocks, faces, front, colors });
+      w.idle = true;
+      this.workers.push(w);
+    }
+  }
+
+  key(cx, cz) { return cx + ',' + cz; }
+  chunk(cx, cz) { return this.chunks.get(cx + ',' + cz); }
+
+  // -------------------------------------------------------------- block access
+  get(x, y, z) {
+    if (y < 0) return 1;
+    if (y >= H) return 0;
+    const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
+    if (!c || !c.ids) return -1;
+    return c.ids[((((x & 15) << 4) | (z & 15)) * H) + y];
+  }
+  getMeta(x, y, z) {
+    if (y < 0 || y >= H) return 0;
+    const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
+    if (!c || !c.ids) return 0;
+    return c.meta[((((x & 15) << 4) | (z & 15)) * H) + y];
+  }
+  getTile(x, y, z) {
+    const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
+    if (!c) return null;
+    return c.tiles[String(((((x & 15) << 4) | (z & 15)) * H) + y)] || null;
+  }
+  loadedAt(x, z) { const c = this.chunks.get((x >> 4) + ',' + (z >> 4)); return !!(c && c.ids); }
+  lightAt(x, y, z) {
+    // returns [sky 0..15, block 0..15]
+    x = Math.floor(x); y = Math.floor(y); z = Math.floor(z);
+    if (y >= H) return [15, 0];
+    if (y < 0) return [0, 0];
+    const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
+    if (!c || !c.light) return [15, 0];
+    const v = c.light[((((x & 15) << 4) | (z & 15)) * H) + y];
+    return [v >> 4, v & 15];
+  }
+  rainHeight(x, z) {
+    const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
+    if (!c || !c.ids) return 0;
+    return c.height[((z & 15) << 4) | (x & 15)];
+  }
+
+  set(x, y, z, id, meta, tile) {
+    if (y < 0 || y >= H) return;
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(cx + ',' + cz);
+    if (!c || !c.ids) return;
+    const i = ((((x & 15) << 4) | (z & 15)) * H) + y;
+    const old = c.ids[i];
+    c.ids[i] = id;
+    c.meta[i] = meta;
+    if (tile) {
+      if (tile.type === 'flower' && tile.color) tile.rgb = hexToRgb(tile.color);
+      c.tiles[String(i)] = tile;
+    } else if (c.tiles[String(i)] && old !== id) delete c.tiles[String(i)];
+    // keep the rain height map current
+    const col = ((z & 15) << 4) | (x & 15);
+    const blocks = (b) => b && (T.solid[b] || T.liquid[b] || T.leaves[b]);
+    if (blocks(id) && y + 1 > c.height[col]) c.height[col] = y + 1;
+    else if (!blocks(id) && y + 1 === c.height[col]) {
+      let hgt = 0;
+      const base = ((((x & 15) << 4) | (z & 15)) * H);
+      for (let yy = y; yy >= 0; yy--) if (blocks(c.ids[base + yy])) { hgt = yy + 1; break; }
+      c.height[col] = hgt;
+    }
+    c.changeCounter++;
+    // remesh this chunk and neighbours that see the change (faces at borders, light within PAD)
+    const lightChange = T.light[id] !== T.light[old] || T.opaque[id] !== T.opaque[old];
+    const reach = lightChange ? PAD : 1;
+    const lx = x & 15, lz = z & 15;
+    this._markDirty(c, true);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      const nearX = dx === 0 || (dx < 0 ? lx < reach : lx > 15 - reach);
+      const nearZ = dz === 0 || (dz < 0 ? lz < reach : lz > 15 - reach);
+      if (nearX && nearZ) {
+        const n = this.chunks.get((cx + dx) + ',' + (cz + dz));
+        if (n && n.ids) this._markDirty(n, true);
+      }
+    }
+    for (const fn of this.listeners) fn(x, y, z, id, meta, old);
+  }
+
+  // -------------------------------------------------------------- streaming
+  setCenter(x, z) {
+    this.center = [Math.floor(x) >> 4, Math.floor(z) >> 4];
+  }
+
+  update() {
+    const [ccx, ccz] = this.center;
+    const R = this.viewDist + 1;
+    // queue loads in a spiral order (nearest first)
+    if (this.loading.size < this.maxConcurrent) {
+      const want = [];
+      for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
+        if (dx * dx + dz * dz > (R + 0.5) * (R + 0.5)) continue;
+        const k = (ccx + dx) + ',' + (ccz + dz);
+        if (this.chunks.has(k) || this.loading.has(k)) continue;
+        want.push([dx * dx + dz * dz, ccx + dx, ccz + dz]);
+      }
+      want.sort((a, b) => a[0] - b[0]);
+      for (const [, cx, cz] of want) {
+        if (this.loading.size >= this.maxConcurrent) break;
+        this._load(cx, cz);
+      }
+    }
+    // unload far chunks
+    for (const [k, c] of this.chunks) {
+      const dx = c.cx - ccx, dz = c.cz - ccz;
+      if (dx * dx + dz * dz > (R + 2.5) * (R + 2.5)) this._unload(k, c);
+    }
+    this._schedule();
+  }
+
+  async _load(cx, cz) {
+    const k = this.key(cx, cz);
+    const ctl = new AbortController();
+    this.loading.set(k, ctl);
+    try {
+      let buf = null;
+      for (let attempt = 0; attempt < 40 && !buf; attempt++) {
+        buf = await fetchChunk(cx, cz, ctl.signal);
+        if (!buf) await new Promise((r) => setTimeout(r, 150));
+        const [ccx, ccz] = this.center;
+        if ((cx - ccx) ** 2 + (cz - ccz) ** 2 > (this.viewDist + 4) ** 2) break;
+      }
+      if (buf) this._ingest(cx, cz, buf);
+    } catch (e) {
+      if (e.name !== 'AbortError') console.warn('chunk', cx, cz, e.message);
+    } finally {
+      this.loading.delete(k);
+    }
+  }
+
+  _ingest(cx, cz, buf) {
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    if (magic !== 'SWC1') return;
+    const rcx = dv.getInt32(4, true), rcz = dv.getInt32(8, true), version = dv.getUint32(12, true), tl = dv.getUint32(16, true);
+    const off = 20;
+    const k = this.key(rcx, rcz);
+    let c = this.chunks.get(k);
+    if (!c) { c = new ClientChunk(rcx, rcz); this.chunks.set(k, c); }
+    c.ids = new Uint16Array(buf.slice(off, off + VOL * 2));
+    c.meta = new Uint8Array(buf.slice(off + VOL * 2, off + VOL * 3));
+    try {
+      const tj = new TextDecoder().decode(new Uint8Array(buf, off + VOL * 3, tl));
+      c.tiles = tl ? JSON.parse(tj) : {};
+    } catch (e) { c.tiles = {}; }
+    for (const key in c.tiles) { const t = c.tiles[key]; if (t.type === 'flower' && t.color) t.rgb = hexToRgb(t.color); }
+    c.version = version;
+    c.computeHeights();
+    this.stats.loaded++;
+    this._markDirty(c, false);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      const n = this.chunks.get((rcx + dx) + ',' + (rcz + dz));
+      if (n && n.ids) this._markDirty(n, false);
+    }
+    this.game.emit && this.game.emit('chunk', c);
+  }
+
+  _unload(k, c) {
+    for (const m of c.meshes) { this.group.remove(m); m.geometry.dispose(); }
+    c.meshes = [];
+    this.chunks.delete(k);
+  }
+
+  _markDirty(c, urgent) {
+    c.dirty = true;
+    if (urgent) c.urgent = true;
+  }
+
+  _neighboursReady(c) {
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const n = this.chunks.get((c.cx + dx) + ',' + (c.cz + dz));
+      if (!n || !n.ids) return false;
+    }
+    return true;
+  }
+
+  _schedule() {
+    const idle = this.workers.filter((w) => w.idle);
+    if (!idle.length) return;
+    const [ccx, ccz] = this.center;
+    const cands = [];
+    for (const c of this.chunks.values()) {
+      if (!c.dirty || c.meshing || !c.ids) continue;
+      const d = (c.cx - ccx) ** 2 + (c.cz - ccz) ** 2;
+      if (d > (this.viewDist + 0.5) ** 2) continue;
+      if (!this._neighboursReady(c)) continue;
+      cands.push([c.urgent ? -1 : d, c]);
+    }
+    cands.sort((a, b) => a[0] - b[0]);
+    for (const [, c] of cands) {
+      const w = idle.pop();
+      if (!w) break;
+      this._dispatch(w, c);
+    }
+  }
+
+  _dispatch(w, c) {
+    const ids = new Uint16Array(W * W * H), meta = new Uint8Array(W * W * H);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const n = this.chunks.get((c.cx + dx) + ',' + (c.cz + dz));
+      if (!n || !n.ids) continue;
+      // overlap of neighbour columns with the padded window
+      const ax = dx < 0 ? 16 - PAD : 0, bx = dx > 0 ? PAD : 16;
+      const az = dz < 0 ? 16 - PAD : 0, bz = dz > 0 ? PAD : 16;
+      for (let lx = ax; lx < bx; lx++) for (let lz = az; lz < bz; lz++) {
+        const px = lx + dx * 16 + PAD, pz = lz + dz * 16 + PAD;
+        const src = ((lx << 4) | lz) * H, dst = (px * W + pz) * H;
+        ids.set(n.ids.subarray(src, src + H), dst);
+        meta.set(n.meta.subarray(src, src + H), dst);
+      }
+    }
+    const tiles = {};
+    for (const k in c.tiles) { const t = c.tiles[k]; if (t.type === 'flower' && t.rgb) tiles[k] = t.rgb; }
+    c.meshing = true;
+    c.dirty = false;
+    c.urgent = false;
+    c.jobCounter = c.changeCounter;
+    w.idle = false;
+    w.job = { c, t0: performance.now() };
+    w.postMessage({ type: 'mesh', key: this.key(c.cx, c.cz), cx: c.cx, cz: c.cz, pad: PAD, ids, meta, tiles, version: c.changeCounter },
+      [ids.buffer, meta.buffer]);
+  }
+
+  _onWorker(w, m) {
+    if (m.type === 'ready') return;
+    const job = w.job;
+    w.idle = true;
+    w.job = null;
+    if (m.type === 'error') {
+      console.error('mesh error', m.key, m.error);
+      if (job) job.c.meshing = false;
+      this._schedule();
+      return;
+    }
+    const c = this.chunks.get(m.key);
+    if (job) {
+      this.stats.meshMs = this.stats.meshMs * 0.9 + (performance.now() - job.t0) * 0.1;
+      job.c.meshing = false;
+    }
+    if (!c) { this._schedule(); return; }
+    this.stats.meshed++;
+    c.light = m.light;
+    for (const mesh of c.meshes) { this.group.remove(mesh); mesh.geometry.dispose(); }
+    c.meshes = [];
+    let faces = 0;
+    for (const pass of ['opaque', 'cutout', 'blend']) {
+      const d = m[pass];
+      if (!d) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3));
+      g.setAttribute('aNor', new THREE.BufferAttribute(d.nor, 4));
+      g.setAttribute('aUv', new THREE.BufferAttribute(d.uv, 2));
+      g.setAttribute('aLayer', new THREE.BufferAttribute(d.layer, 1));
+      g.setAttribute('aTint', new THREE.BufferAttribute(d.tint, 4));
+      g.setAttribute('aLight', new THREE.BufferAttribute(d.light, 4));
+      g.setIndex(new THREE.BufferAttribute(d.idx, 1));
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(128, 1024, 128), 1100);
+      g.boundingBox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(256, 2048, 256));
+      const mesh = new THREE.Mesh(g, this.materials[pass]);
+      mesh.position.set(c.cx * 16, 0, c.cz * 16);
+      mesh.scale.set(1 / 16, 1 / 16, 1 / 16);
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      mesh.renderOrder = pass === 'blend' ? 10 : 0;
+      mesh.userData.chunk = c;
+      faces += d.idx.length / 6;
+      this.group.add(mesh);
+      c.meshes.push(mesh);
+    }
+    c.faces = faces;
+    if (c.changeCounter !== m.version) c.dirty = true;
+    this._schedule();
+  }
+
+  meshedCount() { let n = 0; for (const c of this.chunks.values()) if (c.meshes.length) n++; return n; }
+
+  readyAround(x, z, r = 1) {
+    const cx = Math.floor(x) >> 4, cz = Math.floor(z) >> 4;
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+      const c = this.chunks.get((cx + dx) + ',' + (cz + dz));
+      if (!c || !c.ids) return false;
+    }
+    return true;
+  }
+
+  // -------------------------------------------------------------- raycast against block shapes
+  raycast(origin, dir, maxDist, opts = {}) {
+    // Amanatides & Woo traversal, then exact box test inside each candidate cell
+    let x = Math.floor(origin.x), y = Math.floor(origin.y), z = Math.floor(origin.z);
+    const sx = Math.sign(dir.x), sy = Math.sign(dir.y), sz = Math.sign(dir.z);
+    const tdx = sx ? Math.abs(1 / dir.x) : Infinity, tdy = sy ? Math.abs(1 / dir.y) : Infinity, tdz = sz ? Math.abs(1 / dir.z) : Infinity;
+    let tmx = sx > 0 ? (x + 1 - origin.x) * tdx : sx < 0 ? (origin.x - x) * tdx : Infinity;
+    let tmy = sy > 0 ? (y + 1 - origin.y) * tdy : sy < 0 ? (origin.y - y) * tdy : Infinity;
+    let tmz = sz > 0 ? (z + 1 - origin.z) * tdz : sz < 0 ? (origin.z - z) * tdz : Infinity;
+    let t = 0;
+    for (let i = 0; i < 256 && t <= maxDist; i++) {
+      const id = this.get(x, y, z);
+      if (id > 0 && !(opts.ignoreLiquid !== false && T.liquid[id]) && !(opts.skip && opts.skip(id))) {
+        const hit = this._hitCell(x, y, z, id, origin, dir, maxDist);
+        if (hit) return hit;
+      } else if (id > 0 && T.liquid[id] && opts.liquids) {
+        return { x, y, z, id, meta: this.getMeta(x, y, z), t, face: 1, point: [origin.x + dir.x * t, origin.y + dir.y * t, origin.z + dir.z * t] };
+      }
+      if (tmx < tmy && tmx < tmz) { x += sx; t = tmx; tmx += tdx; }
+      else if (tmy < tmz) { y += sy; t = tmy; tmy += tdy; }
+      else { z += sz; t = tmz; tmz += tdz; }
+    }
+    return null;
+  }
+
+  shapeBoxes(x, y, z, id, meta) {
+    const nb = T.fenceLike[id] ? (dx, dz) => Math.max(0, this.get(x + dx, y, z + dz)) : null;
+    let boxes = visualBoxes(id, meta, nb);
+    if (boxes === null || !boxes || !boxes.length) {
+      const sh = T.shape[id];
+      if (sh === 'cross' || sh === 'crop') boxes = [[0.15, 0, 0.15, 0.85, sh === 'crop' ? 0.3 + 0.7 * ((meta & 7) / 7) : 0.85, 0.85]];
+      else if (sh === 'torch') boxes = [[0.3, 0, 0.3, 0.7, 0.75, 0.7]];
+      else if (sh === 'liquid') boxes = [[0, 0, 0, 1, 0.875, 1]];
+      else boxes = collisionBoxes(id, meta, nb);
+      if (!boxes.length) boxes = [[0, 0, 0, 1, 1, 1]];
+    }
+    return boxes;
+  }
+
+  _hitCell(x, y, z, id, o, d, maxDist) {
+    const meta = this.getMeta(x, y, z);
+    const boxes = this.shapeBoxes(x, y, z, id, meta);
+    let best = null;
+    for (const b of boxes) {
+      const r = rayBox(o, d, x + b[0], y + b[1], z + b[2], x + b[3], y + b[4], z + b[5]);
+      if (r && r.t <= maxDist && (!best || r.t < best.t)) best = r;
+    }
+    if (!best) return null;
+    return { x, y, z, id, meta, t: best.t, face: best.face, point: [o.x + d.x * best.t, o.y + d.y * best.t, o.z + d.z * best.t] };
+  }
+}
+
+// slab test; face: 0 bottom,1 top,2 north,3 south,4 west,5 east (server convention)
+export function rayBox(o, d, x0, y0, z0, x1, y1, z1) {
+  let tmin = -Infinity, tmax = Infinity, face = -1;
+  const axes = [[o.x, d.x, x0, x1, 4, 5], [o.y, d.y, y0, y1, 0, 1], [o.z, d.z, z0, z1, 2, 3]];
+  for (const [oo, dd, a, b, fn, fp] of axes) {
+    if (Math.abs(dd) < 1e-9) { if (oo < a || oo > b) return null; continue; }
+    let t1 = (a - oo) / dd, t2 = (b - oo) / dd, f1 = fn, f2 = fp;
+    if (t1 > t2) { [t1, t2] = [t2, t1]; [f1, f2] = [f2, f1]; }
+    if (t1 > tmin) { tmin = t1; face = f1; }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+  if (tmax < 0) return null;
+  return { t: Math.max(0, tmin), face };
+}
