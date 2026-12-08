@@ -16,6 +16,7 @@ from ..life.body import Body
 from ..life.genome import random_animal, animal_phenotype, Genome
 from ..items import items as I
 from ..ai import nav
+from ..ai import perception as P
 
 _ids = itertools.count(1)
 
@@ -292,15 +293,25 @@ class CreatureManager:
             return
         if c.temper in ("hostile", "undead") or (c.temper == "predator" and (s.clock.is_night() or c.body.hunger > 0.5)):
             best = None
+            night = s.clock.is_night()
             for tid, pos, alive in self._targets(c):
                 if not alive:
                     continue
                 d = math.dist(pos, c.pos)
                 if d < (24 if c.temper != "predator" else 14) and (best is None or d < best[0]):
+                    # the things of the night keep out of the light: whoever stands by a lamp, a torch or a lit
+                    # window at night is left alone (lit town streets and homes are safe)
+                    if night and c.temper in ("hostile", "undead"):
+                        if not hasattr(self, "_light_cache") or self._light_t != s.tick_n // 40:
+                            self._light_cache, self._light_t = {}, s.tick_n // 40
+                        if P.light_at(s.world, pos, s.clock.daylight(), self._light_cache) >= 0.45:
+                            continue
                     best = (d, tid)
             if best:
                 c.state, c.target = "hunt", best[1]
                 return
+            if c.state == "hunt":
+                c.state, c.target = "wander", None          # the quarry got away (or into the light)
         if c.temper == "prey":
             for tid, pos, alive in self._targets(c):
                 d = math.dist(pos, c.pos)

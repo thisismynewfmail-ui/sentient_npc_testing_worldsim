@@ -22,8 +22,9 @@ from .mind import Mind
 YEAR = 1200.0 * 36  # seconds per in-game year (20 min days, 36 days a year)
 
 HAIR_STYLES = {
-    "f": {"short": ["pixie", "bob", "short_waves"], "medium": ["shoulder", "layered", "ponytail", "braid"],
-          "long": ["long_straight", "long_waves", "twin_braids", "high_ponytail", "bun", "updo"]},
+    "f": {"short": ["pixie", "bob", "short_waves"],
+          "medium": ["shoulder", "layered", "ponytail", "braid", "side_ponytail", "bun_sticks", "messy_bun"],
+          "long": ["long_straight", "long_waves", "hime", "twin_braids", "twin_tails", "high_ponytail", "space_buns", "bun", "updo"]},
     "m": {"short": ["buzz", "crew", "side_part", "messy", "slick_back", "undercut"], "medium": ["shaggy", "swept", "curly_top"],
           "long": ["long_tied", "long_loose", "warrior_braid"]},
 }
@@ -40,7 +41,9 @@ def choose_hair(rng, sex, tags, culture, age, phen):
         elif tags.get("formal", 0) > 0.5 or tags.get("aristocratic", 0) > 0.5:
             style = rng.choice(["updo", "bun", "long_waves"])
         elif tags.get("rebellious", 0) > 0.5:
-            style = rng.choice(["pixie", "bob", "short_waves"])
+            style = rng.choice(["pixie", "bob", "short_waves", "bun_sticks"])
+        elif age < 13 and rng.random() < 0.45:
+            style = rng.choice(["twin_tails", "twin_braids", "ponytail", "space_buns", "bob"])
         else:
             style = rng.choice(HAIR_STYLES["f"][length])
         facial = "none"
@@ -226,7 +229,7 @@ class NPC:
         return {"sex": p["sex"], "age": round(self.age, 1), "h": p["height"], "w": p["weight"], "fat": p["body_fat"],
                 "build": p["build"], "skin": p["skin"], "eye": p["eye"], "hair": p["hair"], "hairtex": p["hair_texture"],
                 "hairstyle": self.d.get("hair", {}), "face": p["face"], "traits": p["traits"], "outfit": self.outfit,
-                "makeup": self.d.get("makeup"), "seed": hash64(self.id) % 100000}
+                "makeup": self.d.get("makeup"), "seed": hash64(self.id) % 100000, "form": p.get("form")}
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +296,7 @@ def make_npc(rng, nid, town, hist, sex=None, age=None, last=None, profession=Non
          "born_t": born_t if born_t is not None else -age * YEAR, "created_t": 0.0}
     d["makeup"] = (sex == "f" and age > 15 and (tags.get("flashy", 0) + tags.get("elegant", 0) + tags.get("trendy", 0)) > 0.6 and rng.random() < 0.7)
     # wardrobe and current outfit chosen by persona, profession, culture and class
-    wardrobe = C.wardrobe_for(rng, sex, tags, profession, culture, wt)
+    wardrobe = C.wardrobe_for(rng, sex, tags, profession, culture, wt, age=age)
     d["wardrobe"] = wardrobe
     d["outfit"] = wardrobe["casual"]
     inv = Inventory(24)

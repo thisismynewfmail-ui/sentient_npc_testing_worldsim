@@ -92,6 +92,14 @@ class Interact:
     def _reach(self, x, y, z, r=6.5):
         return self.s._reach_ok(x, y, z, r)
 
+    def _beside(self, x, y, z):
+        """Standing right next to a block (beside it or diagonally, at about its level): needed to open a chest,
+        work a profession block, lie in a bed or sit, drink from a well..."""
+        p = self.s.player.pos
+        dx = max(x - p[0], 0.0, p[0] - (x + 1))
+        dz = max(z - p[2], 0.0, p[2] - (z + 1))
+        return math.hypot(dx, dz) <= 1.45 and p[1] - 2.2 <= y <= p[1] + 2.6
+
     def _owner_name(self, owner):
         if owner in (None, ""):
             return None
@@ -267,6 +275,12 @@ class Interact:
         sh = SHAPE[bid]
         name = B.BLOCKS[bid]["name"]
         furn = B.FURNITURE[bid]
+        close_use = B.IS_STATION[bid] or B.CONTAINER[bid] or sh == "bed" or furn in ("seat", "water_source", "sink", "toilet", "bath", "keg",
+                                                                                      "terminal", "vendor", "register", "bookshelf", "lectern") \
+            or sh in SEAT_H or name in ("well", "fountain", "exchange_terminal", "book_pile")
+        if close_use and not self._beside(x, y, z):
+            self._notify(conn, "info", "Step up to the %s to use it." % B.BLOCKS[bid]["label"].lower())
+            return
         # a block-placing item in hand with sneak held places instead of using (handled by the client); here: use
         if sh == "door":
             return self._toggle_door(x, y, z, bid, meta)

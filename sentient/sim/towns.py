@@ -19,6 +19,7 @@ import os
 import random
 import threading
 import time
+from collections import deque
 
 from ..core.rng import hash64, clamp
 from ..world import blocks as B
@@ -26,6 +27,7 @@ from ..build.city_engine import plan_town, plot_blueprint, STORES, TownPlanner
 from ..build.blueprint import rotate_xz, rotate_meta
 from ..build.aesthetics import Aesthetics
 from ..world.chunk import CS
+from ..ai import nav
 
 RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
 
@@ -301,6 +303,156 @@ class TownRegistry:
                     a["owner"] = npc_id
                     return a
         return None
+
+    # ------------------------------------------------------------------ profession blocks make stores
+    # A building with a door and a profession block in it IS that kind of store.  Putting a butcher's block into
+    # a house (or into a room someone built themselves: walls, a roof and a door) opens a butchery there, run by
+    # someone from the town who needs work; taking the last such block out closes the store again.
+    def station_store(self, station):
+        for key, info in STORES.items():
+            if station in info["stations"]:
+                return key, info["label"]
+        return None, None
+
+    def store_stations(self, e):
+        info = STORES.get(e.get("store")) if e.get("store") else None
+        return [a for a in e.get("anchors", []) if a["k"] == "station" and (info is None or a.get("station") in info["stations"])]
+
+    def on_block_placed(self, x, y, z, bid, meta, actor):
+        if not B.IS_STATION[bid]:
+            return
+        station = B.block_name(bid)
+        e = self.building_at(x, z)
+        if e is not None and not (e.get("status") == "built" and e.get("y", y) - 4 <= y <= e.get("y", y) + 60):
+            e = None
+        by_player = bool(actor and actor[0] == "player")
+        if e is None:
+            e = self._room_building(x, y, z)
+            if e is None:
+                if by_player:
+                    self.s.notify("info", "A profession block opens a store only inside a building: walls, a roof and a door.")
+                return
+        a = {"k": "station", "p": [x, y, z], "f": meta & 3, "station": station, "owner": actor[1] if by_player else None, "placed": True}
+        stand = self._stand_beside(x, y, z, meta)
+        if stand:
+            a["s"] = stand
+        had = self.store_stations(e) if e.get("store") else []
+        e["anchors"].append(a)
+        store, label = self.station_store(station)
+        if store and not had and e.get("store") != store:
+            e["store"] = store
+            e["label"] = label
+            e["dynamic_store"] = True
+            if not e.get("name") or e.get("kind") in ("house", "shack", "farmhouse", "custom", "lot"):
+                e["name"] = label
+            self.s.economy.forget_store(e["key"])
+            t = self.town(e["key"].split(":")[0])
+            self.s.notify("town", "%s in %s is now a %s." % ("The building" if e.get("kind") != "custom" else "Your room",
+                                                             t["name"] if t else "the wilds", label.lower()))
+        if a["owner"] is None:
+            self.s.npcs.staff_station(e, a)
+
+    def on_block_broken(self, x, y, z, bid, meta, tile, cause):
+        if not B.IS_STATION[bid]:
+            return
+        e = self.building_at(x, z)
+        if e is None:
+            return
+        gone = [a for a in e.get("anchors", []) if a["k"] == "station" and list(a["p"]) == [x, y, z]]
+        for a in gone:
+            e["anchors"].remove(a)
+            if a.get("owner"):
+                self.s.npcs.lose_station(a["owner"], e["key"], a)
+        if gone and e.get("store") and not self.store_stations(e):
+            label = e.get("label") or e["store"]
+            e["store"] = None
+            e["label"] = None
+            e.pop("dynamic_store", None)
+            self.s.economy.forget_store(e["key"])
+            self.s.notify("town", "The %s has closed: its %s is gone." % (label.lower(), B.BLOCKS[bid]["label"].lower()))
+
+    def _stand_beside(self, x, y, z, meta):
+        """Where a worker stands to use a block: the cell in front of it if a person fits there, else any side."""
+        w = self.s.world
+        f = meta & 3
+        order = [f, (f + 2) & 3, (f + 1) & 3, (f + 3) & 3]
+        for yy in (y, y - 1, y + 1):              # on the same floor first, never up on the furniture if avoidable
+            for d in order:
+                dx, dz = B.DIRS[d]
+                if nav.node_ok(w, x + dx, yy, z + dz):
+                    return [x + dx, yy, z + dz]
+        return None
+
+    def _room_building(self, x, y, z, limit=14, max_cells=420):
+        """A room someone built: the floor around a block enclosed by walls with a roof over it and at least one
+        door.  Registered as a small building of the nearest town."""
+        w = self.s.world
+        starts = []
+        for dx, dz in B.DIRS:
+            for yy in (y, y - 1, y + 1):
+                if nav.node_ok(w, x + dx, yy, z + dz):
+                    starts.append((x + dx, yy, z + dz))
+                    break
+        if not starts:
+            return None
+        seen = set(starts)
+        q = deque(starts)
+        doors = set()
+        while q:
+            cx, cy, cz = q.popleft()
+            if len(seen) > max_cells or abs(cx - x) > limit or abs(cz - z) > limit:
+                return None                       # not closed in
+            roofed = False
+            for yy in range(cy + 2, cy + 9):
+                b = w.get(cx, yy, cz)
+                if b and B.SOLID[b]:
+                    roofed = True
+                    break
+            if not roofed:
+                return None
+            for dx, dz in B.DIRS:
+                nx, nz = cx + dx, cz + dz
+                b = w.get(nx, cy, nz)
+                if b and B.SHAPE[b] == "door":
+                    doors.add((nx, cy, nz))
+                    continue
+                for ny in (cy, cy + 1, cy - 1):
+                    c = (nx, ny, nz)
+                    if c in seen:
+                        break
+                    if nav.node_ok(w, nx, ny, nz):
+                        seen.add(c)
+                        q.append(c)
+                        break
+        if not doors:
+            return None
+        xs = [c[0] for c in seen]
+        zs = [c[2] for c in seen]
+        fy = min(c[1] for c in seen)
+        t = self.town_at(x, z)
+        if t is None:
+            t = min((tt for tt in self.s.towns if not tt["destroyed"]), key=lambda tt: math.hypot(tt["x"] - x, tt["z"] - z), default=None)
+        if t is None:
+            return None
+        tid = t["id"]
+        lst = self.buildings.setdefault(tid, [])
+        n = 1 + sum(1 for b in lst if b.get("player_room"))
+        key = "%s:r%d" % (tid, n)
+        while key in self.by_key:
+            n += 1
+            key = "%s:r%d" % (tid, n)
+        x0, x1, z0, z1 = min(xs) - 1, max(xs) + 1, min(zs) - 1, max(zs) + 1
+        e = {"key": key, "kind": "custom", "store": None, "label": None, "name": None, "district": "custom", "tier": 1, "rot": 0,
+             "x0": x0, "z0": z0, "x1": x1, "z1": z1, "y": fy - 1, "owner_family": None, "status": "built", "owner": None,
+             "residents": [], "anchors": [{"k": "door", "p": list(d), "main": i == 0} for i, d in enumerate(sorted(doors))],
+             "rooms": [{"n": "shop", "x0": min(xs), "z0": min(zs), "x1": max(xs), "z1": max(zs), "y": fy, "priv": "public"}],
+             "beauty": 0.0, "value": 40.0 + len(seen) * 2.0, "player_room": True}
+        lst.append(e)
+        self.by_key[key] = e
+        for gx in range(x0 // 32, x1 // 32 + 1):
+            for gz in range(z0 // 32, z1 // 32 + 1):
+                self.grid.setdefault((gx, gz), []).append(key)
+        return e
 
     def free_beds(self, e):
         used = {r for r in e.get("bed_owner", {}).values()}

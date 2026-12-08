@@ -79,6 +79,9 @@ export class Entities {
     this.speech.set(id, { text, until: performance.now() / 1000 + Math.min(9, 2.5 + text.length * 0.06), name });
   }
 
+  // rebuild every person (e.g. after the Skinnier display option changes)
+  rebuildAll() { for (const e of this.map.values()) if (e.last && e.last.type === 'npc') this._rebuild(e); }
+
   _rebuild(e) {
     if (e.model) { e.model.dispose(); e.model = null; }
     this._ensureModel(e);

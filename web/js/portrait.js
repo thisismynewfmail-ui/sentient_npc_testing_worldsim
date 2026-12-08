@@ -67,10 +67,10 @@ export class Portrait {
     if (this.model) {
       const H = this.model.dims.H;
       const bust = this.mode === 'bust';
-      const ty = bust ? H * 0.86 : H * 0.52;
-      const dist = bust ? H * 0.95 : H * 2.55;
-      this.camera.position.set(0, ty + (bust ? 0.02 : 0.05), dist);
-      this.camera.lookAt(0, ty, 0);
+      const ty = bust ? H * 0.85 : H * 0.53;
+      const dist = bust ? H * 1.6 : H * 2.55;
+      if (this.mode === 'top') { this.camera.position.set(0, H * 1.9, H * 0.9); this.camera.lookAt(0, 0.15, 0); }      // looking down at someone lying
+      else { this.camera.position.set(0, ty + (bust ? 0.02 : 0.05), dist); this.camera.lookAt(0, ty, 0); }
       this.model.group.rotation.y = Math.PI + this.spin;     // face the camera (+z)
       // the person looks at the mouse (or at the viewer)
       const look = this.mouse ? [this.mouse[0] * 1.2, ty + this.mouse[1] * 0.8, dist] : [0, ty + 0.05, dist];

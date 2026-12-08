@@ -147,6 +147,8 @@ def derive_tags(rng, temper, culture, wealth_tier, profession=None, age=30, sex=
         tags["teen"] = 1.0
     elif age > 64:
         tags["elderly"] = 1.0
+    if age < 18:
+        tags.pop("flirtatious", None)        # never a trait of children
     return {k: round(v, 3) for k, v in tags.items() if v > 0.04}
 
 

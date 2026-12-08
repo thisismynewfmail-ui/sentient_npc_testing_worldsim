@@ -57,6 +57,8 @@ for i in range(4):
     HUMAN_LOCI.append(L("build%d" % i, "additive", 4 + i % 2, _add(0.45)))
 for i in range(3):
     HUMAN_LOCI.append(L("fat%d" % i, "additive", 5, _add(0.45)))
+for i in range(2):
+    HUMAN_LOCI.append(L("frame%d" % i, "additive", 4 + i, _add(0.45)))     # body form: classic, slim, skinny
 for i in range(6):
     HUMAN_LOCI.append(L("mel%d" % i, "additive", 6 + i % 3, _anc_add("melanin", 0.3)))
 HUMAN_LOCI += [
@@ -288,6 +290,13 @@ def human_phenotype(g, age=30.0, diet=0.6, wealth=0.5, activity=0.5):
     bald = 0.0
     if sex == "m" and age > 22:
         bald = clamp((g.additive("bald") + 0.3) * (age - 22) / 40.0)
+    # body form, like the skin models: classic (broad arms), slim (3 px arms, the "thin" model), skinny.
+    # Most women are slim, most men classic; heavier bodies lean classic.  Inherited through the frame loci.
+    frame = g.additive("frame")
+    if sex == "f":
+        form = "classic" if frame < -0.15 or body_fat > 0.38 else "skinny" if frame > 0.19 and body_fat < 0.3 else "slim"
+    else:
+        form = "skinny" if frame > 0.37 and body_fat < 0.22 else "slim" if frame > 0.12 and body_fat < 0.3 else "classic"
     face = {k: round(clamp(g.additive("f_" + k), -1.5, 1.5), 3) for k in FACE}
     if sex == "f":
         face["hips"] = round(face["hips"] + 0.5, 3)
@@ -316,7 +325,7 @@ def human_phenotype(g, age=30.0, diet=0.6, wealth=0.5, activity=0.5):
             "build": round(build, 3), "skin": "#%02x%02x%02x" % skin, "skin_l": round(skin_l, 3), "eye": eye_hex, "eye_name": eye_name,
             "hair": "#%02x%02x%02x" % hair, "hair_name": hair_name, "hair_texture": texture,
             "hair_thick": round(clamp(0.5 + g.additive("hairthick") * 0.5), 3), "bald": round(bald, 3), "face": face,
-            "temper": temper, "health": health, "traits": traits, "adult": round(adult, 3)}
+            "temper": temper, "health": health, "traits": traits, "adult": round(adult, 3), "form": form, "frame": round(frame, 3)}
 
 
 # ---------------------------------------------------------------------------

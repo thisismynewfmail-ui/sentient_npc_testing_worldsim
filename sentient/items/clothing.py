@@ -33,6 +33,11 @@ PALETTES = {
     "white": ["#f4f4f0", "#e8e4dc", "#f0f0f8"],
     "denim": ["#2a4a7a", "#3a5a8a", "#1a2a4a", "#5a7aa0"],
     "skin_tone": ["#e8c8a8", "#c89878", "#a07050", "#6a4a30"],
+    "straw": ["#d8b878", "#c8a868", "#e0c890"],
+    "frog": ["#7ac08a", "#6aae78", "#88c898"],
+    "fox": ["#f08a3a", "#e8782a"],
+    "bunny": ["#f6f2f4", "#f4dce8"],
+    "bear": ["#8a6040", "#7a5232"],
 }
 
 
@@ -70,7 +75,7 @@ CLOTHES = {
     "tank_undershirt": G("Ribbed Undershirt", "inner_top", "m", ["rough", "practical"], cover=TOP, shape={"kind": "tank", "neck": "scoop"},
                          pal="white"),
     "bra": G("Bra", "inner_top", "f", ["plain", "practical"], cover=("chest",), shape={"kind": "bra", "straps": True},
-             pal="skin_tone"),
+             pal="pastel"),
     "lace_bra": G("Lace Bra", "inner_top", "f", ["flirtatious", "flashy", "romantic"], wealth=(1, 4), cover=("chest",),
                   shape={"kind": "bra", "straps": True, "lace": True}, pal="rich"),
     "sports_bra": G("Sports Bra", "inner_top", "f", ["sporty", "active", "modern"], cultures=("meridian", "iron", "sun"),
@@ -172,12 +177,25 @@ CLOTHES = {
     "athletic_top": G("Athletic Top", "outer_top", "f", ["sporty", "active", "preppy", "trendy"], cultures=("meridian",), wealth=(1, 4),
                       cover=TOP + ("upper_arms",), shape={"kind": "tee", "sleeve": "short", "neck": "scoop", "fit": "tight",
                                                          "length": "waist"}, pal="pastel"),
+    "crop_hoodie": G("Cropped Hoodie", "outer_top", "f", ["rebellious", "trendy", "casual"], cultures=("meridian", "iron", "ashen"),
+                     cover=("chest", "back", "upper_arms", "forearms"), warmth=0.4,
+                     shape={"kind": "sweater", "sleeve": "long", "neck": "hood", "length": "crop"}, pal="dark"),
+    "frilly_blouse": G("Frilly Blouse", "outer_top", "f", ["romantic", "modest", "kind", "gentle", "quaint"],
+                       cultures=("hearth", "aurelian", "meridian", "verdant"), cover=T_SHORT,
+                       shape={"kind": "shirt", "sleeve": "puff", "neck": "ruffle", "length": "waist", "bow": True}, pal="white"),
+    "oversized_sweater": G("Oversized Sweater", "outer_top", "f", ["comfortable", "shy", "gentle", "cozy"],
+                           cultures=("meridian", "frost", "hearth", "iron"), cover=T_LONG + ("pelvis",), warmth=0.75,
+                           shape={"kind": "sweater", "sleeve": "long", "neck": "crew", "length": "hip"}, pattern=("solid", "knit"),
+                           pal="pastel"),
+    "off_shoulder_top": G("Off-Shoulder Top", "outer_top", "f", ["romantic", "outgoing", "modern"], cultures=("meridian", "sun", "aurelian"),
+                          cover=("chest", "abdomen", "back", "forearms"), shape={"kind": "shirt", "sleeve": "long", "neck": "off_shoulder",
+                                                                                  "length": "waist"}, pal="dark"),
     # --- inner bottom --------------------------------------------------------
     "briefs": G("Briefs", "inner_bottom", "m", ["plain", "practical"], cover=("pelvis", "buttocks"), shape={"kind": "briefs"}, pal="white"),
     "boxers": G("Boxers", "inner_bottom", "m", ["casual", "plain"], cover=("pelvis", "buttocks"), shape={"kind": "boxers"},
                 pattern=("solid", "stripes", "plaid"), pal="muted"),
     "panties": G("Panties", "inner_bottom", "f", ["plain", "practical"], cover=("pelvis", "buttocks"), shape={"kind": "panties"},
-                 pal="skin_tone"),
+                 pal="pastel"),
     "lace_panties": G("Lace Panties", "inner_bottom", "f", ["flirtatious", "flashy", "romantic"], wealth=(1, 4), cover=("pelvis", "buttocks"),
                       shape={"kind": "panties", "lace": True}, pal="rich"),
     "loincloth": G("Loincloth", "inner_bottom", "u", ["traditional", "rough"], cultures=("ashen", "verdant", "sun"), cover=("pelvis",),
@@ -242,6 +260,9 @@ CLOTHES = {
     "uniform_trousers": G("Uniform Trousers", "outer_bottom", "u", ["disciplined", "lawful"], ("guard", "soldier"),
                           cover=("pelvis", "buttocks", "thighs", "shins"), formality=0.7, shape={"kind": "pants", "length": "full",
                                                                                                  "stripe": True}, pal="dark"),
+    "pleated_mini": G("Pleated Mini Skirt", "outer_bottom", "f", ["rebellious", "outgoing", "trendy"], cultures=("meridian", "aurelian", "iron"),
+                      cover=("pelvis", "buttocks", "thighs"), shape={"kind": "skirt", "length": "mini", "fit": "pleated"},
+                      pattern=("solid", "plaid"), pal="dark"),
     # --- feet inner -----------------------------------------------------------
     "socks": G("Socks", "feet_inner", "u", ["plain"], cover=("feet",), shape={"kind": "socks", "height": "ankle"}, pal="white"),
     "wool_socks": G("Wool Socks", "feet_inner", "u", ["cozy", "rustic", "outdoorsy"], cover=("feet", "shins"), warmth=0.4,
@@ -254,6 +275,9 @@ CLOTHES = {
                     cover=("feet", "shins"), shape={"kind": "socks", "height": "knee", "stripe": True}, pal="white"),
     "foot_wraps": G("Foot Wraps", "feet_inner", "u", ["destitute", "rough", "traditional"], cultures=("ashen", "sun", "verdant"),
                     cover=("feet",), shape={"kind": "wraps"}, pal="earthy"),
+    "thigh_highs": G("Thigh-High Socks", "feet_inner", "f", ["rebellious", "trendy", "impulsive"],
+                     cultures=("meridian", "aurelian"), cover=("feet", "shins", "thighs"), warmth=0.3,
+                     shape={"kind": "socks", "height": "thigh", "band": True}, pal="dark"),
     # --- feet outer -----------------------------------------------------------
     "work_boots": G("Work Boots", "feet_outer", "u", ["practical", "rugged", "outdoorsy"],
                     ("farmer", "blacksmith", "miner", "lumberjack", "builder", "mason", "hunter", "fisher", "guard"),
@@ -280,6 +304,8 @@ CLOTHES = {
                       pal="dark"),
     "worn_shoes": G("Worn Shoes", "feet_outer", "u", ["destitute", "plain"], wealth=(0, 1), cover=("feet",),
                     shape={"kind": "shoes", "style": "plain", "holes": True}, pal="earthy"),
+    "high_tops": G("High-Top Sneakers", "feet_outer", "u", ["rebellious", "casual", "sporty", "impulsive"], cultures=("meridian", "iron", "ashen"),
+                   cover=("feet",), shape={"kind": "shoes", "style": "sneaker", "high": True}, pal="dark"),
     # --- hats (optional 8th slot) ---------------------------------------------------
     "straw_hat": G("Straw Hat", "hat", "u", ["rustic", "outdoorsy", "cheerful"], ("farmer", "shepherd", "beekeeper", "florist"),
                    shape={"kind": "hat", "style": "straw", "brim": 3}, pal="earthy", icon="hat"),
@@ -304,6 +330,16 @@ CLOTHES = {
                        shape={"kind": "hat", "style": "circlet"}, pal="rich"),
     "hard_hat": G("Hard Hat", "hat", "u", ["practical", "working"], ("builder", "miner"), cultures=("meridian", "iron"),
                   shape={"kind": "hat", "style": "hardhat"}, pal="bright"),
+    "boater": G("Boater Hat", "hat", "u", ["refined", "romantic", "traditional", "elegant"], cultures=("aurelian", "hearth", "meridian"),
+                wealth=(1, 4), shape={"kind": "hat", "style": "boater"}, pal="straw"),
+    "frog_hood": G("Frog Hood", "hat", "u", ["funny", "outgoing", "playful"], cultures=("meridian", "verdant", "hearth"), warmth=0.5,
+                   shape={"kind": "hat", "style": "animal_hood", "animal": "frog"}, pal="frog"),
+    "fox_hood": G("Fox Hood", "hat", "u", ["funny", "outgoing", "playful"], cultures=("meridian", "frost", "hearth"), warmth=0.5,
+                  shape={"kind": "hat", "style": "animal_hood", "animal": "fox"}, pal="fox"),
+    "bunny_hood": G("Bunny Hood", "hat", "f", ["gentle", "shy", "playful"], cultures=("meridian", "aurelian", "hearth"), warmth=0.5,
+                    shape={"kind": "hat", "style": "animal_hood", "animal": "bunny"}, pal="bunny"),
+    "bear_hood": G("Bear Hood", "hat", "u", ["comfortable", "funny", "playful"], cultures=("meridian", "frost", "stone"), warmth=0.6,
+                   shape={"kind": "hat", "style": "animal_hood", "animal": "bear"}, pal="bear"),
     # --- jackets (optional layer over the outer top) ----------------------------------
     "suit_jacket": G("Suit Jacket", "jacket", "m", ["formal", "professional", "aristocratic"], ("executive", "banker", "noble"), wealth=(2, 4),
                      cover=T_LONG, warmth=0.4, formality=1.0, shape={"kind": "jacket", "style": "suit", "lapels": True}, pal="dark"),
@@ -435,10 +471,28 @@ def _score(t, sex, tags, occ, culture, wealth_tier, season, work):
     return s
 
 
-def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, exclude=(), ctx=None):
+# garments that are for adults only; children's clothes are modest and plain
+ADULT_ONLY = {"crop_top", "crop_hoodie", "off_shoulder_top", "mini_skirt", "pleated_mini", "denim_shorts", "cocktail_dress", "gown",
+              "heels", "stockings", "thigh_highs", "lace_bra", "lace_panties", "scrap_harness", "bodice", "loincloth", "binding_wrap",
+              "swim_bottoms", "silk_blouse"}
+CHILD_INNER_TOPS = {"undershirt", "tank_undershirt", "camisole", "chemise", "thermal_top"}
+
+
+def age_ok(key, age):
+    if age >= 18:
+        return True
+    t = CLOTHES[key]
+    if key in ADULT_ONLY or "flirtatious" in t["tags"]:
+        return False
+    if t["slot"] == "inner_top" and age < 13 and key not in CHILD_INNER_TOPS:
+        return False
+    return True
+
+
+def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, exclude=(), ctx=None, age=30):
     best = []
     for key, t in CLOTHES.items():
-        if t["slot"] != slot or key in exclude:
+        if t["slot"] != slot or key in exclude or not age_ok(key, age):
             continue
         if t.get("ctx") and t["ctx"] != ctx:
             continue
@@ -451,7 +505,7 @@ def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=
     return best[0][1]
 
 
-def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, quality_bias=0.0):
+def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, quality_bias=0.0, age=30):
     """Generate a full outfit (slot -> garment instance) for a person.
 
     tags: persona tag weights (dict tag -> 0..1); occ: profession or None; wealth_tier 0..4.
@@ -461,7 +515,7 @@ def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work
     def q_for():
         base = 1.0 + (4.0 - wealth_tier) * 0.7 + quality_bias + rng.uniform(-0.8, 1.0)
         return int(round(clamp(base, 1, 5)))
-    top = pick("outer_top", rng, sex, tags, occ, culture, wealth_tier, season, work)
+    top = pick("outer_top", rng, sex, tags, occ, culture, wealth_tier, season, work, age=age)
     one_piece = top and CLOTHES[top]["shape"].get("kind") in ("dress", "robe")
     for slot in BASE_SLOTS:
         if slot == "outer_top":
@@ -471,13 +525,13 @@ def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work
         elif slot == "inner_top" and sex == "m" and rng.random() < 0.35 and not tags.get("formal"):
             continue  # many men skip an undershirt
         else:
-            key = pick(slot, rng, sex, tags, occ, culture, wealth_tier, season, work)
+            key = pick(slot, rng, sex, tags, occ, culture, wealth_tier, season, work, age=age)
         if key:
             outfit[slot] = garment(key, rng, q_for())
     # overalls cover the top: wear a shirt under them, not over
     # face: glasses by persona (intellectual/near-sighted) or work goggles
     if tags.get("intellectual", 0) + tags.get("bookish", 0) > 0.6 or tags.get("_myopia", 0) > 0.5 or rng.random() < 0.1:
-        key = pick("face", rng, sex, tags, occ, culture, wealth_tier, season, work)
+        key = pick("face", rng, sex, tags, occ, culture, wealth_tier, season, work, age=age)
         if key:
             outfit["face"] = garment(key, rng, q_for())
     # optional 8th slot hat, and jacket layer
@@ -485,7 +539,7 @@ def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work
     if work and occ in ("farmer", "guard", "soldier", "builder", "miner", "cook", "baker", "beekeeper", "shepherd"):
         hat_drive += 0.9
     if rng.random() < hat_drive * 0.5:
-        key = pick("hat", rng, sex, tags, occ, culture, wealth_tier, season, work)
+        key = pick("hat", rng, sex, tags, occ, culture, wealth_tier, season, work, age=age)
         if key:
             outfit["hat"] = garment(key, rng, q_for())
     jacket_drive = (0.9 if season == "winter" else 0.4 if season == "autumn" else 0.1) + tags.get("formal", 0) + tags.get("professional", 0) * 0.6
@@ -493,17 +547,17 @@ def make_outfit(rng, sex, tags, occ, culture, wealth_tier, season="spring", work
                         "alchemist", "guard", "executive", "banker", "cheesemaker"):
         jacket_drive += 1.2
     if rng.random() < jacket_drive * 0.6:
-        key = pick("jacket", rng, sex, tags, occ, culture, wealth_tier, season, work)
+        key = pick("jacket", rng, sex, tags, occ, culture, wealth_tier, season, work, age=age)
         if key:
             outfit["jacket"] = garment(key, rng, q_for())
     return outfit
 
 
-def wardrobe_for(rng, sex, tags, occ, culture, wealth_tier):
-    """Work outfit, casual outfit, cold-weather layer and sleepwear stock for a home wardrobe."""
-    work = make_outfit(rng, sex, tags, occ, culture, wealth_tier, "spring", work=True)
-    casual = make_outfit(rng, sex, tags, None, culture, wealth_tier, "spring", work=False)
-    winter = make_outfit(rng, sex, tags, None, culture, wealth_tier, "winter", work=False)
+def wardrobe_for(rng, sex, tags, occ, culture, wealth_tier, age=30):
+    """Work outfit, casual outfit, cold-weather layer and sleepwear stock for a home wardrobe (age-appropriate)."""
+    work = make_outfit(rng, sex, tags, occ, culture, wealth_tier, "spring", work=True, age=age)
+    casual = make_outfit(rng, sex, tags, None, culture, wealth_tier, "spring", work=False, age=age)
+    winter = make_outfit(rng, sex, tags, None, culture, wealth_tier, "winter", work=False, age=age)
     extra = []
     for slot in ("jacket", "hat"):
         if slot in winter:
