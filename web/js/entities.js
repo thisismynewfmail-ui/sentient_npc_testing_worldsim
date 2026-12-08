@@ -146,7 +146,7 @@ export class Entities {
       // light at the entity
       const L = world.lightAt(st.pos[0], st.pos[1] + 1.0, st.pos[2]);
       const sky = Math.pow(L[0] / 15, 1.6) * (0.12 + daylight * 0.98), blk = Math.pow(L[1] / 15, 1.5);
-      e.model.setLight && e.model.setLight(clamp(Math.max(sky, blk * 0.95, bright ? 0.45 : 0.06), 0.06, 1.1));
+      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15));
       const s = st.s;
       if (s.type === 'item') {
         e.obj.rotation.y = now * 1.5 + (e.created % 7);

@@ -61,7 +61,7 @@ export class Player {
     this.arm.rotation.set(0.15, 0.25, 0);
     this.vmRoot.add(this.arm);
     this.heldRoot = new THREE.Group();
-    this.heldRoot.position.set(0.0, 0.08, -0.2);
+    this.heldRoot.position.set(0.0, 0.06, -0.24);
     this.arm.add(this.heldRoot);
     this.heldKey = null;
     // block highlight and cracks
@@ -438,10 +438,10 @@ export class Player {
       this.heldKey = key;
       for (const ch of [...this.heldRoot.children]) { this.heldRoot.remove(ch); ch.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
       if (held) {
-        const m = makeItemMesh(held, 0.34);
+        const m = makeItemMesh(held, 0.22);
         const d = this.game.reg.items[held.k];
-        if (d && d.block && d.sprite && d.sprite.t === 'block') { m.scale.setScalar(0.7); m.rotation.set(0.3, 0.7, 0); }
-        else m.rotation.set(-0.2, -1.2, -0.35);
+        if (d && d.block && d.sprite && d.sprite.t === 'block') { m.scale.setScalar(0.75); m.rotation.set(0.3, 0.7, 0); m.position.set(0, 0.02, -0.04); }
+        else { m.rotation.set(-0.1, -1.35, -0.55); m.position.set(0.0, 0.07, -0.06); }
         this.heldRoot.add(m);
       }
     }

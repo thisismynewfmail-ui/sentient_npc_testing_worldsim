@@ -114,6 +114,8 @@ export class UI {
     this.windows.push(win);
     this.game.input.uiMode = true;
     this.game.input.unlock();
+    const af = el.querySelector('[autofocus]');
+    if (af) { af.focus(); setTimeout(() => af.focus(), 60); }
     return win;
   }
 
@@ -238,8 +240,8 @@ export class UI {
       h('div', { class: 'tags' }, tags.map(([k]) => h('span', { class: 'tag' + (['thief', 'murderer', 'thug', 'enemy', 'traitor'].includes(k) ? ' bad' : ['hero', 'friend', 'benefactor', 'healer'].includes(k) ? ' good' : '') }, titleCase(k)))),
       hud.god ? h('div', { style: { color: '#ffd84a' } }, 'GOD MODE') : null,
       (hud.effects || []).length ? h('div', { class: 'muted' }, hud.effects.join(', ')) : null));
-    const mod = hud.modesty;
-    this.modestyEl.textContent = mod && mod !== 'dressed' && mod !== 'covered' ? 'You are ' + String(mod).replace(/_/g, ' ') : '';
+    const mod = +hud.modesty || 0;
+    this.modestyEl.textContent = mod > 0.6 ? 'You are practically naked — people will stare' : mod > 0.25 ? 'You are not properly dressed' : '';
     document.getElementById('vignette').style.opacity = String(0.6 + (1 - hud.health) * 0.9);
     document.getElementById('blackout').style.opacity = String(clamp(1 - (hud.conscious ?? 1) * 1.15));
   }
@@ -289,6 +291,16 @@ export class UI {
   }
 
   sleepOverlay(on) { this.sleepEl.style.opacity = on ? '0.94' : '0'; }
+
+  clickToPlay(on) {
+    if (!this._ctp) {
+      this._ctp = h('div', { style: { position: 'absolute', left: '50%', top: '38%', transform: 'translate(-50%,-50%)', padding: '14px 26px',
+        background: 'rgba(10,12,13,.85)', border: '1px solid #8a6d3c', color: '#e0c07a', font: '16px Georgia', letterSpacing: '3px', textTransform: 'uppercase' } },
+        'Click to play');
+      this.hud.appendChild(this._ctp);
+    }
+    this._ctp.style.display = on ? '' : 'none';
+  }
 
   // ------------------------------------------------------------------ slots
   slot(addr, item, opts = {}) {

@@ -569,7 +569,8 @@ class Economy:
                     (e.get("store") in ("bank", "jeweler", "brewery", "gunsmith", "machine_shop", "glassworks") and t["type"] in ("city", "metropolis", "industrial", "town"))
                 if not big:
                     continue
-                name = e.get("name") or ("%s %s" % (t["name"], (e.get("label") or e.get("kind") or "Company").title()))
+                name = e.get("name") or ("%s %s" % (t["name"], (e.get("label") or e.get("kind") or "Company").replace("_", " ").title()))
+                name = name.replace("_", " ")
                 sector = SECTOR.get(e.get("store") or e.get("kind"), "trade")
                 base = "".join(w[0] for w in name.upper().split() if w and w[0].isalpha())
                 tick = (base + "XYZ")[:3] if len(base) < 4 else base[:4]
@@ -712,8 +713,9 @@ class Economy:
                 v = c["price"] * sh
                 total += v
                 port.append({"t": tick, "shares": sh, "value": round(v, 2)})
-        return {"companies": [{"t": c["t"], "name": c["name"], "sector": c["sector"], "price": c["price"], "hist": c["hist"][-120:],
-                               "town": c["town"], "div": c["div"], "earn": c["earn"]} for c in self.companies],
+        tname = lambda tid: (self.s.town_by_id.get(tid) or {}).get("name", tid)
+        return {"companies": [{"t": c["t"], "name": c["name"].replace("_", " "), "sector": c["sector"], "price": c["price"], "hist": c["hist"][-120:],
+                               "town": tname(c["town"]), "div": c["div"], "earn": c["earn"]} for c in self.companies],
                 "portfolio": port, "value": round(total, 2), "wallet": p.wallet, "events": self.events[-12:],
                 "predictor": self.predictor.summary(), "sentiment": round(self.sentiment, 3)}
 

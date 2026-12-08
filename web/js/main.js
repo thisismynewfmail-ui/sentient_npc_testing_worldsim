@@ -1,0 +1,94 @@
+// Boot: load the registry and settings, paint all textures, create the renderer and input,
+// then show the main menu. Switches between the menu and a running game.
+import * as THREE from 'three';
+import { apiGet } from './net.js';
+import { setup as setupShapes } from './shapes.js';
+import { buildBlockTextures } from './textures.js';
+import { initSprites } from './sprites.js';
+import { initModels } from './models.js';
+import { Input } from './input.js';
+import { Audio } from './audio.js';
+import { Menu } from './menu.js';
+import { Game } from './game.js';
+
+const bar = document.getElementById('boot-bar');
+const msg = document.getElementById('boot-msg');
+const step = (f, text) => { bar.style.width = Math.round(f * 100) + '%'; msg.textContent = text; };
+
+class Boot {
+  async start() {
+    try {
+      step(0.05, 'Checking graphics');
+      const canvas = document.getElementById('game');
+      const gl = canvas.getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
+      if (!gl) throw new Error('This game needs WebGL2. Please use a current Chrome, Edge or Firefox with hardware acceleration enabled.');
+      this.canvas = canvas;
+      this.renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.setClearColor(0x000000, 1);
+      step(0.15, 'Contacting the world server');
+      const [reg, settings, state] = await Promise.all([apiGet('registry'), apiGet('settings'), apiGet('state')]);
+      this.reg = reg;
+      this.title = state.title || 'Sentient World';
+      this.version = state.version || '';
+      document.title = this.title;
+      step(0.35, 'Shaping ' + reg.blocks.length + ' kinds of block');
+      setupShapes(reg.blocks);
+      await new Promise((r) => setTimeout(r, 10));
+      step(0.5, 'Painting textures');
+      this.tex = buildBlockTextures(reg.blocks, reg.stations);
+      step(0.8, 'Forging ' + Object.keys(reg.items).length + ' item icons');
+      initSprites(reg, this.tex);
+      initModels(reg);
+      this.input = new Input(canvas);
+      this.audio = new Audio(null);
+      this.applySettings(settings);
+      step(1, 'Ready');
+      document.getElementById('boot').remove();
+      this.menu = new Menu(this);
+      // a world may already be running (the page was reloaded): offer it via Continue
+      await this.showMenu();
+      window.__boot = this;
+    } catch (e) {
+      console.error(e);
+      msg.textContent = String(e.message || e);
+      msg.style.color = '#ff7a6a';
+    }
+  }
+
+  applySettings(s) {
+    this.settings = s;
+    this.input.setKeys(s.controls.keys);
+    this.audio.setVolumes(s.audio);
+    if (this.game) {
+      const g = this.game;
+      g.settings = s;
+      if (g.world.viewDist !== s.graphics.view_distance) g.world.viewDist = s.graphics.view_distance;
+      g.env.clouds && (g.env.clouds.visible = s.graphics.clouds !== false);
+      g._resize && g._resize();
+    }
+  }
+
+  async showMenu() {
+    if (this.game) { this.game = null; }
+    this.renderer.setClearColor(0x05080a, 1);
+    this.renderer.clear();
+    await this.menu.show();
+  }
+
+  async startGame() {
+    this.menu.hide();
+    const g = new Game(this);
+    this.game = g;
+    try {
+      await g.start();
+    } catch (e) {
+      console.error(e);
+      alert('Could not start the game: ' + e.message);
+      this.game = null;
+      await this.showMenu();
+    }
+  }
+}
+
+new Boot().start();

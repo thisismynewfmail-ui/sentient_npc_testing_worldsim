@@ -540,7 +540,7 @@ export class HumanModel {
     const face = app.face || {};
     const fat = clamp(app.fat ?? 0.2, 0.05, 0.6);
     const build = app.build || 0;
-    const headH = H * lerp(0.205, 0.128, child);
+    const headH = H * lerp(0.205, 0.138, child);
     const legLen = H * lerp(0.39, 0.47, child) * (1 + (face.leg_ratio || 0) * 0.03);
     const neckLen = H * 0.04 * (1 + (face.neck || 0) * 0.12);
     const T = H - legLen - neckLen - headH * 0.92;

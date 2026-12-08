@@ -74,7 +74,8 @@ export class Environment {
     // ---- lights used by entities (Lambert materials)
     this.ambient = new THREE.AmbientLight(0xffffff, 0.6);
     this.sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    scene.add(this.ambient, this.sunLight, this.sunLight.target);
+    this.hemi = new THREE.HemisphereLight(0xdde8ff, 0x6a5a48, 0.35);
+    scene.add(this.ambient, this.sunLight, this.sunLight.target, this.hemi);
     // ---- precipitation
     this._initRain();
     // ---- lightning bolt
@@ -252,8 +253,9 @@ export class Environment {
     sh.uGrass.value.setRGB(lerp(gA[0], gB[0], blend), lerp(gA[1], gB[1], blend), lerp(gA[2], gB[2], blend));
     sh.uLeaf.value.setRGB(lerp(lA[0], lB[0], blend), lerp(lA[1], lB[1], blend), lerp(lA[2], lB[2], blend));
     // scene lights for entities
-    this.ambient.intensity = 0.35 + this.daylight * 0.5 + (bright ? 0.25 : 0);
-    this.ambient.color.copy(top).lerp(new THREE.Color(1, 1, 1), 0.6);
+    this.ambient.intensity = 0.5 + this.daylight * 0.45 + (bright ? 0.25 : 0);
+    this.ambient.color.copy(top).lerp(new THREE.Color(1, 0.98, 0.95), 0.88);
+    this.hemi.intensity = 0.15 + this.daylight * 0.35;
     this.sunLight.intensity = Math.max(0, sunY) * (1 - overcast) * 1.1;
     this.sunLight.position.set(camPos.x + sunDir.x * 50, camPos.y + Math.abs(sunDir.y) * 50, camPos.z + sunDir.z * 50);
     this.sunLight.target.position.copy(camPos);

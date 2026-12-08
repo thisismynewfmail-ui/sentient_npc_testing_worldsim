@@ -99,7 +99,7 @@ export class Game extends Emitter {
 
   playerApp() {
     const a = this.settings.gameplay.appearance || {};
-    return { sex: a.sex || 'm', age: 28, h: a.height || 1.78, w: 72, fat: a.fat ?? 0.18, build: 0, skin: a.skin || '#c89878', eye: a.eye || '#4a6a8a',
+    return { sex: a.sex || 'm', age: 28, h: a.height || 1.78, w: 72, fat: a.fat ?? 0.18, build: 0, skin: a.skin || '#e6bc98', eye: a.eye || '#4a6a8a',
       hair: a.hair || '#3a2a1a', hairtex: 'straight', hairstyle: { style: a.style || (a.sex === 'f' ? 'shoulder' : 'crew'), facial: a.facial || 'none' },
       face: a.sex === 'f' ? { hips: 0.4, shoulders: -0.3, jaw: -0.3, bust: 0.4 } : { shoulders: 0.3, jaw: 0.3 }, traits: [], outfit: this.inv.outfit || {}, seed: 4242 };
   }
@@ -310,12 +310,15 @@ export class Game extends Emitter {
       }
     });
     const offLock = this.input.on('lock', (locked) => {
-      if (!locked && this.running && !this.ui.isOpen() && !this.admin.active && !this.player.dead && !this.input.listening) {
-        this.openWin(P.pauseWindow(this));
-      }
+      if (locked) { this._lockedOnce = true; this.ui.clickToPlay(false); return; }
+      if (!this.running || this.ui.isOpen() || this.admin.active || this.player.dead || this.input.listening) return;
+      // before the first capture (the browser needs a click) show a hint instead of pausing
+      if (!this._lockedOnce) { this.ui.clickToPlay(true); return; }
+      this.openWin(P.pauseWindow(this));
     });
+    const offErr = this.input.on('lockerror', () => { if (this.running && !this.ui.isOpen() && !this.admin.active) this.ui.clickToPlay(true); });
     const offEsc = this.input.on('escape', () => { if (this.ui.isOpen()) { const w = this.ui.top(); if (w) this.ui.close(w); else this.ui.closeChat(); } });
-    this._offs = [off, offLock, offEsc];
+    this._offs = [off, offLock, offErr, offEsc];
   }
 
   _nearestLooked() {

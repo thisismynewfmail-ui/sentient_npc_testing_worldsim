@@ -35,6 +35,7 @@ export class Admin {
     this.focus.set(p[0], p[1] + 1, p[2]);
     this.yaw = g.player.yaw + Math.PI;
     this.cutLevel = Math.floor(p[1]) + 3;
+    document.body.classList.add('admin');
     this._build();
     this._bind();
     g.ui.notify('system', 'Admin view. F6 to return. Drag with the right mouse to rotate, wheel to zoom, WASD to pan.');
@@ -43,6 +44,7 @@ export class Admin {
   disable(silent) {
     if (!this.active) return;
     this.active = false;
+    document.body.classList.remove('admin');
     if (this.els) for (const e of Object.values(this.els)) if (e && e.remove) e.remove();
     this.els = null;
     if (this._unbind) this._unbind();

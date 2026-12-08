@@ -110,7 +110,7 @@ export class Input extends Emitter {
       this.emit('lock', this.locked);
       if (!this.locked) { for (const c of [...this.down]) if (c.startsWith('Mouse')) this.down.delete(c); }
     });
-    document.addEventListener('pointerlockerror', () => { this.locked = false; this.emit('lock', false); });
+    document.addEventListener('pointerlockerror', () => { this.locked = false; this.emit('lockerror'); });
   }
 
   lock() {

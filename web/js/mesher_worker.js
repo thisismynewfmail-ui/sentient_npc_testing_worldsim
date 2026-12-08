@@ -250,6 +250,19 @@ function meshChunk(m) {
       } else if (sh === 'floodgate' && (mt & 4)) {
         const fr = 2 / 16;
         boxes(id, mt, x, y, z, lx, lz, [[0, 0, 0, fr, 1, 1], [1 - fr, 0, 0, 1, 1, 1], [fr, 1 - fr, 0, 1 - fr, 1, 1], [fr, 0, 0, 1 - fr, fr, 1]]);
+      } else if (sh === 'lamp_post') {
+        // a thin iron post; the top segment carries a glowing lantern head
+        const top = getId(x, y + 1, z) !== id;
+        const list = [[7 / 16, 0, 7 / 16, 9 / 16, top ? 0.62 : 1, 9 / 16]];
+        if (top) {
+          const lamp = FACES[id * 6 + 1];
+          list.push([4.5 / 16, 0.62, 4.5 / 16, 11.5 / 16, 0.66, 11.5 / 16]);
+          list.push([5 / 16, 0.66, 5 / 16, 11 / 16, 0.94, 11 / 16, { layer: lamp, flag: 6 }]);
+          list.push([4 / 16, 0.94, 4 / 16, 12 / 16, 1.0, 12 / 16]);
+        } else if (getId(x, y - 1, z) !== id) {
+          list.push([6 / 16, 0, 6 / 16, 10 / 16, 0.12, 10 / 16]);
+        }
+        boxes(id, mt, x, y, z, lx, lz, list);
       } else if (sh === 'gate' && (mt & 4)) {
         const ax = mt & 1;
         boxes(id, mt, x, y, z, lx, lz, ax ? [[6 / 16, 0, 0, 10 / 16, 1.5, 2 / 16], [6 / 16, 0, 14 / 16, 10 / 16, 1.5, 1]]
@@ -335,6 +348,7 @@ function meshChunk(m) {
     const isDoor = T.shape[id] === 'door';
     for (const bb of list) {
       const [ax, ay, az, bx, by, bz] = bb;
+      const ov = bb[6] || null;
       for (let f = 0; f < 6; f++) {
         const d = FD[f];
         // is the face on the block boundary?
@@ -357,7 +371,9 @@ function meshChunk(m) {
         let layer = faceLayer(id, mt, f);
         if (isDoor && (mt & 16)) layer = FACES[id * 6 + 1] !== FACES[id * 6 + 2] ? FACES[id * 6 + 1] : layer;
         if (isDoor && f <= 1) layer = FACES[id * 6 + 2];
-        const tint = tintOf(id, f);
+        let tint = tintOf(id, f);
+        if (ov) { if (ov.layer !== undefined) layer = ov.layer; if (ov.flag !== undefined) tint = [255, 255, 255, ov.flag]; }
+        else if (T.shape[id] === 'lamp_post') tint = [255, 255, 255, 0];
         b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], layer, tint, tint[3], lights, false);
       }
     }

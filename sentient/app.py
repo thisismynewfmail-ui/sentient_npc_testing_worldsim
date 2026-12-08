@@ -29,7 +29,7 @@ DEFAULT_SETTINGS = {
     "gameplay": {"aging": True, "bright_night": False, "time_scale": 1.0, "season_lock": None, "season": None,
                  "difficulty": "normal", "autosave_minutes": 5, "show_thoughts": True, "subtitles": True, "gore": True,
                  "romance": True, "show_names": True, "show_block_names": True,
-                 "appearance": {"sex": "m", "skin": "#c89878", "hair": "#3a2a1a", "style": "crew", "eye": "#4a6a8a", "facial": "none"}},
+                 "appearance": {"sex": "m", "skin": "#e6bc98", "hair": "#3a2a1a", "style": "crew", "eye": "#4a6a8a", "facial": "none"}},
     "audio": {"master": 0.8, "music": 0.5, "effects": 0.8, "voices": 0.8},
     "llm": {"enabled": True, "endpoint": "http://10.0.0.125:5080/v1", "api_key": "", "model": "", "context": 8192,
             "max_tokens": 320, "temperature": None, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
@@ -71,6 +71,7 @@ class App:
         from .ai.llm import LLMClient
         self.llm = LLMClient(self)
         self.menu_npc = None
+        self.shutdown_event = threading.Event()
 
     # ------------------------------------------------------------------ files
     def _read_json(self, path, default):
@@ -247,6 +248,14 @@ class App:
         if path == "quit":
             self.unload()
             return 200, {"ok": True}, "json"
+        if path == "shutdown":
+            # leave the game entirely: save, then let main() stop the server once this reply is out
+            self.unload()
+            threading.Timer(0.4, self.shutdown_event.set).start()
+            return 200, {"ok": True}, "json"
+        if path == "menu_npc/greet":
+            from .ai.menu_npc import greeting
+            return 200, greeting(self) or {"say": ""}, "json"
         if path == "delete":
             return 200, {"ok": self.delete_world(body.get("dir", ""))}, "json"
         if path == "settings":

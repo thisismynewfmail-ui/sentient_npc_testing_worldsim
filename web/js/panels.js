@@ -529,11 +529,11 @@ export class NPCMenu {
     this.logEl = h('div', { class: 'talklog scroll', style: { marginTop: '10px' } });
     b.appendChild(this.logEl);
     this.renderLog();
-    const inp = h('input', { type: 'text', placeholder: 'Say something to ' + m.name + '...', style: { flex: 1 } });
+    const inp = h('input', { type: 'text', placeholder: 'Say something to ' + m.name + '...', style: { flex: 1 }, autofocus: true });
     const send = () => { const v = inp.value.trim(); if (!v) return; inp.value = ''; this.addLog('p', 'You: ' + v); this.thinking = true; this.renderLog(); g.link.send({ t: 'npc_talk', id: m.id, text: v }); };
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); e.stopPropagation(); });
     b.appendChild(h('div', { class: 'row', style: { marginTop: '6px' } }, inp, h('button', { class: 'btn primary', onclick: send }, 'Say')));
-    setTimeout(() => inp.focus(), 30);
+    setTimeout(() => { if (inp.isConnected) inp.focus(); }, 30);
   }
   renderMeters() {
     const m = this.msg, box = this.meterBox;

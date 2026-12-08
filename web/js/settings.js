@@ -147,7 +147,7 @@ export class SettingsWindow {
   appearance(el) {
     el.appendChild(h('div', { class: 'muted', style: { marginBottom: '8px' } }, 'How your character looks on the inventory paper doll.'));
     el.appendChild(this.row('Body', this.select('gameplay.appearance.sex', [['m', 'Masculine'], ['f', 'Feminine']])));
-    el.appendChild(this.row('Skin tone', this.select('gameplay.appearance.skin', [['#f6d6bc', 'Very light'], ['#e2b694', 'Light'], ['#c89878', 'Medium'], ['#a0704e', 'Tan'], ['#6e4a32', 'Dark'], ['#4a3022', 'Very dark']])));
+    el.appendChild(this.row('Skin tone', this.select('gameplay.appearance.skin', [['#f8e0cc', 'Fair'], ['#f2d2b6', 'Light'], ['#e6bc98', 'Light-medium'], ['#d8aa82', 'Medium'], ['#c99a72', 'Tan']])));
     el.appendChild(this.row('Hair colour', this.select('gameplay.appearance.hair', [['#16120f', 'Black'], ['#3a2a1a', 'Dark brown'], ['#7a5a38', 'Brown'], ['#d6b26e', 'Blonde'], ['#a44e28', 'Red'], ['#c4c4c4', 'Grey']])));
     el.appendChild(this.row('Hair style', this.select('gameplay.appearance.style', ['crew', 'buzz', 'side_part', 'messy', 'slick_back', 'shaggy', 'long_loose', 'pixie', 'bob', 'shoulder', 'ponytail', 'braid', 'bun', 'long_waves', 'bald'].map((s) => [s, titleCase(s)]))));
     el.appendChild(this.row('Eye colour', this.select('gameplay.appearance.eye', [['#3b2416', 'Dark brown'], ['#7a5a2a', 'Hazel'], ['#4a7a3a', 'Green'], ['#3a6ab0', 'Blue'], ['#6a7a6a', 'Grey']])));
