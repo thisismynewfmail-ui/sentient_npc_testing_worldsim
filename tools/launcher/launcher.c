@@ -219,7 +219,6 @@ static int inflate_buf(unsigned char *dest, size_t destlen, const unsigned char 
 }
 
 /* ------------------------------------------------------------------ platform helpers */
-static void say(const char *fmt, const char *a) { printf(fmt, a); fflush(stdout); }
 
 #ifdef _WIN32
 static wchar_t *widen(const char *s) {
@@ -251,7 +250,6 @@ static int make_dirs(const char *path) {
     mkdir(buf, 0755);
     return 0;
 }
-static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 static void fail(const char *msg) { fprintf(stderr, "\n%s\n", msg); exit(1); }
 #endif
 
@@ -438,9 +436,10 @@ int wmain(int argc, wchar_t **argv) {
     STARTUPINFOW si; PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof si); si.cb = sizeof si;
     memset(&pi, 0, sizeof pi);
-    /* let the Python process handle Ctrl+C / close (it saves the world first) */
-    SetConsoleCtrlHandler(NULL, TRUE);
     if (!CreateProcessW(py, cmd, NULL, NULL, FALSE, 0, NULL, target, &si, &pi)) fail("Could not start the game server.");
+    /* only now ignore Ctrl+C here (the flag would be inherited by the child): Python handles
+       Ctrl+C and the console close event itself and saves the world before exiting */
+    SetConsoleCtrlHandler(NULL, TRUE);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
