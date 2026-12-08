@@ -125,6 +125,11 @@ def derive_tags(rng, temper, culture, wealth_tier, profession=None, age=30, sex=
     add("professional", tags.get("hardworking", 0) * 0.3 + (0.3 if wealth_tier >= 2 else 0))
     add("formal", tags.get("aristocratic", 0) * 0.6 + tags.get("refined", 0) * 0.3)
     add("cheerful", tags.get("funny", 0) * 0.4 + tags.get("calm", 0) * 0.2)
+    # loners tire of company quickly; the gothic set (dark clothes, few friends) are mostly teens and young adults
+    add("loner", (0.5 - t["extraversion"]) * 1.1 + (0.45 - t["agreeableness"]) * 0.5)
+    if 13 <= age <= 32:
+        add("gothic", (0.5 - t["extraversion"]) * 0.7 + tags.get("rebellious", 0) * 0.5 + tags.get("creative", 0) * 0.25
+            + (t["openness"] - 0.5) * 0.4 - tags.get("traditional", 0) * 0.4 - 0.25)
     if "near_sighted" in traits:
         tags["_myopia"] = 1.0
     if profession:

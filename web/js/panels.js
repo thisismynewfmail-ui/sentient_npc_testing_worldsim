@@ -492,15 +492,28 @@ export class NPCMenu {
   constructor(game, msg) {
     this.game = game; this.kind = 'npc'; this.msg = msg; this.id = msg.id;
     this.log = [];
-    this.el = panel(msg.name, { style: { width: '700px' } });
-    this.canvas = h('canvas', { width: 120, height: 150 });
-    this.portrait = new Portrait(this.canvas, { mode: 'bust', fov: 24 });
+    // everything said before (kept by the server with the person) comes back when the window opens again
+    for (const [role, text] of msg.log || []) this.log.push([role === 'you' ? 'p' : role === 'npc' ? 'n' : 's', role === 'you' ? 'You: ' + text : role === 'npc' ? msg.name + ': ' + text : text]);
+    if ((msg.log || []).length) this.log.push(['s', '— earlier —']);
+    this.el = panel(msg.name, { style: { width: '760px' } });
+    // a full-length live view of them: whatever they do (wave, hug, cry, dance, walk off to follow you) shows here
+    this.canvas = h('canvas', { width: 150, height: 230, class: 'npc-live' });
+    this.portrait = new Portrait(this.canvas, { mode: 'full', fov: 28 });
     const app = game.entities.apps.get(msg.id);
     if (app) this.portrait.setApp(app);
     this.render();
     if (msg.thought && game.settings.gameplay.show_thoughts !== false) this.addLog('s', `(${msg.name} is thinking: "${msg.thought}")`);
+    this.live = setInterval(() => this._mirror(), 100);
   }
-  dispose() { this.portrait.dispose(); }
+  dispose() { clearInterval(this.live); this.portrait.dispose(); }
+  _mirror() {
+    const e = this.game.entities.map.get(this.id);
+    const s = e && e.last;
+    if (!s) return;
+    const g = this.game, eye = g.camera ? g.camera.position : null;
+    this.portrait.setState({ anim: s.anim === 'walk' || s.anim === 'run' ? s.anim : s.anim, pose: s.pose, expr: s.expr, em: s.em, cold: s.cold,
+      pain: s.pain, held: s.held, sit: s.sit, sleep: s.sleep, dead: s.dead, uncon: s.uncon, crouch: s.crouch, speech: s.speech, speed: e.speed || 0 });
+  }
   addLog(cls, text) { this.log.push([cls, text]); if (this.log.length > 60) this.log.shift(); this.renderLog(); }
   refresh(m) {
     if (!m) return this.render();
@@ -508,7 +521,10 @@ export class NPCMenu {
     if (m.t === 'npc_reply') {
       this.thinking = false;
       this.addLog('n', `${this.msg.name}: ${m.text}`);
-      if (m.action && m.action !== 'none') this.addLog('s', `(${this.msg.name} ${String(m.action).replace(/_/g, ' ')})`);
+      const did = { follow: 'falls in beside you', stop_following: 'stops following you', wait_here: 'waits here', leave: 'walks away', go_home: 'heads home',
+        give_gift: 'hands you something', hug: 'hugs you', shake_hands: 'shakes your hand', wave: 'waves', nod: 'nods', laugh: 'laughs', cry: 'starts to cry',
+        dance: 'starts dancing', sit_down: 'sits down', attack: 'attacks you!', flee: 'runs from you', trade: 'shows you their wares' }[m.action];
+      if (m.action && m.action !== 'none') this.addLog('s', `(${this.msg.name} ${did || String(m.action).replace(/_/g, ' ')})`);
       if (m.rel) { this.msg.rel = m.rel; this.renderMeters(); }
       if (m.emotion) this.portrait.setState({ expr: [m.emotion, 0.7] });
     }

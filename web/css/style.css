@@ -232,6 +232,7 @@ table.grid tr:hover td { background: rgba(176, 141, 87, .06); }
 #npcmenu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 640px; }
 .npc-head { display: flex; gap: 14px; align-items: flex-start; }
 .npc-head canvas { width: 120px; height: 150px; border: 1px solid #2c3337; background: #0b0e10; }
+.npc-head canvas.npc-live { width: 150px; height: 230px; background: radial-gradient(ellipse at 50% 35%, #26313a 0%, #0b0e10 75%); }
 .npc-name { font: 20px var(--head); color: var(--brass2); }
 .npc-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
 .meter { display: flex; align-items: center; gap: 6px; font: 11px var(--mono); }

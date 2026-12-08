@@ -5,7 +5,14 @@ import { HumanModel, CreatureModel, makeItemMesh } from './models.js';
 import { h, clamp, lerp, lerpAngle } from './util.js';
 import { topHeight } from './shapes.js';
 
-const DELAY = 0.12;   // render this far behind the newest snapshot
+// Snapshots carry the server tick; positions are interpolated on the server's clock (not on packet
+// arrival times, which bunch up when the network or the browser hiccups). A render clock runs a
+// little behind the newest server time and speeds up or slows down gently to keep that margin.
+const TICK = 0.05;      // server tick length (s)
+const DELAY_MIN = 0.12; // render at least this far behind the newest server time (jitter buffer);
+const DELAY_MAX = 0.4;  // the buffer grows with the measured delivery jitter, up to this
+const EXTRAP = 0.12;    // an entity may be drawn at most this far past its newest snapshot
+const KEEP = 10;        // snapshots kept per entity
 
 export class Entities {
   constructor(game) {
@@ -19,6 +26,10 @@ export class Entities {
     this.lastAppReq = 0;
     this.labels = null;
     this.serverTime = 0;
+    this.clockOff = undefined;   // local time - server time, from the fastest recent deliveries
+    this.offs = [];              // recent (local - server) offsets
+    this.lastST = undefined;     // newest server time heard of
+    this.rt = undefined;         // render clock (server time)
     this.speech = new Map();     // id -> {text, until}
   }
 
@@ -31,10 +42,46 @@ export class Entities {
   clear() {
     for (const e of this.map.values()) this._remove(e);
     this.map.clear();
+    this._resetClock();
+  }
+
+  _resetClock() { this.clockOff = undefined; this.offs = []; this.lastST = undefined; this.rt = undefined; this.delay = undefined; }
+
+  // server clock bookkeeping for one snapshot packet; returns its server time
+  _clock(m, now) {
+    const st = (m.tick ?? 0) * TICK;
+    if (this.lastST !== undefined && st < this.lastST - 1) {   // a new world or a restarted server
+      this._resetClock();
+      for (const e of this.map.values()) e.snaps.length = 0;
+    }
+    if (this.lastST === undefined || st > this.lastST) this.lastST = st;
+    // offset of this delivery; the smallest recent one is the best guess of the true clock offset
+    this.offs.push(now - st);
+    if (this.offs.length > 30) this.offs.shift();
+    const lo = Math.min(...this.offs);
+    if (this.clockOff === undefined) this.clockOff = lo;
+    else this.clockOff += (lo - this.clockOff) * (lo < this.clockOff ? 0.5 : 0.12);
+    // jitter buffer: cover ~90% of late deliveries (a busy browser or network delivers packets in clumps)
+    const late = this.offs.map((o) => o - lo).sort((a, b) => a - b);
+    const want = clamp(0.1 + late[Math.floor((late.length - 1) * 0.9)] + 0.02, DELAY_MIN, DELAY_MAX);
+    this.delay = this.delay === undefined ? want : this.delay + (want - this.delay) * (want > this.delay ? 0.3 : 0.03);
+    return st;
+  }
+
+  // advance the render clock once per frame (by real elapsed time: the frame dt is capped for physics)
+  _tickClock(now) {
+    const dt = Math.min(0.5, Math.max(0, now - (this._clockNow ?? now)));
+    this._clockNow = now;
+    if (this.clockOff === undefined) return;
+    const target = now - this.clockOff - (this.delay ?? DELAY_MIN);
+    if (this.rt === undefined || Math.abs(target - this.rt) > 1.0) this.rt = target;
+    else this.rt += dt * clamp(1 + (target - this.rt) * 2.5, 0.6, 1.6);
+    if (this.rt > this.lastST + EXTRAP) this.rt = this.lastST + EXTRAP;   // never run off into the future
   }
 
   onSnapshot(m) {
     const now = performance.now() / 1000;
+    const st = this._clock(m, now);
     const seen = new Set();
     for (const s of m.list) {
       seen.add(s.id);
@@ -44,8 +91,10 @@ export class Entities {
         this.group.add(e.obj);
         this.map.set(s.id, e);
       }
-      e.snaps.push({ t: now, s });
-      if (e.snaps.length > 4) e.snaps.shift();
+      const sn = e.snaps;
+      if (sn.length && st <= sn[sn.length - 1].t) sn[sn.length - 1] = { t: st, s };   // same tick again: keep the newest
+      else sn.push({ t: st, s });
+      if (sn.length > KEEP) sn.shift();
       e.last = s;
       if (s.type === 'npc') {
         const v = s.v || 0;
@@ -112,24 +161,44 @@ export class Entities {
     if (e.bubble) e.bubble.remove();
   }
 
-  // interpolated state at render time
-  _state(e, now) {
-    const snaps = e.snaps;
-    const t = now - DELAY;
-    let a = snaps[0], b = snaps[snaps.length - 1];
-    for (let i = 0; i < snaps.length - 1; i++) if (snaps[i].t <= t && snaps[i + 1].t >= t) { a = snaps[i]; b = snaps[i + 1]; break; }
+  // interpolated state at render time (server clock)
+  _state(e) {
+    const sn = e.snaps;
+    const last = sn[sn.length - 1];
+    const t = this.rt ?? last.t;
+    if (sn.length < 2 || t <= sn[0].t) {
+      const f = t <= sn[0].t ? sn[0] : last;
+      return { pos: f.s.p.slice(0, 3), yaw: f.s.yaw || 0, speed: 0, s: f.s };
+    }
+    if (t >= last.t) {
+      // past the newest snapshot: carry on along the last step for a moment, then hold
+      const prev = sn[sn.length - 2], span = last.t - prev.t;
+      const pa = prev.s.p, pb = last.s.p;
+      const jump = Math.hypot(pb[0] - pa[0], pb[2] - pa[2]);
+      let pos = pb.slice(0, 3), speed = 0;
+      if (span > 0 && span <= 0.3 && jump < 3 && !last.s.dead) {
+        const x = Math.min(t - last.t, EXTRAP) / span;
+        pos = [pb[0] + (pb[0] - pa[0]) * x, pb[1] + Math.max(0, pb[1] - pa[1]) * x, pb[2] + (pb[2] - pa[2]) * x];
+        speed = t - last.t < EXTRAP ? jump / span : 0;
+      }
+      return { pos, yaw: last.s.yaw || 0, speed, s: last.s };
+    }
+    let i = sn.length - 2;
+    while (i > 0 && sn[i].t > t) i--;
+    const a = sn[i], b = sn[i + 1];
     const span = Math.max(1e-3, b.t - a.t);
-    const k = clamp((t - a.t) / span, 0, 1.2);
+    const k = clamp((t - a.t) / span, 0, 1);
     const pa = a.s.p, pb = b.s.p;
+    const step = Math.hypot(pb[0] - pa[0], pb[2] - pa[2]);
+    if (step > 4 || Math.abs(pb[1] - pa[1]) > 4) return { pos: (k < 0.5 ? pa : pb).slice(0, 3), yaw: (k < 0.5 ? a : b).s.yaw || 0, speed: 0, s: b.s };   // teleported
     const pos = [lerp(pa[0], pb[0], k), lerp(pa[1], pb[1], k), lerp(pa[2], pb[2], k)];
-    const yaw = lerpAngle(a.s.yaw || 0, b.s.yaw || 0, Math.min(1, k));
-    // speed from the last two snapshots
-    const sp = snaps.length > 1 ? Math.hypot(pb[0] - snaps[snaps.length - 2].s.p[0], pb[2] - snaps[snaps.length - 2].s.p[2]) / Math.max(0.03, b.t - snaps[snaps.length - 2].t) : 0;
-    return { pos, yaw, speed: sp, s: b.s };
+    const yaw = lerpAngle(a.s.yaw || 0, b.s.yaw || 0, k);
+    return { pos, yaw, speed: step / span, s: k < 0.5 ? a.s : b.s };
   }
 
   update(dt, camera) {
     const now = performance.now() / 1000;
+    this._tickClock(now);
     this._placed = [];
     const world = this.game.world;
     const cam = camera.position;
@@ -141,18 +210,21 @@ export class Entities {
     const list = [...this.map.values()].sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
     for (const e of list) {
       this._ensureModel(e);
-      const st = this._state(e, now);
+      const st = this._state(e);
       e.pos = st.pos;
       e.obj.position.set(st.pos[0], st.pos[1], st.pos[2]);
       e.obj.rotation.y = st.yaw;
-      e.speed = e.speed === undefined ? st.speed : lerp(e.speed, st.speed, 1 - Math.exp(-dt * 8));
+      // smoothed ground speed drives the gait; it settles quickly to zero so nobody walks on the spot
+      e.speed = e.speed === undefined ? st.speed : lerp(e.speed, st.speed, 1 - Math.exp(-dt * (st.speed < e.speed ? 12 : 7)));
+      if (e.speed < 0.05) e.speed = 0;
       const dist = Math.hypot(st.pos[0] - cam.x, st.pos[1] - cam.y, st.pos[2] - cam.z);
       e.dist = dist;
       if (!e.model) continue;
       // light at the entity
       const L = world.lightAt(st.pos[0], st.pos[1] + 1.0, st.pos[2]);
       const sky = Math.pow(L[0] / 15, 1.6) * (0.12 + daylight * 0.98), blk = Math.pow(L[1] / 15, 1.5);
-      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15));
+      const torch = blk > 0.05 ? clamp(blk / (blk + sky * 1.3 + 0.05)) : 0;     // share of the light from lamps and fires
+      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15), torch);
       const s = st.s;
       if (s.type === 'item') {
         e.obj.rotation.y = now * 1.5 + (e.created % 7);

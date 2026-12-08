@@ -75,7 +75,7 @@ HUMAN_LOCI += [
     L("myopia", "additive", 13, _add(0.5)),
 ]
 FACE = ["face_w", "jaw", "chin", "cheek", "nose_len", "nose_w", "eye_size", "eye_gap", "eye_tilt", "brow", "lips", "ears",
-        "forehead", "shoulders", "hips", "bust", "leg_ratio", "neck"]
+        "forehead", "shoulders", "hips", "bust", "leg_ratio", "neck", "waist", "thighs"]
 for k, f in enumerate(FACE):
     HUMAN_LOCI.append(L("f_" + f, "additive", 14 + k % 4, _anc_add("f_" + f, 0.45)))
 TEMPER = ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism", "impulsivity", "aggression",
@@ -303,10 +303,14 @@ def human_phenotype(g, age=30.0, diet=0.6, wealth=0.5, activity=0.5):
         face["shoulders"] = round(face["shoulders"] - 0.4, 3)
         face["jaw"] = round(face["jaw"] - 0.4, 3)
         face["bust"] = round((face["bust"] + 0.6) * adult, 3)  # torso profile only; the base body is a neutral mannequin
+        face["waist"] = round(face["waist"] + 0.45, 3)          # a narrower waist (more defined with adulthood)
+        face["thighs"] = round(face["thighs"] + 0.3, 3)
     else:
         face["bust"] = 0.0
         face["jaw"] = round(face["jaw"] + 0.3, 3)
         face["shoulders"] = round(face["shoulders"] + 0.35, 3)
+        face["waist"] = round(face["waist"] - 0.2, 3)
+    shape = body_shape(sex, adult, face, body_fat, build)
     temper = {k: round(clamp(0.5 + g.additive("t_" + k) * 0.5), 3) for k in TEMPER}
     health = {k: round(clamp(0.5 + g.additive("h_" + k) * 0.5), 3) for k in ("fitness", "immune", "longevity", "fertility")}
     traits = []
@@ -325,7 +329,34 @@ def human_phenotype(g, age=30.0, diet=0.6, wealth=0.5, activity=0.5):
             "build": round(build, 3), "skin": "#%02x%02x%02x" % skin, "skin_l": round(skin_l, 3), "eye": eye_hex, "eye_name": eye_name,
             "hair": "#%02x%02x%02x" % hair, "hair_name": hair_name, "hair_texture": texture,
             "hair_thick": round(clamp(0.5 + g.additive("hairthick") * 0.5), 3), "bald": round(bald, 3), "face": face,
-            "temper": temper, "health": health, "traits": traits, "adult": round(adult, 3), "form": form, "frame": round(frame, 3)}
+            "temper": temper, "health": health, "traits": traits, "adult": round(adult, 3), "form": form, "frame": round(frame, 3),
+            "shape": shape}
+
+
+def body_shape(sex, adult, face, fat, build):
+    """A plain-words name for someone's figure (shown in the inspector; the model uses the numbers)."""
+    if adult < 0.5:
+        return "child"
+    bust, hips, waist, sh = face.get("bust", 0), face.get("hips", 0), face.get("waist", 0), face.get("shoulders", 0)
+    if sex == "f":
+        if fat > 0.34:
+            return "curvy"
+        if waist > 0.55 and hips > 0.55 and bust > 0.55:
+            return "hourglass"
+        if hips - bust > 0.45:
+            return "pear"
+        if sh > 0.15 or build > 0.5:
+            return "athletic"
+        if bust - hips > 0.35:
+            return "full-figured"
+        return "slender" if waist > 0.3 else "straight"
+    if fat > 0.32:
+        return "stocky"
+    if sh > 0.7 or build > 0.6:
+        return "broad"
+    if build < -0.4 and fat < 0.15:
+        return "wiry"
+    return "average"
 
 
 # ---------------------------------------------------------------------------

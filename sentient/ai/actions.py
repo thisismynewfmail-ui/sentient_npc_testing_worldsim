@@ -41,6 +41,7 @@ class Action:
     def __init__(self, **kw):
         self.kw = kw
         self.mover = None
+        self.search = None          # a path search in progress (spread over ticks)
         self.t = 0.0
         self.phase = "go"
         self.goal = None
@@ -49,40 +50,129 @@ class Action:
 
     # -- helpers -----------------------------------------------------------
     def go(self, npc, ctx, goal, near=0.0, run=False, max_nodes=5000):
-        """Plan a path to goal cell; returns True when a path exists."""
+        """Start planning a path to goal cell.  Short paths are found at once; longer searches continue over the next
+        ticks (move() reports 'moving' while the person stops to think), so no single tick stalls the world.
+        Returns False only when it is clear at once that there is no way there."""
         if goal is None:
             return False
         self.goal = tuple(goal)
+        self.run, self.near, self.max_nodes = run, near, max_nodes
         start = feet_cell(npc)
         if start == self.goal or (near > 0 and dist_to(npc, goal) <= near):
             self.mover = None
+            self.search = None
             return True
-        path = nav.find_path(ctx.world, start, self.goal, max_nodes=max_nodes, cost_fn=ctx.path_cost(npc), near=near)
+        # re-planning toward (nearly) the same place: keep walking the old route until the new one is ready,
+        # so people following someone don't stop dead every time they look for a better way
+        old = self.mover
+        keep = (old is not None and not old.done and getattr(old, "goal", None) is not None
+                and math.dist(old.goal, self.goal) < 8.0)
+        self.search = nav.PathSearch(ctx.world, start, self.goal, max_nodes=max_nodes, cost_fn=ctx.path_cost(npc), near=near)
+        self.mover = old if keep else None
+        if self.search.failed:
+            self.search = None
+            return keep
+        self.search.step(ctx.path_budget(npc, 220))
+        if self.search.done:
+            return self._finish_search(npc, ctx) != "stuck"
+        return True
+
+    def _new_mover(self, npc, path):
+        """Walk a freshly found path, starting from the waypoint the person has already reached
+        (they may have kept walking while it was planned)."""
+        m = nav.Mover(path, npc.walk_speed() * (2.3 if self.run else 1.0))
+        best, bi = None, 0
+        for k in range(min(len(path), 8)):
+            c = path[k]
+            if abs(c[3] - npc.pos[1]) > 1.2:
+                continue
+            d = math.hypot(c[0] + 0.5 - npc.pos[0], c[2] + 0.5 - npc.pos[2])
+            if best is None or d < best:
+                best, bi = d, k
+        if best is not None:
+            m.i = min(len(path) - 1, bi + 1) if best < 0.8 else bi
+        m.goal = self.goal
+        return m
+
+    def _finish_search(self, npc, ctx):
+        """A search ended: follow its path, else head for a midpoint of a long trip, else get as close as we can."""
+        search, self.search = self.search, None
+        path = search.result
+        old = self.mover if (self.mover is not None and not self.mover.done) else None
         if not path:
-            # long trip: walk to an intermediate point along the way
-            if math.hypot(goal[0] - start[0], goal[2] - start[2]) > 40:
-                d = math.hypot(goal[0] - start[0], goal[2] - start[2])
+            start = search.start if hasattr(search, "start") else feet_cell(npc)
+            goal = self.goal
+            d = math.hypot(goal[0] - start[0], goal[2] - start[2])
+            if d > 40 and not getattr(search, "midpoint", False):
                 mx = int(start[0] + (goal[0] - start[0]) / d * 30)
                 mz = int(start[2] + (goal[2] - start[2]) / d * 30)
                 mid = nav.nearest_standable(ctx.world, mx, start[1], mz, 4)
                 if mid:
-                    path = nav.find_path(ctx.world, start, mid, max_nodes=max_nodes, cost_fn=ctx.path_cost(npc), near=2.0)
-            if not path:
-                return False
-        speed = npc.walk_speed() * (2.3 if run else 1.0)
-        self.mover = nav.Mover(path, speed)
-        npc.anim = "run" if run else "walk"
-        return True
+                    self.search = nav.PathSearch(ctx.world, start, mid, max_nodes=self.max_nodes, cost_fn=ctx.path_cost(npc), near=2.0)
+                    self.search.midpoint = True
+                    self.search.leg = getattr(search, "leg", False)
+                    if not self.search.failed:
+                        return "moving"
+                    self.search = None
+            part = search.partial()
+            if part and len(part) > 1 and math.dist(part[-1][:3], start) >= 2.0:
+                path = part                      # the closest we can get; replan from there
+            elif old is not None:
+                return "moving"                  # no better way found: carry on along the route we have
+            else:
+                return "stuck"
+        path = list(path)
+        if getattr(search, "leg", False) and old is not None and tuple(old.path[-1][:3]) == tuple(path[0][:3]):
+            # the next leg of a long trip: run on into it without cutting the corners of the current one
+            m = nav.Mover(list(old.path) + path[1:], old.speed)
+            m.i, m.opened, m.progress_t, m.last_d = old.i, old.opened, old.progress_t, old.last_d
+        else:
+            m = self._new_mover(npc, path)
+            if old is not None:
+                m.opened = old.opened            # doors opened on the old route still get closed behind us
+        m.goal = self.goal
+        self.mover = m
+        npc.anim = "run" if self.run else "walk"
+        return "moving"
 
     def move(self, npc, ctx, dt):
         """Advance along the path.  Returns 'arrived', 'moving' or 'stuck'."""
+        if self.search is not None:
+            if not self.search.done:
+                self.search.step(ctx.path_budget(npc, 400))
+            if not self.search.done:
+                if self.mover is not None and not self.mover.done:
+                    # still thinking about the way ahead: carry on along the current route meanwhile
+                    if self.mover.step(npc, ctx.world, dt, ctx.on_door) != "moving":
+                        npc.vel[0] = npc.vel[2] = 0.0
+                else:
+                    npc.vel[0] = npc.vel[2] = 0.0
+                return "moving"
+            r = self._finish_search(npc, ctx)
+            if r == "stuck":
+                return "stuck"
+            if self.search is not None and self.mover is None:
+                return "moving"
         if self.mover is None:
             return "arrived"
         r = self.mover.step(npc, ctx.world, dt, ctx.on_door)
+        if r == "moving" and self.search is None and self.goal and not getattr(self.mover, "leg_ahead", False):
+            # a partial route toward a far goal: plan the next leg from its end before we get there
+            path = self.mover.path
+            if len(path) - self.mover.i <= 4 and path and math.dist(path[-1][:3], self.goal) > 2.5 + self.near:
+                self.mover.leg_ahead = True
+                end = tuple(path[-1][:3])
+                self.search = nav.PathSearch(ctx.world, end, self.goal, max_nodes=self.max_nodes, cost_fn=ctx.path_cost(npc),
+                                             near=max(1.0, self.near))
+                self.search.leg = True
+                if self.search.failed:
+                    self.search = None
         if r == "arrived":
+            if self.search is not None:
+                return "moving"                  # the next leg is being planned
             if self.goal and dist_to(npc, self.goal) > 2.5:
                 # partial path toward a far goal: keep going
-                if not self.go(npc, ctx, self.goal, near=1.0):
+                if not self.go(npc, ctx, self.goal, near=max(1.0, self.near), run=self.run, max_nodes=self.max_nodes):
                     return "stuck"
                 return "moving"
             self.mover = None
@@ -90,11 +180,14 @@ class Action:
             self.fail_count += 1
             if self.fail_count > 3:
                 return "stuck"
-            if self.goal and not self.go(npc, ctx, self.goal, near=1.0):
+            if self.goal and not self.go(npc, ctx, self.goal, near=max(1.0, self.near), run=self.run, max_nodes=self.max_nodes):
                 return "stuck"
             npc.vel[1] = 6.0 if npc.on_ground else npc.vel[1]
             return "moving"
         return r
+
+    def planning(self):
+        return self.search is not None
 
     def start(self, npc, ctx):
         return True
@@ -192,6 +285,411 @@ class Wander(Action):
         return "run"
 
 
+@register
+class SeekSolitude(Action):
+    """Had enough of people: go somewhere quiet - home, or a spot away from the crowd - until ready for company again."""
+    name = "solitude"
+    label = "getting some space"
+    group = "leisure"
+
+    def start(self, npc, ctx):
+        goal = ctx.quiet_spot(npc)
+        if not goal:
+            return False
+        self.stay = random.uniform(40.0, 90.0)
+        return self.go(npc, ctx, goal, near=1.2, max_nodes=4000)
+
+    def step(self, npc, ctx, dt):
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "walk" if self.mover is not None else "idle"
+            if r == "stuck":
+                return "fail"
+            if r == "arrived":
+                self.phase = "be"
+                npc.pose = random.choice(["arms_crossed", "hands_behind_back", None])
+            return "run"
+        self.t += dt
+        npc.anim = "idle"
+        npc.vel[0] = npc.vel[2] = 0.0
+        if npc.mind.company > 0.7 or self.t > self.stay:
+            return "done"
+        if getattr(npc, "near_people", 0) > 1.5 and self.t > 10:
+            return "fail"                     # followed by a crowd: try elsewhere next time
+        return "run"
+
+
+@register
+class SeekCompany(Action):
+    """Missing people: go where they are - a friend's usual haunt, the tavern, the market - or toward a voice."""
+    name = "seek_company"
+    label = "looking for company"
+    group = "social"
+
+    def start(self, npc, ctx):
+        goal = self.kw.get("pos") or ctx.company_spot(npc)
+        if not goal:
+            return False
+        goal = [int(math.floor(goal[0])), int(math.floor(goal[1])), int(math.floor(goal[2]))]
+        return self.go(npc, ctx, goal, near=2.5, max_nodes=5000)
+
+    def step(self, npc, ctx, dt):
+        r = self.move(npc, ctx, dt)
+        npc.anim = "walk" if self.mover is not None else "idle"
+        if getattr(npc, "near_people", 0) > 0.5:
+            return "done"                     # found people: the brain will strike up a conversation
+        if r in ("arrived", "stuck"):
+            return "done" if r == "arrived" else "fail"
+        return "run"
+
+
+@register
+class CallOut(Action):
+    """Alone too long: call out to anyone who might hear - and listen for an answer."""
+    name = "call_out"
+    label = "calling out"
+    group = "social"
+
+    def start(self, npc, ctx):
+        npc.vel[0] = npc.vel[2] = 0.0
+        ctx.call_out(npc)
+        self.phase = "wait"
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        npc.anim = "idle"
+        npc.pose = "wave" if self.t < 2.5 else "head_tilt"
+        if self.t > 9.0:
+            return "done"
+        return "run"
+
+
+@register
+class ReportCrime(Action):
+    """Tell a guard what they saw: walk to one (or to the guardhouse), or telephone if they carry one."""
+    name = "report"
+    label = "going to tell the guard"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        self.it = self.kw.get("intent")
+        if not self.it:
+            return False
+        if ctx.has_phone(npc):
+            g = ctx.any_guard(npc)
+            if g is not None:
+                self.phone = g
+                self.phase = "call"
+                npc.vel[0] = npc.vel[2] = 0.0
+                ctx.say(npc, "Hello? Guard? I need to report something.")
+                return True
+        tgt = ctx.nearest_guard(npc)
+        if tgt is None:
+            npc.mind.intents.bump("report", None, -0.25)          # nobody to tell: the urge fades
+            return False
+        self.tgt = tgt
+        self.repath = 0.0
+        if tgt[0] == "place":
+            a = tgt[1]
+            return self.go(npc, ctx, a.get("s") or a["p"], near=1.5, max_nodes=6000)
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.phase == "call":
+            npc.anim = "phone"
+            if self.t > 4.0:
+                ctx.deliver_report(npc, self.phone, self.it, by_phone=True)
+                return "done"
+            return "run"
+        if self.t > 120:
+            return "fail"
+        if self.tgt[0] == "place":
+            g = ctx.nearest_guard(npc)
+            if g and g[0] == "guard":
+                self.tgt = g
+                self.mover = self.search = None
+                return "run"
+            if getattr(self, "waiting", None) is None:
+                r = self.move(npc, ctx, dt)
+                npc.anim = "walk" if self.mover is not None else "idle"
+                if r == "stuck":
+                    return "fail"
+                if r == "arrived":
+                    self.waiting = 0.0                    # at the guardhouse: wait, and call for a guard
+                    self.called = -99.0
+                return "run"
+            self.waiting += dt
+            npc.anim = "idle"
+            npc.vel[0] = npc.vel[2] = 0.0
+            if self.waiting - self.called > 10.0:
+                self.called = self.waiting
+                ctx.shout(npc, random.choice(["Guard! I need a guard!", "Is there a guard here?", "Hello? Guard!"]), "shout")
+            if self.waiting > 45.0:
+                npc.mind.intents.bump("report", None, -0.3)
+                return "fail"
+            return "run"
+        gid = self.tgt[1]
+        gp = ctx.entity_pos(gid)
+        if gp is None:
+            return "fail"
+        d = math.hypot(gp[0] - npc.pos[0], gp[2] - npc.pos[2])
+        if d > 2.3:
+            self.repath -= dt
+            if (self.mover is None and self.search is None) or self.repath <= 0:
+                self.repath = 1.5
+                cell = (int(math.floor(gp[0])), int(math.floor(gp[1] + 0.05)), int(math.floor(gp[2])))
+                if not self.go(npc, ctx, cell, near=1.8, run=d > 12, max_nodes=4000):
+                    return "fail"
+            self.move(npc, ctx, dt)
+            npc.anim = ("run" if d > 12 else "walk") if self.mover is not None else "idle"
+            return "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.look = ("ent", gid)
+        npc.anim = "talk"
+        if not getattr(self, "spoke", False):
+            self.spoke = True
+            self.talk_t = self.t
+            ctx.say(npc, "Guard! %s - I saw %s %s." % (random.choice(["Please, listen", "Excuse me", "You need to hear this"]),
+                                                        ctx.name_of(self.it.get("target")), (self.it.get("data") or {}).get("crime", "do something terrible")))
+        elif self.t - self.talk_t > 3.0:
+            g = ctx.npc(gid)
+            if g is not None:
+                ctx.deliver_report(npc, g, self.it, by_phone=False)
+            return "done"
+        return "run"
+
+
+@register
+class Pursue(Action):
+    """A guard goes after someone they saw or were told about."""
+    name = "pursue"
+    label = "pursuing a suspect"
+    group = "combat"
+
+    def start(self, npc, ctx):
+        self.it = self.kw.get("intent")
+        if not self.it or not ctx.entity_pos(self.it.get("target")):
+            return False
+        self.repath = 0.0
+        ctx.draw_weapon(npc)
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        tid = self.it.get("target")
+        tp = ctx.entity_pos(tid)
+        if tp is None or not ctx.entity_alive(tid) or self.t > 150:
+            npc.mind.intents.drop(self.it)
+            return "done"
+        d = math.hypot(tp[0] - npc.pos[0], tp[2] - npc.pos[2])
+        npc.look = ("ent", tid)
+        if d > 2.2:
+            self.repath -= dt
+            if (self.mover is None and self.search is None) or self.repath <= 0:
+                self.repath = 1.2
+                cell = (int(math.floor(tp[0])), int(math.floor(tp[1] + 0.05)), int(math.floor(tp[2])))
+                if not self.go(npc, ctx, cell, near=1.6, run=True, max_nodes=4000):
+                    return "fail"
+            self.move(npc, ctx, dt)
+            npc.anim = "run" if self.mover is not None else "idle"
+            return "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.mind.intents.drop(self.it)
+        ctx.confront(npc, tid, self.it)
+        return "done"
+
+
+@register
+class Visit(Action):
+    """Go and see a place they heard about or noticed - a new shop, the well someone mentioned."""
+    name = "visit"
+    label = "having a look around"
+    group = "curiosity"
+
+    def start(self, npc, ctx):
+        self.it = self.kw.get("intent")
+        d = (self.it or {}).get("data") or {}
+        goal = d.get("s") or d.get("p")
+        if not goal:
+            return False
+        return self.go(npc, ctx, goal, near=1.5, max_nodes=6000)
+
+    def step(self, npc, ctx, dt):
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "walk" if self.mover is not None else "idle"
+            if r == "stuck":
+                npc.mind.intents.drop(self.it)
+                return "fail"
+            if r == "arrived":
+                self.phase = "look"
+            return "run"
+        self.t += dt
+        npc.anim = "idle"
+        npc.look = None
+        if self.t > 8.0:
+            d = self.it.get("data") or {}
+            if d.get("kind") and d.get("p"):
+                npc.mind.places.learn(d["kind"], d["p"], ctx.now(), stand=d.get("s"), building=self.it.get("target"), town=npc.town, ok=True)
+            npc.mind.needs["fun"] = min(1.0, npc.mind.needs["fun"] + 0.05)
+            npc.mind.intents.drop(self.it)
+            return "done"
+        return "run"
+
+
+@register
+class Emote(Action):
+    """A feeling too strong to keep inside: jumping for joy, crying into their hands, sinking to their knees -
+    and in the worst of it down onto all fours - or stamping in a rage. The body shows what the mind feels."""
+    name = "emote"
+    label = "overcome"
+    group = "leisure"
+    interruptible = True
+
+    KINDS = {
+        "joy": ("cheer", "jumping for joy", (6.0, 10.0)),
+        "despair": ("despair", "in despair", (18.0, 34.0)),
+        "cry": ("cry", "crying", (12.0, 22.0)),
+        "rage": ("rage", "furious", (6.0, 11.0)),
+        "sulk": ("sulk", "sulking", (12.0, 20.0)),
+        "giddy": ("giddy", "giddy", (6.0, 10.0)),
+    }
+
+    def start(self, npc, ctx):
+        k = self.kw.get("kind", "cry")
+        if k not in self.KINDS or ctx.now() - getattr(npc, "last_emote_t", -1e9) < (150.0 if k in ("joy", "giddy") else 75.0):
+            return False
+        npc.last_emote_t = ctx.now()
+        self.anim, self.label, d = self.KINDS[k]
+        self.d = random.uniform(*d)
+        self.phase = "do"
+        npc.vel[0] = npc.vel[2] = 0.0
+        line = self.kw.get("line")
+        if line:
+            ctx.say(npc, line)
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.anim = self.anim
+        npc.pose = None
+        m = npc.mind
+        # crying is a release: sadness and grief ease while it lasts; a rage burns itself out
+        if self.anim in ("cry", "despair"):
+            for e in ("sadness", "grief", "loneliness"):
+                if e in m.emotions:
+                    m.emotions[e] = max(0.0, m.emotions[e] - dt * 0.004)
+        elif self.anim == "rage" and "anger" in m.emotions:
+            m.emotions["anger"] = max(0.0, m.emotions["anger"] - dt * 0.01)
+        if self.anim == "despair" and self.t > 6 and npc.mind.emotions.get("grief", 0) + npc.mind.emotions.get("sadness", 0) < 0.4:
+            return "done"
+        return "done" if self.t >= self.d else "run"
+
+
+@register
+class GoTo(Action):
+    """Walk somewhere (home, a meeting place) because they said they would."""
+    name = "goto"
+    label = "on the way"
+    group = "travel"
+
+    def start(self, npc, ctx):
+        pos = self.kw.get("pos")
+        if not pos:
+            return False
+        self.label = self.kw.get("label", self.label)
+        return self.go(npc, ctx, [int(pos[0]), int(pos[1]), int(pos[2])], near=1.2, max_nodes=8000)
+
+    def step(self, npc, ctx, dt):
+        r = self.move(npc, ctx, dt)
+        npc.anim = "walk" if self.mover is not None else "idle"
+        if r == "arrived":
+            return "done"
+        return "fail" if r == "stuck" else "run"
+
+
+@register
+class SleepRough(Action):
+    """Exhausted and no bed within reach: find shelter close by (or stay put indoors) and sleep where they are."""
+    name = "sleep_rough"
+    label = "sleeping rough"
+    group = "sleep"
+
+    def start(self, npc, ctx):
+        wx = ctx.weather_here(npc)
+        if wx.get("sheltered"):
+            self.phase = "sleep"
+            self._lie(npc)
+            return True
+        spot = ctx.warm_spot(npc)
+        if spot and self.go(npc, ctx, spot.get("s") or spot["p"], near=1.5, max_nodes=5000):
+            return True
+        self.phase = "sleep"
+        self._lie(npc)
+        return True
+
+    def _lie(self, npc):
+        npc.sleeping = True
+        npc.anim = "sleep"
+        npc.vel = [0.0, 0.0, 0.0]
+
+    def step(self, npc, ctx, dt):
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "walk" if self.mover is not None else "idle"
+            if r in ("arrived", "stuck"):
+                self.phase = "sleep"
+                self._lie(npc)
+            return "run"
+        self.t += dt
+        b = npc.body
+        b.energy = min(1.0, b.energy + dt * 0.0025 * ctx.time_scale)
+        if b.energy > 0.7 or self.t > 400 or b.thirst > 0.85 or b.hunger > 0.9:
+            return "done"
+        return "run"
+
+
+@register
+class Patrol(Action):
+    """A guard on duty walks the streets from door to door, looking about - and sees trouble for themselves."""
+    name = "patrol"
+    label = "on patrol"
+    group = "work"
+
+    def start(self, npc, ctx):
+        self.legs = random.randint(3, 6)
+        self.pause = 0.0
+        return self._next(npc, ctx)
+
+    def _next(self, npc, ctx):
+        for _ in range(3):
+            goal = ctx.patrol_point(npc)
+            if goal and self.go(npc, ctx, goal, near=1.5, max_nodes=4000):
+                self.legs -= 1
+                return True
+        return False
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.pause > 0:
+            self.pause -= dt
+            npc.anim = "idle"
+            npc.vel[0] = npc.vel[2] = 0.0
+            if self.pause <= 0 and (self.legs <= 0 or not self._next(npc, ctx)):
+                return "done"
+            return "run"
+        r = self.move(npc, ctx, dt)
+        npc.anim = "walk" if self.mover is not None else "idle"
+        if r in ("arrived", "stuck"):
+            self.pause = random.uniform(3.0, 7.0)         # stop, look around
+            npc.look = None
+        npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + dt * 0.001)
+        return "run"
+
+
 class AtAnchor(Action):
     """Go to an anchor's stand point, then perform for a while."""
     use_anim = "idle"
@@ -207,7 +705,7 @@ class AtAnchor(Action):
             return False
         stand = self.a.get("s") or self.a.get("p")
         self.d = random.uniform(*self.dur)
-        return self.go(npc, ctx, stand, near=0.0)
+        return self.go(npc, ctx, stand, near=0.0, max_nodes=9000)
 
     def perform(self, npc, ctx, dt):
         return "run" if self.t < self.d else "done"
@@ -286,14 +784,29 @@ class Eat(Action):
     name = "eat"
     label = "having a meal"
     group = "eat"
+    interruptible = False          # a few seconds per serving; only emergencies cut a meal short
+
+    def stop(self, npc, ctx):
+        # cut short: the uneaten serving goes back in the pocket (food never just vanishes)
+        if getattr(self, "food", None) is not None and not getattr(self, "eaten", False):
+            left = npc.inv.add(self.food)
+            if left:
+                ctx.drop_item(left, npc.pos)
+            self.food = None
+        super().stop(npc, ctx)
 
     def start(self, npc, ctx):
         self.food = None
-        i = ctx.best_food(npc)
+        drink = bool(self.kw.get("drink"))
+        i = ctx.best_food(npc, drink=drink)
+        if i is None and not drink:
+            i = None
+        if drink:
+            self.label = "having a drink"
         if i is not None:
             self.food = npc.inv.take_slot(i, 1)
             npc.held = self.food["k"]
-            npc.anim = "eat"
+            npc.anim = "drink" if drink else "eat"
             self.phase = "do"
             # sit down at a nearby table if there is one
             return True
@@ -303,11 +816,24 @@ class Eat(Action):
         self.t += dt
         if self.t >= 5.0:
             d = I.get(self.food["k"])
+            self.eaten = True
             if d:
                 ev = npc.body.consume(d.get("food"), d.get("potion"))
                 npc.mind.feel("contentment", 0.15, None, "a good meal")
                 if "sick" in ev:
                     npc.mind.feel("disgust", 0.3, None, "that food was off")
+            # a meal is not one bite: keep going (up to three servings) while still hungry or thirsty
+            drink = bool(self.kw.get("drink"))
+            self.servings = getattr(self, "servings", 1) + 1
+            still = npc.body.thirst > 0.25 if drink else npc.body.hunger > 0.3
+            if still and self.servings <= 3:
+                i = ctx.best_food(npc, drink=drink)
+                if i is not None:
+                    self.food = npc.inv.take_slot(i, 1)
+                    self.eaten = False
+                    npc.held = self.food["k"]
+                    self.t = 0.0
+                    return "run"
             return "done"
         return "run"
 
@@ -322,7 +848,13 @@ class FetchFood(AtAnchor):
 
     def perform(self, npc, ctx, dt):
         if self.t >= self.d:
-            got = ctx.take_from_storage(npc, self.a, lambda it: bool((I.get(it["k"]) or {}).get("food")), 2)
+            if self.kw.get("drink"):
+                pred = lambda it: bool((I.get(it["k"]) or {}).get("food", {}).get("hydration", 0) > 3
+                                       and (I.get(it["k"]) or {}).get("food", {}).get("alcohol", 0) <= 0.15)
+            else:
+                pred = lambda it: bool((I.get(it["k"]) or {}).get("food")) and "raw" not in (I.get(it["k"]) or {}).get("tags", []) \
+                    and (I.get(it["k"]) or {}).get("food", {}).get("nutrition", 0) >= 1
+            got = ctx.take_from_storage(npc, self.a, pred, 2)
             return "done" if got else "fail"
         npc.anim = "reach"
         return "run"
@@ -354,17 +886,102 @@ class BuyAt(AtAnchor):
 
 @register
 class DrinkAt(AtAnchor):
+    """Drink at a well, fountain, tap, the tavern keg (paid for) or kneeling at a river bank."""
     name = "drink"
     label = "getting a drink"
     group = "drink"
     dur = (3.0, 5.0)
 
+    def on_arrive(self, npc, ctx):
+        super().on_arrive(npc, ctx)
+        if self.a.get("natural"):
+            npc.anim = "kneel"
+            self.label = "drinking from the water"
+
     def perform(self, npc, ctx, dt):
         if self.t >= self.d:
             npc.body.thirst = max(0.0, npc.body.thirst - 0.6)
+            if self.a.get("k") == "keg":
+                price = 1.0
+                if npc.wallet >= price:
+                    npc.wallet -= price
+                    ctx.pay_building(self.a.get("src"), price)
+                npc.body.bac = min(0.3, getattr(npc.body, "bac", 0.0) + 0.01)
+                npc.mind.needs["fun"] = min(1.0, npc.mind.needs["fun"] + 0.05)
             return "done"
-        npc.anim = "drink"
+        npc.anim = "kneel" if self.a.get("natural") else "drink"
         return "run"
+
+
+@register
+class TreatWounds(Action):
+    """Bleeding: stop, kneel and bind the wound - with a bandage if they carry one, else a strip of cloth."""
+    name = "treat_wounds"
+    label = "binding a wound"
+    group = "safety"
+    interruptible = False
+
+    def start(self, npc, ctx):
+        self.dur = 6.0
+        npc.vel[0] = npc.vel[2] = 0.0
+        self.phase = "do"
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        npc.anim = "kneel"
+        npc.pose = "tend_wound"
+        npc.vel[0] = npc.vel[2] = 0.0
+        if self.t >= self.dur:
+            b = npc.body
+            band = None
+            for i, it in enumerate(npc.inv.slots):
+                if it and it["k"] in ("bandage", "medkit", "cloth_strip"):
+                    band = i
+                    break
+            if band is not None:
+                npc.inv.take_slot(band, 1)
+            worst = sorted(b.parts.items(), key=lambda kv: -kv[1]["bleed"])
+            for name, part in worst[:2 if band is not None else 1]:
+                if part["bleed"] > 0:
+                    part["dressed"] = True
+                    part["bleed"] *= 0.5 if band is None else 0.25
+            npc.mind.feel("contentment", 0.15, None, "the bleeding has slowed", None, ctx.now())
+            return "done"
+        return "run"
+
+
+@register
+class WarmUp(AtAnchor):
+    """Too cold or caught in the rain: get indoors, by a fire if there is one, until warm and dry."""
+    name = "warm_up"
+    label = "warming up"
+    group = "safety"
+    dur = (30.0, 60.0)
+
+    def on_arrive(self, npc, ctx):
+        super().on_arrive(npc, ctx)
+        k = self.a.get("k")
+        npc.near_fire = k in ("hearth", "stove", "brazier", "campfire")
+        npc.blanket = k == "bed"                  # wrapped up in the covers
+        npc.anim = "sit" if k in ("seat", "bed") else "idle"
+        npc.pose = "hug_self"
+
+    def perform(self, npc, ctx, dt):
+        b = npc.body
+        env = ctx.weather_here(npc)
+        cold = getattr(b, "cold_stress", 0.0)
+        npc.pose = "hug_self" if cold > 0.5 else ("hands_to_fire" if getattr(npc, "near_fire", False) else None)
+        if self.t > 8.0 and cold < 0.3 and b.temp >= 36.6 and getattr(b, "wet", 0) < 0.25 and not env.get("raining"):
+            return "done"
+        if self.t > self.d * 2:
+            return "done"
+        return "run"
+
+    def stop(self, npc, ctx):
+        npc.near_fire = False
+        npc.blanket = False
+        super().stop(npc, ctx)
 
 
 @register
@@ -742,6 +1359,9 @@ class Hide(Action):
         else:
             if npc.mind.emotions.get("fear", 0) < 0.15:
                 return "done"
+            b = npc.body
+            if b.thirst > 0.7 or b.hunger > 0.85 or b.temp < 35.8:
+                return "done"                          # fear gives way to thirst, hunger and cold
         return "done" if self.t > 90 else "run"
 
 
@@ -803,7 +1423,7 @@ class Fight(Action):
         self.cool -= dt
         if d > reach * 0.9:
             self.repath -= dt
-            if self.mover is None or self.repath <= 0:
+            if (self.mover is None and self.search is None) or self.repath <= 0:
                 self.repath = 1.0
                 cell = (int(math.floor(tp[0])), int(math.floor(tp[1] + 0.05)), int(math.floor(tp[2])))
                 if not self.go(npc, ctx, cell, near=min(reach * 0.8, 1.5), run=True, max_nodes=1500):
@@ -963,18 +1583,30 @@ class Follow(Action):
         npc.look = ("ent", self.target)
         if d > self.dist + 0.8 or abs(tp[1] - npc.pos[1]) > 2.5:
             self.repath -= dt
-            if self.mover is None or self.repath <= 0:
-                self.repath = 1.2
+            if (self.mover is None and self.search is None) or self.repath <= 0:
+                self.repath = 1.5
                 cell = (int(math.floor(tp[0])), int(math.floor(tp[1] + 0.05)), int(math.floor(tp[2])))
-                self.go(npc, ctx, cell, near=self.dist, run=d > 9, max_nodes=2500)
+                if not self.go(npc, ctx, cell, near=self.dist, run=d > 9, max_nodes=3000):
+                    self.mover = None
             r = self.move(npc, ctx, dt)
-            npc.anim = "run" if d > 9 else "walk"
-            if r == "stuck" and d > 40:
+            # walk or run only while actually going somewhere (never on the spot)
+            npc.anim = ("run" if d > 9 else "walk") if self.mover is not None else "idle"
+            # keep track of progress: someone who can't get closer catches up out of sight
+            best = getattr(self, "best_d", None)
+            if best is None or d < best - 0.5:
+                self.best_d, self.no_progress = d, 0.0
+            else:
+                self.no_progress = getattr(self, "no_progress", 0.0) + dt
+            if (r == "stuck" and d > 24) or (self.no_progress > 8.0 and d > 14) or d > 48:
                 ctx.teleport_near(npc, tp)
+                self.best_d, self.no_progress = None, 0.0
+                self.mover = self.search = None
         else:
             if self.mover:
                 self.mover.release_doors(ctx.world, npc)
             self.mover = None
+            self.search = None
+            self.best_d, self.no_progress = None, 0.0
             npc.vel[0] = npc.vel[2] = 0.0
             npc.anim = "idle"
         self.t += dt

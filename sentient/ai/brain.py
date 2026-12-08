@@ -21,6 +21,7 @@ from ..ai.nn import MLP
 from ..items import items as I
 from ..items import clothing as C
 from . import actions as A
+from . import society as SOC2
 
 GROUPS = ["sleep", "eat", "drink", "hygiene", "work", "shop", "social", "leisure", "dress", "safety", "curiosity", "chores",
           "travel", "worship"]
@@ -116,9 +117,24 @@ class Brain:
         # --- emergencies -------------------------------------------------
         fear = m.emotions.get("fear", 0.0)
         threat = ctx.threat_of(n)
-        if threat and fear > 0.35:
+        # survival needs that eventually outweigh fear and hiding
+        dire = max(b.thirst - 0.6, b.hunger - 0.75, max(0.0, 36.0 - b.temp) * 0.5, 0.0)
+        if threat and ctx.is_vermin(threat) and n.age >= 10 and b.health() > 0.5 \
+                and fear < 0.75 + n.stats.get("courage", 0.5) * 0.4:
+            # a rat or a scorpion is chased off with a boot, not fled from
+            add(1.7, A.Fight, "Shoo! Get away!", target=threat)
+        elif threat and fear > 0.35:
             if fear > n.stats.get("courage", 0.5) * 0.9 or b.health() < 0.4:
                 add(1.6 + fear, A.Flee, "I'm scared of %s" % ctx.name_of(threat), threat=threat)
+        # protectors: guards, soldiers, hunters - and brave armed folk - go after dangerous animals in town
+        if n.age >= 16 and b.health() > 0.4 and (n.profession in ("guard", "soldier", "hunter")
+                                                  or (n.stats.get("courage", 0.5) > 0.75 and ctx.armed(n))):
+            beast = ctx.hostile_in_view(n, 26)
+            if beast:
+                add(1.8 if n.profession in ("guard", "soldier") else 1.5, A.Fight, "Get away from them!", target=beast)
+        bleed = b.bleeding() if hasattr(b, "bleeding") else 0.0
+        if bleed > 0.2:
+            add(1.25 + min(1.0, bleed / 4.0), A.TreatWounds, "I'm bleeding", )
         anger = m.emotions.get("anger", 0.0)
         foe = ctx.grudge_target(n)
         if foe:
@@ -133,18 +149,23 @@ class Brain:
         if shame_need > 0.25:
             add(1.4 + shame_need, A.Hide, "Everyone can see me like this!", reason="shame")
         if fear > 0.6 and not threat:
-            add(0.9 + fear * 0.5, A.Hide, "I need to hide", reason="fear")
+            add(0.9 + fear * 0.5 - dire * 2.5, A.Hide, "I need to hide", reason="fear")
         drop = ctx.stuck_high(n)
         if drop:
             add(2.5, A.GetDown, "I'm stuck up here", drop=drop)
         noise = ctx.recent_noise(n)
-        if noise and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) and fear < 0.5:
+        if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "fight", "gunshot", "shout") and fear < 0.8:
+            add(1.45, A.Investigate, "Trouble - %s" % noise[2], pos=noise[0])      # guards run toward screams
+        elif noise and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) and fear < 0.5:
             add(0.6 + noise[1] * 0.5 + n.tags.get("curious", 0) * 0.2, A.Investigate, "What was that %s?" % noise[2], pos=noise[0])
         # --- body ---------------------------------------------------------
         sleepy = (1 - b.energy) ** 1.4 + (0.55 if sch["night"] else 0.0) * (1.2 - n.tags.get("impulsive", 0) * 0.3)
         bed = ctx.my_bed(n)
         if bed and sleepy > 0.3:
             add(sleepy, A.Sleep, "Time to sleep", anchor=bed)
+        if sleepy > 0.85 and (not bed or ctx.now() < self.cooldown.get("sleep", 0)):
+            # can't get to a bed (or haven't one): sleep wherever is sheltered rather than drop where they stand
+            add(sleepy * 0.9, A.SleepRough, "I'll just rest here")
         hunger = b.hunger ** 1.3 * 1.25 + (0.15 if sch["meal"] else 0)
         if hunger > 0.15:
             if ctx.best_food(n) is not None:
@@ -159,11 +180,28 @@ class Brain:
         thirst = b.thirst ** 1.3 * 1.3
         if thirst > 0.15:
             if ctx.best_food(n, drink=True) is not None:
-                add(thirst, A.Eat, "I'm thirsty")
+                add(thirst, A.Eat, "I'm thirsty", drink=True)
             else:
                 src = ctx.find_water(n)
                 if src:
-                    add(thirst * 0.9, A.DrinkAt, "I need water", anchor=src)
+                    add(thirst * (0.8 if src.get("natural") else 0.9), A.DrinkAt,
+                        "I'll drink at the river" if src.get("natural") else "I need water", anchor=src)
+                pantry = ctx.home_pantry(n, drink=True)
+                if pantry:
+                    add(thirst * 0.88, A.FetchFood, "There's something to drink at home", anchor=pantry, drink=True)
+                vend = ctx.find_vendor(n, "drink")
+                if vend and n.wallet > 1:
+                    add(thirst * 0.8, A.BuyAt, "I'll buy something to drink", anchor=vend[1], building=vend[0], want="drink")
+        # --- warmth & shelter: shivering, or caught in cold rain, sends people indoors and to the fire
+        cold = getattr(b, "cold_stress", 0.0)
+        danger = max(0.0, 36.3 - b.temp) * 1.6                     # the core itself cooling: urgent
+        wx = ctx.weather_here(n)
+        soaked = wx.get("raining") and not wx.get("sheltered") and wx.get("temp_c", 18) < 14
+        if cold > 0.45 or danger > 0 or soaked:
+            spot = ctx.warm_spot(n)
+            if spot:
+                add(cold * cold * 0.55 + danger + (0.3 if soaked else 0.0) + max(0.0, getattr(b, "wet", 0.0) - 0.3) * 0.3, A.WarmUp,
+                    "I'm freezing" if danger > 0 or cold > 0.85 else ("I should get out of this rain" if soaked else "I'm cold"), anchor=spot)
         if b.bladder > 0.55:
             fx = ctx.find_fixture(n, "toilet")
             if fx:
@@ -185,6 +223,51 @@ class Brain:
             willing = ctx.willing(n, "build")
             add(willing * 0.6 + (0.3 if n.profession in ("builder", "mason", "carpenter", "laborer") and sch["working"] else 0),
                 A.Build, "The town needs hands on the new %s" % proj[1].get("kind", "building"), project=proj[1], town=proj[0])
+        # --- feelings the body has to let out (more for the expressive, less for the composed) ----------------
+        expressive = 0.6 + n.tags.get("impulsive", 0) * 0.4 + n.tags.get("outgoing", 0) * 0.2 + n.tags.get("anxious", 0) * 0.2 \
+            - n.tags.get("disciplined", 0) * 0.3 - n.tags.get("calm", 0) * 0.2
+        emo = m.emotions
+        sad = max(emo.get("grief", 0), emo.get("sadness", 0) * 0.9, emo.get("loneliness", 0) * 0.85)
+        if sad > 0.55 and fear < 0.5:
+            if sad > 0.8 and (emo.get("grief", 0) > 0.6 or emo.get("loneliness", 0) > 0.75):
+                add((sad - 0.4) * 1.6 * expressive, A.Emote, "I can't bear it", kind="despair",
+                    line=random.choice(["Why...?", "No, no, no...", "I can't do this anymore...", None]))
+            else:
+                add((sad - 0.45) * 1.3 * expressive, A.Emote, "I just need to cry", kind="cry")
+        if emo.get("joy", 0) > 0.82 and fear < 0.3:
+            add((emo["joy"] - 0.7) * 1.6 * expressive, A.Emote, "I could dance!", kind="joy" if n.age < 60 else "giddy",
+                line=random.choice(["Yes!", "What a day!", None, None, None]))
+        if emo.get("anger", 0) > 0.7 and not ctx.grudge_target(n):
+            add((emo["anger"] - 0.55) * 1.2 * expressive, A.Emote, "I'm so angry I could scream", kind="rage",
+                line=random.choice(["Argh!", "Unbelievable!", "I've had it!", None]))
+        if emo.get("boredom", 0) > 0.75 and n.age < 25:
+            add((emo["boredom"] - 0.6) * 0.8, A.Emote, "Ugh, so boring", kind="sulk")
+        # --- company: had enough of people / missing them ---------------------------
+        crowd = SOC2.crowded(n)
+        if crowd > 0.25 and getattr(n, "near_people", 0) > 1.0 and not sch["night"]:
+            add(crowd ** 1.5 * 0.9 + n.tags.get("loner", 0) * 0.15, A.SeekSolitude,
+                "I need some space" if crowd < 0.7 else "I can't stand all these people", )
+        lone = SOC2.lonely(n)
+        if lone > 0.25 and getattr(n, "near_people", 0) < 0.25 and not n.sleeping:
+            if lone > 0.65 and SOC2.loudness(n) > 0.35 and not sch["night"]:
+                add(0.3 + lone * 0.6 * SOC2.loudness(n), A.CallOut, "Is anyone there?")
+            add(0.25 + lone * 0.75, A.SeekCompany, "I could do with some company")
+        # --- intentions from memory: report what was seen, visit what was found, chase what was reported ------------
+        rep = m.intents.top("report")
+        if rep and n.age >= 10:
+            add(0.45 + rep["w"] * 0.7, A.ReportCrime, "Someone needs to know what %s did" % ctx.name_of(rep.get("target")), intent=rep)
+        if n.profession in ("guard", "soldier"):
+            pur = m.intents.top("pursue")
+            if pur and ctx.entity_pos(pur.get("target")):
+                add(0.7 + pur["w"] * 0.8, A.Pursue, "I'm after %s" % ctx.name_of(pur.get("target")), intent=pur)
+        ans = m.intents.top("answer")
+        if ans and not n.sleeping and (ans.get("data") or {}).get("pos"):
+            add(0.3 + ans["w"] * 0.6, A.SeekCompany, "Someone's calling - I'll go and see", pos=ans["data"]["pos"])
+            if ctx.entity_pos(ans.get("target")) and math.dist(ctx.entity_pos(ans["target"]), n.pos) < 6:
+                m.intents.drop(ans)
+        vis = m.intents.top("visit")
+        if vis and not sch["working"] and not sch["night"]:
+            add(0.2 + vis["w"] * 0.5, A.Visit, "Let's see what that new place is like", intent=vis)
         # --- dress --------------------------------------------------------
         outfit_need = ctx.outfit_mismatch(n, sch)
         if outfit_need:
@@ -194,6 +277,9 @@ class Brain:
         # --- social & leisure ----------------------------------------------
         social = (1 - m.needs["social"]) * (0.6 + n.tags.get("outgoing", 0) * 0.6 - n.tags.get("shy", 0) * 0.3)
         social += m.emotions.get("loneliness", 0) * 0.4 + m.emotions.get("sadness", 0) * 0.2
+        social = social * (0.35 + 0.65 * m.company) + SOC2.lonely(n) * 0.5      # tired of people: less chat
+        if m.intents.top("tell") or m.mem.tellable(ctx.now(), None, k=1):
+            social += 0.12 + n.tags.get("outgoing", 0) * 0.15                    # news to share
         if social > 0.15 and not sch["night"]:
             other = ctx.pick_social_target(n)
             if other:
@@ -226,7 +312,13 @@ class Brain:
         # --- party / following ----------------------------------------------------
         follow = ctx.follow_target(n)
         if follow:
-            add(1.1, A.Follow, "I'm with %s" % ctx.name_of(follow), target=follow)
+            # loyal, but not to the point of dying of thirst: pressing needs come first, then back to them
+            # (a full bladder is handled by its own candidate when there is a toilet; it doesn't end loyalty)
+            worst = max(b.thirst, b.hunger, 1.0 - b.energy, getattr(b, "cold_stress", 0.0) * 0.8)
+            fs = 1.1 - max(0.0, worst - 0.35) * 2.0
+            if ctx.now() < n.d.get("follow_commit", 0) and b.thirst < 0.85 and b.hunger < 0.9 and b.energy > 0.12:
+                fs = max(fs, 1.35)                    # just agreed to come along: they mean it
+            add(fs, A.Follow, "I'm with %s" % ctx.name_of(follow), target=follow)
         trip = ctx.travel_wish(n)
         if trip:
             add(trip[0], A.Travel, trip[1], dest=trip[2], dest_town=trip[3])
@@ -303,7 +395,7 @@ class Brain:
         n.d["activity"] = act.label
         return True
 
-    def finish(self, ctx, interrupted=False):
+    def finish(self, ctx, interrupted=False, ok=None):
         n = self.npc
         act = self.current
         if act is None:
@@ -312,6 +404,8 @@ class Brain:
             act.stop(n, ctx)
         except Exception:
             pass
+        if ok is not None and not interrupted and hasattr(ctx, "on_action_end"):
+            ctx.on_action_end(n, act, ok)              # what worked (or didn't) is remembered
         if self.start_state is not None and act.group in GI:
             r = self.reward(self.start_state, self.snapshot_state())
             if interrupted:
@@ -350,7 +444,7 @@ class Brain:
         if st in ("done", "fail"):
             if st == "fail":
                 self.cooldown[act.name] = ctx.now() + 30
-            self.finish(ctx)
+            self.finish(ctx, ok=(st == "done"))
 
     def to_json(self):
         return self.habits.to_json()

@@ -8,12 +8,13 @@ import time
 import traceback
 
 from . import VERSION, GAME_TITLE
+from .persist import writer
 
 DEFAULT_KEYS = {
     "forward": ["KeyW", "ArrowUp"], "back": ["KeyS", "ArrowDown"], "left": ["KeyA", "ArrowLeft"], "right": ["KeyD", "ArrowRight"],
     "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["KeyC", "AltLeft"], "interact": ["KeyE", "Mouse2"],
     "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
-    "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""],
+    "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""], "npc_debug": ["F10", ""],
     "party": ["KeyP", ""], "journal": ["KeyJ", ""], "market": ["KeyK", ""], "thoughts": ["KeyR", ""], "pause": ["Escape", ""],
     "screenshot": ["F9", ""], "hotbar1": ["Digit1", ""], "hotbar2": ["Digit2", ""], "hotbar3": ["Digit3", ""],
     "hotbar4": ["Digit4", ""], "hotbar5": ["Digit5", ""], "hotbar6": ["Digit6", ""], "hotbar7": ["Digit7", ""],
@@ -95,6 +96,7 @@ class App:
 
     # ------------------------------------------------------------------ saves
     def list_saves(self):
+        writer.flush(timeout=5.0)             # show what was just saved
         out = []
         for name in sorted(os.listdir(self.save_root)):
             meta = self._read_json(os.path.join(self.save_root, name, "world.json"), None)
@@ -156,6 +158,7 @@ class App:
 
         def work():
             self.unload()
+            writer.flush()
             sess = create_session(self, os.path.join(self.save_root, d), name, seed, size, options, self.progress)
             self.session = sess
             sess.start()
@@ -168,6 +171,7 @@ class App:
 
         def work():
             self.unload()
+            writer.flush()                    # the last save of this or another world is on disk
             sess = load_session(self, os.path.join(self.save_root, dirname), self.progress)
             self.session = sess
             sess.start()
@@ -189,6 +193,7 @@ class App:
     def delete_world(self, dirname):
         if self.session and os.path.basename(self.session.dir) == dirname:
             self.unload()
+        writer.flush()                        # nothing may be written into it after it is gone
         path = os.path.join(self.save_root, safe_name(dirname) if dirname != safe_name(dirname) else dirname)
         if os.path.isdir(path) and os.path.abspath(path).startswith(os.path.abspath(self.save_root)):
             shutil.rmtree(path, ignore_errors=True)

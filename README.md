@@ -33,6 +33,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Crouch / sneak | C / Left Alt | Use item / place block | right mouse / F |
 | Inspect NPC (inventory, mind, body) | F2 | Read thoughts | R |
 | Admin top-down view | F6 | Debug overlay | F7 |
+| Full NPC debug (anywhere) | F10 | Screenshot | F9 |
 | Map | M | Party & reputation | P |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
@@ -79,13 +80,34 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   and books. Sight cones, light and foliage-aware stealth, directional hearing, shame and modesty
   awareness, festivals and tavern dancing, courtship and family life (adults only, consensual, never
   explicit), pregnancy and birth with inheritance of looks, persona, belongings and home.
+  Body-shape genes (bust, hips, waist, thighs, shoulders) give women hourglass, pear, athletic, slender
+  and other figures (stylized and clothed); feelings show in the body as well as the face - slumped
+  and head-down in sadness, trembling in fear, fists in anger, jumping for joy, crying into their hands,
+  sinking to their knees and onto all fours in despair.
+* **Memory and society** — every person keeps structured memories (who, what, where, how it felt, how
+  important) indexed by small hashed vectors for relevant recall, strengthened by repetition and fading
+  with time; a map of the places they know (wells, pantries, shops by what they sell, their work, fires,
+  guards, danger) reinforced by every errand that works and weakened by those that fail; and intentions
+  that new events raise or lower. A company meter (a social battery) makes loners and goths tire of
+  crowds and leave, while long solitude makes people seek company, call out and eventually cry. Personal
+  space keeps bodies apart. News, gossip and trades pass between people as real memories and real goods;
+  witnesses walk to a guard (or telephone one) to report a crime, and guards patrol, pursue and confront -
+  nothing is known unless someone saw it or was told. Talking with someone persists between visits and
+  what they agree to do they actually do (follow you, wait, go home, give you something, dance, hug...),
+  shown live in the conversation window.
+* **Survival** — people drink at wells, taps, kegs, rivers and from their pantries, eat full meals, warm
+  themselves by fires or under blankets, get out of the rain, bind their wounds, shoo vermin away, and
+  sleep wherever is sheltered if they cannot reach a bed; the body defends its temperature (shivering,
+  sweating) and harm from hunger and thirst builds over days.
 * **Clothing** — nine slots (face, inner/outer top, inner/outer bottom, socks, shoes, hat, jacket);
   the base layer is a smooth, featureless body in the person's skin tone with underwear and hosiery
   painted on it, the outer layer carries shirts, trousers, dresses and jackets, and skirts, hoods,
   hats, puffed sleeves and shoes are 3D pieces. Garments are items with quality 1–5 drawn as fading,
   dirt, frayed hems and rips (a rip shows what is underneath); they are chosen by gender, age, persona,
   culture, wealth, job and weather (children only ever get age-appropriate clothes); work and
-  off-duty outfits; any trade or sale lowers quality one step.
+  off-duty outfits; any trade or sale lowers quality one step. Each trade has recognisable work wear
+  (chef's whites, butcher's and smithing aprons, scrubs, cassocks, uniforms, hi-vis vests...), grown-ups
+  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed.
 * **Economy** — stores with real vendors restock from their own production at profession stations
   (which can be upgraded), dynamic prices from supply and demand, pawnshops full of what people sold
   them, a stock market of town companies traded by NPC strategies, dividends and a director that
@@ -103,8 +125,10 @@ main.py                 entry point (server + browser)
 sentient/
   core/ world/          noise, chunks, terrain, world map, history, names, blocks
   build/                city engine, house engine, megastructures, aesthetics network
-  life/                 genome, body & nervous system, persona, mind, NPC
-  ai/                   navigation, perception, brain, actions, social, combat, swarm, LLM client
+  life/                 genome, body & nervous system, persona, mind, memory (episodes, places, intentions), NPC
+  ai/                   navigation, perception, brain, actions, society (company, gossip, reports),
+                        social, combat, swarm, LLM client
+  persist/              background save writer
   sim/                  session loop, NPC manager & background simulation, towns, weather,
                         creatures, director, player interaction
   econ/ items/          market & stocks, items, clothing, crafting, inventory
@@ -112,8 +136,13 @@ sentient/
 web/                    browser client: people (person.js, skin.js, face.js), world, UI (three.js r170 in web/lib)
 tools/                  Windows cross-build (C launcher + payload builder)
 buildhere/              SentientWorldSim.exe, build.bat, icon
-tests/                  smoke test, building, store and collision tests, WebSocket client
+tests/                  smoke test, NPC life, building, store and collision tests, WebSocket client
+docs/                   developer documentation: how every system works and how to extend it
 ```
+
+## Developer documentation
+
+`docs/` explains every system and how to extend it safely - start with [docs/README.md](docs/README.md).
 
 ## Tests
 
@@ -141,6 +170,15 @@ python tests/test_stores.py
 Profession blocks make stores: a house with a butcher's block becomes a butchery with a worker hired and
 stock in the market, it can only be used standing beside it, taking the block out closes it, a room
 built from scratch with a door becomes a store, a roofless pen does not, and the store survives a reload.
+
+```bash
+python tests/test_npc_life.py
+```
+
+Runs a town for a game day without the LLM (about two minutes): nobody may die of thirst, hunger or cold,
+eating and drinking errands must succeed, standing people keep their personal space, everyone learns where
+water and food are, a theft seen by bystanders is remembered and reported, a stranger talked round really
+follows, the chat history persists, and minds round-trip through saves.
 
 ```bash
 python tests/test_collision.py

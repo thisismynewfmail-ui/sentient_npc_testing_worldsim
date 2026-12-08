@@ -28,6 +28,7 @@ from ..items import clothing as C
 from ..items import crafting as K
 from ..ai.nn import MLP
 from ..world import names as N
+from ..persist import writer
 
 STORE_GOODS = {
     "general_store": ["bread", "apple", "torch", "rope", "bucket", "bandage", "candle", "soap", "water_flask", "seed_wheat", "seed_potato",
@@ -127,12 +128,10 @@ class Economy:
     def save(self):
         d = {"markets": self.markets, "stores": self.stores, "companies": self.companies, "predictor": self.predictor.to_json(),
              "events": self.events[-200:], "traders": self.traders, "sentiment": self.sentiment}
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, separators=(",", ":"))
-        os.replace(tmp, self.path)
+        writer.write_json(self.path, d)
 
     def restore(self):
+        writer.flush()                    # read back what was just saved, not an older copy
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 d = json.load(f)
@@ -452,7 +451,8 @@ class Economy:
             d = I.get(inst["k"])
             ok = False
             if want == "food":
-                ok = bool(d and d.get("food") and "raw" not in d["tags"] and not (d.get("food") or {}).get("alcohol"))
+                ok = bool(d and d.get("food") and "raw" not in d["tags"] and "drink" not in d["tags"]
+                          and not (d.get("food") or {}).get("alcohol") and (d.get("food") or {}).get("nutrition", 0) >= 1)
             elif want == "drink":
                 ok = bool(d and d.get("food") and "drink" in d["tags"])
             elif want == "clothes":

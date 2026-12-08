@@ -82,6 +82,8 @@ def main(argv=None):
     finally:
         try:
             app.unload()
+            from sentient.persist import writer
+            writer.flush()                    # every save is on disk before the process ends
         except Exception as e:
             print("save on exit failed:", e)
         srv.shutdown()

@@ -1,0 +1,57 @@
+# Architecture
+
+## Processes and threads
+
+`main.py` starts `sentient.app.App` and an HTTP + WebSocket server (`sentient/net/server.py`,
+`sentient/net/websocket.py`) on one port; the browser loads `web/index.html` from it.
+
+| Thread / process | Code | Job |
+|---|---|---|
+| HTTP + WebSocket threads | `net/server.py` | Serve files and `/api/*`; turn WebSocket messages into `session.inbox` entries |
+| Game thread | `sim/session.py` `Session._loop` | 20 ticks per second (`TICK = 0.05`); everything in the world changes here, under `session.lock` |
+| Chunk generators | `sim/world.py` (process pool, falls back to a thread) | Generate terrain chunks; results come back through `session._chunk_q` |
+| LLM workers | `ai/llm.py` | Talk to an OpenAI-compatible endpoint; replies are posted to `session.inbox` as `_llm_reply` / `_moral` |
+| Save writer | `persist/writer.py` | Writes save files in the background (see persistence.md) |
+
+Rule: any code that is not the game thread must hold `session.lock` (an `RLock`) while it reads or changes
+world state, or post a message to `session.inbox` for the game thread to handle. `App.http_get/http_post`
+already take the lock for session endpoints.
+
+## The tick (`Session._tick`)
+
+1. Drain `inbox` (client messages, LLM replies) and new chunks (`chunk_hooks`).
+2. Advance the clock; the player's body ticks.
+3. `entities.step` (dropped items), then every subsystem's `step(dt)` in order:
+   `weather, townreg, economy, npcs, creatures, director, interact`.
+4. Broadcast block changes; every 2nd tick an entity snapshot (`ents`, 10 Hz, carries `tick`), every 10th a HUD
+   update; every 200th tick chunk maintenance; autosave when due.
+
+The NPC manager (`sim/npcs.py` `NPCManager.step`) updates every *active* NPC each tick (people within 72 m of
+the player; the rest live on in the coarse background simulation in `sim/background.py`). Path searches share
+a node budget per tick (`PATH_BUDGET`) and the update order rotates, so no tick stalls.
+
+## Subsystems and hooks
+
+A subsystem is any object in `session.subsystems`. The session calls these methods when present:
+
+| Method | When |
+|---|---|
+| `step(dt)` | every tick |
+| `save()` / `restore()` | saving / loading a world (`restore` must call `writer.flush()` first if it reads its own files) |
+| `on_block_placed(x, y, z, bid, meta, actor)` / `on_block_broken(...)` | after world edits |
+| `on_message(conn, msg)` | a client message; return True when handled |
+| `http_get(path, q)` / `http_post(path, body)` | `/api/<path>`; return `(status, obj, kind)` or None |
+| `shutdown()` | the world is unloaded |
+
+To add a subsystem: create the class with a reference to the session, add it to `_init_subsystems` in
+`sim/session.py`, and give it `save`/`restore` if it keeps state.
+
+## What the browser receives
+
+* `ents` (10 Hz): one record per nearby NPC/creature/item - position, yaw, `anim`, `pose`, `expr` (face),
+  `em` (strongest feeling, for body language), `cold`, `pain`, `held`, `sit`, `sleep`, `speech`, `act` (label).
+  `web/js/entities.js` interpolates them on the server's tick clock (see client.md).
+* `blocks`, chunk payloads, `hud`, `say`, `npc_reply`, `npc_menu`, `fx`, `combat` and window data.
+
+Adding a field to an NPC snapshot: add it in `NPCManager.snapshots` (keep it small, round floats, omit it when
+it has its default value) and read it in `entities.js` / `person.js`.

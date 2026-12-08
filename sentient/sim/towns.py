@@ -28,6 +28,7 @@ from ..build.blueprint import rotate_xz, rotate_meta
 from ..build.aesthetics import Aesthetics
 from ..world.chunk import CS
 from ..ai import nav
+from ..persist import writer
 
 RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
 
@@ -173,16 +174,12 @@ class TownRegistry:
     # ------------------------------------------------------------------ persistence
     def save(self):
         if self.aest:
-            with open(os.path.join(self.dir, "aesthetics.json"), "w", encoding="utf-8") as f:
-                json.dump(self.aest.to_json(), f)
+            writer.write_json(os.path.join(self.dir, "aesthetics.json"), self.aest.to_json())
         for tid, lst in self.buildings.items():
-            path = os.path.join(self.dir, "%s.json" % tid)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"buildings": lst, "state": self.state.get(tid)}, f, separators=(",", ":"))
-            os.replace(tmp, path)
+            writer.write_json(os.path.join(self.dir, "%s.json" % tid), {"buildings": lst, "state": self.state.get(tid)})
 
     def restore(self):
+        writer.flush()                    # read back what was just saved, not an older copy
         try:
             with open(os.path.join(self.dir, "aesthetics.json"), "r", encoding="utf-8") as f:
                 self.aest = Aesthetics.from_json(json.load(f))

@@ -150,6 +150,7 @@ function clothPainter(inst, opts = {}) {
     }
     if (opts.denim) { if ((sx + sy) % 4 === 0) col = lighten(col, 0.1); col = shade(col, 0.95 + noise(sx, sy, seed) * 0.1); }
     if (opts.leather) col = shade(col, 0.92 + noise(sx >> 1, sy >> 1, seed) * 0.16);
+    if (opts.metal) col = shade(col, 0.86 + (sy % 7 < 2 ? 0.22 : 0) + noise(sx, sy, seed) * 0.06);   // polished plate with a sheen
     if (opts.fur) col = shade(lighten(col, noise(sx, sy, seed) * 0.25), 0.85 + noise(sx + 3, sy, seed) * 0.25);
     if (opts.mail) col = (sx + (sy >> 1)) % 2 ? shade([150, 150, 156], 1 + (noise(sx, sy, seed) - 0.5) * 0.3) : [96, 96, 104];
     if (opts.straw) col = ((sx >> 1) + (sy >> 1)) % 2 ? shade(col, 0.88) : lighten(col, 0.06);
@@ -565,7 +566,7 @@ function outerBottom(ctx, inst) {
     return;
   }
   const len = { full: 12, capri: 9, knee: 6.5, short: 3, hot: 1.5 }[s.length] ?? 12;
-  const cp = clothPainter(inst, { spanX: 16, spanY: 24, hem: len * U, denim: (inst.col && s.seams) || /2a4a7a|3a5a8a|1a2a4a|5a7aa0/.test(inst.col || ''), loose: s.fit === 'loose', fur: s.fur });
+  const cp = clothPainter(inst, { spanX: 16, spanY: 24, hem: len * U, denim: (inst.col && s.seams) || /2a4a7a|3a5a8a|1a2a4a|5a7aa0/.test(inst.col || ''), loose: s.fit === 'loose' || s.fit === 'wide', fur: s.fur, leather: s.mat === 'leather' });
   const cpTop = clothPainter(inst, { spanX: 24, spanY: 8, denim: s.seams });
   const top = kind === 'overalls' ? 2.5 : 8;
   band(body, 'over', top, 12, (c) => {
@@ -610,7 +611,7 @@ function outerTop(ctx, inst) {
   const kind = s.kind || 'shirt';
   const body = L.body;
   const cp = clothPainter(inst, { spanX: 24, spanY: 22, hem: 99, loose: kind === 'robe' || kind === 'sweater' || kind === 'tunic', mail: kind === 'mail',
-    leather: kind === 'vest', pat: kind === 'sweater' && inst.pat === 'solid' ? 'knit' : undefined });
+    leather: kind === 'vest' && s.mat !== 'metal', metal: s.mat === 'metal', pat: kind === 'sweater' && inst.pat === 'solid' ? 'knit' : undefined });
   if (kind === 'harness') {
     const strap = (c) => (c.face === 'front' || c.face === 'back') && (c.fx === 4 || c.fx === 11 || (c.sy >= 12 && c.sy < 14));
     band(body, 'over', 0, 9, (c) => { if (strap(c) || (c.sy >= 12 && c.sy < 14)) P.set(c.x, c.y, shade(cp.base, 0.9 + noise(c.sx, c.sy, 3) * 0.2)); });
@@ -719,7 +720,7 @@ function jacket(ctx, inst) {
   const s = shapeOf(inst);
   const kind = s.kind || 'jacket';
   const body = L.body;
-  const cp = clothPainter(inst, { spanX: 24, spanY: 22, leather: s.style === 'biker', denim: s.style === 'denim', fur: s.fur, loose: kind === 'coat',
+  const cp = clothPainter(inst, { spanX: 24, spanY: 22, leather: s.style === 'biker' || s.mat === 'leather', denim: s.style === 'denim', fur: s.fur, loose: kind === 'coat',
     pat: s.style === 'cardigan' && inst.pat === 'solid' ? 'knit' : undefined });
   if (kind === 'apron') {
     band(body, 'over', 2, 12, (c) => { if (c.face === 'front' && c.fx >= 2 && c.fx < 14) { const col = cp(c); if (col) P.set(c.x, c.y, col); } else if (c.sy >= 14 && c.sy < 15) P.set(c.x, c.y, shade(cp.base, 0.8)); });

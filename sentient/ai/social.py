@@ -209,16 +209,27 @@ def persona_prompt(npc, ctx, other_name="the traveller", other_id=None):
     reltxt = "You have never met them." if not rel else "Your feelings toward them: like %.2f, trust %.2f, romance %.2f, tags %s." % (
         rel["like"], rel["trust"], rel["romance"], ",".join(rel["tags"]) or "none")
     mem = " ".join(m["text"] + "." for m in npc.mind.recall(other_id, n=4)) if other_id else ""
+    if other_id and hasattr(npc.mind, "recall_relevant"):
+        extra = [m["text"] for m in npc.mind.recall_relevant(getattr(npc, "_chat_query", ""), who=other_id, k=4, now=ctx.now())
+                 if m["text"] + "." not in mem]
+        if extra:
+            mem = (mem + " " + " ".join(x + "." for x in extra)).strip()
     outfit = ", ".join(g["name"] + (" (worn)" if int(g.get("q", 1)) >= 4 else "") for g in npc.outfit.values())
     place = ctx.place_desc(npc)
+    seen = ""
+    player = getattr(getattr(ctx, "s", None), "player", None)
+    if other_id and player is not None and other_id == player.id:
+        from .society import outfit_words
+        seen = " They are wearing %s." % outfit_words(player.outfit)     # people notice what you wear
     return ("You are %s, a %d-year-old %s %s living in %s. %s\nPersonality: %s.\nValues: %s.\nCurrently: %s; feeling %s.\n"
             "You are wearing: %s. You know what you look like and what you are wearing.\nYou are talking to %s. %s %s\n"
             "Stay in character, speak naturally in 1-3 short sentences, never mention being an AI or a game. "
-            "No explicit content." % (npc.name, int(npc.age), "woman" if npc.sex == "f" else "man", npc.profession or "townsperson",
+            "Do not write actions in asterisks or brackets - choose an action in the react tool instead; whatever you agree to do, "
+            "you really do. No explicit content." % (npc.name, int(npc.age), "woman" if npc.sex == "f" else "man", npc.profession or "townsperson",
                                       ctx.town_name(npc), npc.d.get("backstory", ""), traits,
                                       ", ".join("%s %.1f" % kv for kv in sorted(npc.values.items(), key=lambda kv: -kv[1])[:5]),
                                       npc.d.get("activity", "idle") + " at " + place, emos or "calm", outfit or "nothing at all",
-                                      other_name, reltxt, ("You remember: " + mem) if mem else ""))
+                                      other_name, reltxt + seen, ("You remember: " + mem) if mem else ""))
 
 
 TOOLS = [
@@ -228,8 +239,9 @@ TOOLS = [
                                           "emotion": {"type": "string", "enum": ["joy", "sadness", "anger", "fear", "disgust", "surprise",
                                                                                   "affection", "embarrassment", "curiosity", "trust", "contentment"]},
                                           "intensity": {"type": "number"},
-                                          "action": {"type": "string", "enum": ["none", "follow", "stop_following", "leave", "trade", "give_gift",
-                                                                                 "attack", "flee", "hug", "shake_hands", "laugh", "cry"]},
+                                          "action": {"type": "string", "enum": ["none", "follow", "stop_following", "wait_here", "leave", "go_home",
+                                                                                 "trade", "give_gift", "attack", "flee", "hug", "shake_hands",
+                                                                                 "wave", "nod", "laugh", "cry", "dance", "sit_down"]},
                                           "like_change": {"type": "number", "description": "-0.2..0.2 change in how much you like them"}},
                                           "required": ["say"]}}}]
 
@@ -247,6 +259,12 @@ INTENTS = [
     ("flirt", ("date", "drink with me", "dinner", "kiss", "love you", "marry")),
     ("insult", ("stupid", "idiot", "ugly", "hate you", "shut up", "moron")),
     ("feel", ("how are you", "how do you feel", "you ok", "what's wrong", "are you alright")),
+    ("wave", ("wave",)),
+    ("dance", ("dance",)),
+    ("hug", ("hug", "embrace")),
+    ("sit", ("sit down", "take a seat", "have a seat")),
+    ("home", ("go home", "head home")),
+    ("gift", ("give me", "can i have", "spare something", "spare me")),
     ("thanks", ("thank", "thanks", "cheers")),
     ("bye", ("bye", "farewell", "see you", "later")),
 ]
@@ -291,10 +309,47 @@ def template_reply(rng, npc, text, ctx, player):
         third, gossip = ctx.gossip_about(npc, None)
         out["say"] = ("They say %s... %s" % (third, gossip)) if third else rng.choice(["Quiet lately. Too quiet.", "Nothing worth repeating."])
     elif intent == "follow":
-        ok = like > 0.25 or (npc.tags.get("adventurous", 0) > 0.5 and like > 0.0) or rel["romance"] > 0.4
-        out["say"] = rng.choice(["Lead the way!", "Alright, I'm with you.", "Why not - I could use an adventure."]) if ok else \
-            rng.choice(["I hardly know you.", "I have responsibilities here.", "Maybe once I know you better."])
+        # people can be talked round: asking again, asking nicely, a persuasive tongue and an adventurous soul
+        asks = rel.get("asked_follow", 0) + 1
+        rel["asked_follow"] = asks
+        tl = text.lower()
+        sk = 0.15
+        try:
+            sk = ctx.s.player.skills.get("speech", 0.15)
+        except AttributeError:
+            pass
+        sway = (asks - 1) * 0.12 + (0.12 if "please" in tl else 0) + sk * 0.5 + npc.tags.get("adventurous", 0) * 0.3 \
+            + npc.tags.get("kind", 0) * 0.15 + npc.tags.get("impulsive", 0) * 0.15 - npc.tags.get("cautious", 0) * 0.2
+        ok = like > 0.25 or (npc.tags.get("adventurous", 0) > 0.5 and like > 0.0) or rel["romance"] > 0.4 or (like > -0.2 and sway > 0.55)
+        if ok and like <= 0.25:
+            out["say"] = rng.choice(["...Oh, fine. Just for a while.", "You're persistent, I'll give you that. Lead on.",
+                                     "Alright, alright - I'll come along."])
+        else:
+            out["say"] = rng.choice(["Lead the way!", "Alright, I'm with you.", "Why not - I could use an adventure."]) if ok else \
+                rng.choice(["I hardly know you.", "I have responsibilities here.", "Maybe once I know you better."])
         out["action"] = "follow" if ok else "none"
+    elif intent in ("wave", "dance", "hug", "sit", "home", "gift"):
+        shy = npc.tags.get("shy", 0) > 0.5
+        warm = like > 0.15 or rel.get("romance", 0) > 0.3
+        if intent == "wave":
+            out["say"], out["action"] = rng.choice(["Hello!", "There you go!", "Hi!"]), "wave"
+        elif intent == "dance":
+            ok = (like > -0.1 and not shy) or npc.tags.get("outgoing", 0) > 0.5
+            out["say"] = rng.choice(["Ha! Alright, just for you!", "Why not!"]) if ok else rng.choice(["Here? No thank you.", "I don't dance."])
+            out["action"] = "dance" if ok else "none"
+        elif intent == "hug":
+            ok = warm and not rude
+            out["say"] = rng.choice(["Come here, you.", "Alright - a quick one."]) if ok else rng.choice(["I'd rather not.", "We're not that close."])
+            out["action"] = "hug" if ok else "none"
+            out["like"] = 0.02 if ok else -0.02
+        elif intent == "sit":
+            out["say"], out["action"] = rng.choice(["Good idea, my feet hurt.", "Alright."]), "sit_down"
+        elif intent == "home":
+            out["say"], out["action"] = rng.choice(["I suppose I should.", "Yes, it's about time."]), "go_home"
+        else:
+            ok = like > 0.35 or npc.tags.get("generous", 0) > 0.6
+            out["say"] = rng.choice(["Here, take this.", "I can spare a little something."]) if ok else rng.choice(["Get your own!", "I don't think so."])
+            out["action"] = "give_gift" if ok else "none"
     elif intent == "stay":
         out["say"] = "Alright, I'll wait here."
         out["action"] = "stop_following"
@@ -347,6 +402,32 @@ def llm_reply_payload(npc, text, ctx, player_name, player_id):
         msgs.append({"role": h[0], "content": h[1]})
     msgs.append({"role": "user", "content": text})
     return msgs
+
+
+STAGE = [  # words inside *...* / (...) / [...] in a reply, and the real thing they become
+    (("follows", "follow you", "falls in step", "joins you", "comes with you"), "follow"),
+    (("hug", "embrace", "holds you"), "hug"), (("wave",), "wave"), (("nod", "bow"), "nod"), (("shake", "handshake"), "shake_hands"),
+    (("laugh", "giggle", "chuckle", "grin", "smile"), "laugh"), (("cry", "sob", "tear"), "cry"), (("dance", "twirl"), "dance"),
+    (("sits", "sit down", "takes a seat"), "sit_down"), (("walks away", "leaves", "turns away", "storms off"), "leave"),
+    (("hands you", "gives you", "offers you"), "give_gift"), (("punch", "slap", "hit", "attack", "lunges"), "attack"),
+    (("runs away", "flees", "backs away"), "flee"), (("sigh",), "sigh"), (("blush",), "blush"),
+]
+
+
+def stage_directions(text):
+    """Split '*waves* Hello! (smiles)' into the spoken text and the stage directions it contained."""
+    import re as _re
+    dirs = _re.findall(r"\*([^*]{1,60})\*|\(([^()]{1,60})\)|\[([^\[\]]{1,60})\]", text or "")
+    words = [" ".join(x for x in d if x).lower() for d in dirs]
+    spoken = _re.sub(r"\*[^*]{1,60}\*|\([^()]{1,60}\)|\[[^\[\]]{1,60}\]", "", text or "")
+    spoken = _re.sub(r"\s{2,}", " ", spoken).strip()
+    acts = []
+    for w in words:
+        for keys, act in STAGE:
+            if any(k in w for k in keys):
+                acts.append(act)
+                break
+    return spoken, acts
 
 
 def parse_llm_reply(res):

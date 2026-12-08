@@ -11,6 +11,9 @@ import math
 import random
 
 from ..core.rng import clamp
+from .memory import MemoryStore, PlaceMap, Intentions, GAME_DAY
+
+PRIVATE_KINDS = ("talk", "uncanny", "intimacy", "met")
 
 NEEDS = ["social", "fun", "comfort", "safety", "purpose", "affection", "spirituality", "beauty", "privacy", "autonomy", "money"]
 EMOTIONS = ["joy", "sadness", "anger", "fear", "disgust", "surprise", "shame", "embarrassment", "affection", "trust", "boredom",
@@ -42,6 +45,13 @@ class Mind:
         self.favorites = {}           # kind -> item description (favourite stick, special rock, song...)
         self.stress = 0.1
         self.rng = rng or random.Random()
+        # structured memory (see life/memory.py): episodes indexed by sketch vectors, a map of places,
+        # weighted intentions, and the company meter (social battery + time spent alone)
+        self.mem = MemoryStore(self.memories)
+        self.places = PlaceMap()
+        self.intents = Intentions()
+        self.company = 0.8            # social battery: 1 = glad of company .. 0 = had enough of people
+        self.alone_t = 0.0            # clock seconds since they last had company
 
     # ------------------------------------------------------------------ emotions
     def feel(self, emo, amount, src=None, why="", where=None, t=0.0):
@@ -141,18 +151,21 @@ class Mind:
         return r
 
     # ------------------------------------------------------------------ memory & thoughts
-    def remember(self, t, kind, text, who=None, where=None, valence=0.0, importance=0.3):
-        self.memories.append({"t": round(t, 1), "kind": kind, "text": text, "who": who, "where": where, "v": round(valence, 2),
-                              "imp": round(importance, 2)})
-        if len(self.memories) > 90:
-            # forget the least important old memories first
-            self.memories.sort(key=lambda m: m["imp"] + (m["t"] / 1e7))
-            self.memories = self.memories[-80:]
-            self.memories.sort(key=lambda m: m["t"])
+    def remember(self, t, kind, text, who=None, where=None, valence=0.0, importance=0.3, tags=(), about=None, place=None,
+                 src="self", conf=1.0):
+        """Store an experience (returns the memory record).  Big personal news becomes an urge to tell someone."""
+        m = self.mem.add(t, kind, text, who, where, valence, importance, tags=tags, about=about, place=place, src=src, conf=conf)
+        if src == "self" and abs(valence) >= 0.45 and importance >= 0.45 and kind not in PRIVATE_KINDS and "private" not in (tags or ()):
+            self.intents.add("tell", min(1.0, importance * abs(valence) * 1.3), t, about=m["id"], ttl=GAME_DAY * 2)
+        return m
 
     def recall(self, who=None, kind=None, n=5):
-        out = [m for m in reversed(self.memories) if (who is None or m["who"] == who) and (kind is None or m["kind"] == kind)]
-        return out[:n]
+        """Most recent memories involving someone and/or of a kind (newest first)."""
+        return self.mem.recent(who, kind, n)
+
+    def recall_relevant(self, text="", who=None, k=5, now=0.0, tags=(), kind=None, place=None):
+        """The memories most relevant to a situation, a topic or a person (strengthens what is recalled)."""
+        return self.mem.search(text, who=who, kind=kind, tags=tags, place=place, k=k, now=now)
 
     def think(self, t, text):
         if self.thoughts and self.thoughts[-1][1] == text:
@@ -175,7 +188,9 @@ class Mind:
     def to_json(self):
         return {"needs": {k: round(v, 3) for k, v in self.needs.items()}, "emotions": {k: round(v, 3) for k, v in self.emotions.items()},
                 "sources": self.sources, "memories": self.memories, "rel": self.rel, "thoughts": self.thoughts, "beliefs": self.beliefs,
-                "goals": self.goals, "opinions": self.opinions, "favorites": self.favorites, "stress": round(self.stress, 3)}
+                "goals": self.goals, "opinions": self.opinions, "favorites": self.favorites, "stress": round(self.stress, 3),
+                "places": self.places.places, "intents": self.intents.items, "company": round(self.company, 3),
+                "alone_t": round(self.alone_t, 1)}
 
     @classmethod
     def from_json(cls, d):
@@ -186,6 +201,11 @@ class Mind:
         m.emotions = d.get("emotions", {})
         m.sources = d.get("sources", {})
         m.memories = d.get("memories", [])
+        m.mem = MemoryStore(m.memories)
+        m.places = PlaceMap(d.get("places"))
+        m.intents = Intentions(d.get("intents"))
+        m.company = d.get("company", 0.8)
+        m.alone_t = d.get("alone_t", 0.0)
         m.rel = d.get("rel", {})
         m.thoughts = [tuple(x) for x in d.get("thoughts", [])]
         m.beliefs = d.get("beliefs", {})
@@ -268,10 +288,16 @@ def appraise_sight(npc, seen, now):
                    None, now)
             m.feel("anger", 0.15 * npc.tags.get("aggressive", 0.2), s.get("id"), "being threatened", None, now)
         elif k == "corpse":
-            m.feel("fear", 0.3, s.get("id"), "I saw a body", None, now)
-            m.feel("disgust", 0.25, s.get("id"), "the sight of death", None, now)
-            if s.get("kin") or s.get("loved"):
-                m.feel("grief", 0.9, s.get("id"), "%s is dead" % s.get("name"), None, now)
+            # the shock comes once (per body, per while); seeing it again is sad, not terrifying
+            seen_dead = m.__dict__.setdefault("seen_dead", {})
+            first = now - seen_dead.get(s.get("id"), -1e9) > 1800
+            seen_dead[s.get("id")] = now
+            if first:
+                m.feel("fear", 0.3 * (1.2 - npc.stats.get("courage", 0.5)), None, "I saw a body", s.get("pos"), now)
+                m.feel("disgust", 0.25, s.get("id"), "the sight of death", None, now)
+                m.feel("sadness", 0.2, s.get("id"), "someone died here", None, now)
+                if s.get("kin") or s.get("loved"):
+                    m.feel("grief", 0.9, s.get("id"), "%s is dead" % s.get("name"), None, now)
         elif k == "person":
             r = m.rel.get(s["id"])
             if r:

@@ -98,6 +98,8 @@ uniform vec3 uLeaf;
 uniform float uAlphaTest;
 uniform float uMinLight;
 uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uAmbColor;
 uniform float uTime;
 uniform float uFlash;
 uniform float uCut;
@@ -135,13 +137,20 @@ void main() {
   float ao = vLight.z / 3.0;
   float skyF = pow(sky, 1.7);
   float blkF = pow(blk, 1.5);
-  vec3 light = uSkyColor * skyF * uDaylight + uTorchColor * blkF * (1.0 - 0.45 * skyF * uDaylight);
+  vec3 N = normalize(vNormal + vec3(0.0001));
+  // outdoors: cool light from the whole sky (strongest on upward faces) plus warm direct sun (or moon) on the
+  // faces turned toward it - shadowed sides go cool and soft, sunlit ones warm, like real daylight
+  float sunF = max(0.0, dot(N, uSunDir));
+  float hemi = 0.7 + 0.3 * N.y;
+  vec3 outdoor = uAmbColor * hemi + uSunColor * sunF;
+  vec3 light = outdoor * skyF * uDaylight + uTorchColor * blkF * (1.0 - 0.45 * skyF * uDaylight);
   light += vec3(uMinLight) * (0.35 + 0.65 * sky);
   light += vec3(0.85, 0.9, 1.0) * uFlash * sky;
-  float dirShade = vNormal.y > 0.5 ? 1.0 : (vNormal.y < -0.5 ? 0.55 : (abs(vNormal.x) > 0.5 ? 0.76 : 0.88));
-  float sunF = max(0.0, dot(normalize(vNormal + vec3(0.0001)), uSunDir));
-  dirShade *= 0.9 + 0.2 * sunF * uDaylight * skyF;
-  float aoF = 0.5 + 0.5 * ao;
+  // indoors and at night (little direct light) the faces keep a gentle fixed shading so shapes stay readable
+  float fixedShade = N.y > 0.5 ? 1.0 : (N.y < -0.5 ? 0.6 : (abs(N.x) > 0.5 ? 0.8 : 0.9));
+  float direct = clamp(skyF * uDaylight * 1.2, 0.0, 1.0);
+  float dirShade = mix(fixedShade, 1.0, direct * 0.85);
+  float aoF = 0.38 + 0.62 * ao;
   col *= light * dirShade * aoF;
   if (uSnow > 0.001 && vNormal.y > 0.5 && sky > 0.93 && flag != 3.0) {
     float n = vnoise(floor(vWorld.xz * 4.0) * 0.37) * 0.8 + vnoise(vWorld.xz * 0.15) * 0.4;
@@ -160,6 +169,10 @@ void main() {
     col += vec3(0.25, 0.3, 0.35) * pow(sunF, 18.0) * uDaylight;
     alpha = 0.72 + 0.15 * fres;
   }
+  // a soft filmic finish: highlights roll off instead of clipping, colours a touch richer
+  col = col / (1.0 + 0.22 * max(col - 0.62, 0.0)) ;
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, 1.07);
   float fog = smoothstep(uFogNear, uFogFar, vDist);
   col = mix(col, uFogColor, fog);
   fragColor = vec4(col, alpha);
@@ -171,6 +184,7 @@ export function makeChunkMaterials(atlasTex) {
     uTorchColor: { value: new THREE.Color(1.0, 0.78, 0.5) }, uFogColor: { value: new THREE.Color(0.6, 0.7, 0.8) },
     uFogNear: { value: 60 }, uFogFar: { value: 110 }, uSnow: { value: 0 }, uWet: { value: 0 }, uGrass: { value: new THREE.Color(1, 1, 1) },
     uLeaf: { value: new THREE.Color(1, 1, 1) }, uMinLight: { value: 0.05 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunColor: { value: new THREE.Color(0.6, 0.57, 0.52) }, uAmbColor: { value: new THREE.Color(0.5, 0.55, 0.62) },
     uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(1, 0) }, uFlash: { value: 0 }, uCut: { value: 9999 },
   };
   const mk = (alphaTest, transparent, side) => new THREE.ShaderMaterial({

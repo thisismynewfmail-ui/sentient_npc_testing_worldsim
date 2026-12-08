@@ -28,25 +28,49 @@ export const PERSON_OPTS = { skinny: false };
 // People are lit like Minecraft entities rather than by the scene lights: faces toward the viewer and
 // upward are bright, sides and undersides darker, all scaled by the light level where the person stands
 // (setLight). Colours stay saturated in daylight and fall off in shade and at night.
+// the world's light, shared by every person's material (env.js sets it each frame): sun/moon direction and colour,
+// sky colour, and how strongly direct light falls (0 indoors-ish / overcast .. 1 clear noon)
+export const PERSON_LIGHT = {
+  uSunDir: { value: new THREE.Vector3(-0.35, 0.8, 0.45).normalize() },
+  uSunColor: { value: new THREE.Color(1.0, 0.95, 0.88) },
+  uAmbColor: { value: new THREE.Color(0.78, 0.84, 0.95) },
+  uDirect: { value: 0.75 },
+};
 export function shadedMaterial(params) {
   const m = new THREE.MeshBasicMaterial(Object.assign({ alphaTest: 0.5 }, params));
-  const uLight = { value: 1 };
+  const uLight = { value: 1 }, uTorch = { value: 0 };
   m.userData.uLight = uLight;
+  m.userData.uTorch = uTorch;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uLight = uLight;
+    sh.uniforms.uTorch = uTorch;
+    Object.assign(sh.uniforms, PERSON_LIGHT);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vVN;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvVN = normalize( normalMatrix * normal );');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWN = normalize( mat3( modelMatrix ) * normal );\nvWP = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vVN;\nuniform float uLight;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;\nuniform float uLight;\nuniform float uTorch;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform vec3 uAmbColor;\nuniform float uDirect;')
       .replace('#include <map_fragment>', `#include <map_fragment>
       {
-        vec3 n = normalize( vVN );
-        float b = 0.42 + 0.5 * max( 0.0, dot( n, vec3( -0.2425, 0.7761, 0.5821 ) ) ) + 0.35 * max( 0.0, dot( n, vec3( 0.4243, 0.3182, 0.8485 ) ) );
-        diffuseColor.rgb *= min( b, 1.0 ) * uLight;
+        // soft, modern character light that matches the world: cool sky light from above, warm sun wrapping
+        // gently round the form, and a faint rim of light on the silhouette
+        vec3 n = normalize( vWN );
+        vec3 v = normalize( cameraPosition - vWP );
+        float hemi = 0.72 + 0.28 * n.y;
+        float wrap = clamp( ( dot( n, uSunDir ) + 0.35 ) / 1.35, 0.0, 1.0 );
+        vec3 sky = uAmbColor * hemi;
+        vec3 sun = uSunColor * wrap * wrap * uDirect;
+        // keep a little face-to-face contrast even in flat light so the blocky form reads
+        float form = 0.9 + 0.1 * max( dot( n, normalize( v + vec3( 0.0, 0.6, 0.0 ) ) ), 0.0 );
+        vec3 lit = ( sky * ( 1.0 - 0.45 * uDirect ) + sun * 0.85 ) * form;
+        // lit by lamps and fires: warm light from all round instead of sky and sun
+        lit = mix( lit, vec3( 1.08, 0.86, 0.6 ) * ( 0.8 + 0.2 * hemi ) * form, uTorch );
+        float rim = pow( 1.0 - max( dot( n, v ), 0.0 ), 3.0 ) * 0.22 * ( 0.4 + 0.6 * uDirect );
+        diffuseColor.rgb = diffuseColor.rgb * min( lit, vec3( 1.25 ) ) * uLight + rim * uSunColor * uLight * 0.6;
+        diffuseColor.rgb = diffuseColor.rgb / ( 1.0 + 0.22 * max( diffuseColor.rgb - 0.62, 0.0 ) );
       }`);
   };
-  m.customProgramCacheKey = () => 'person-shaded';
+  m.customProgramCacheKey = () => 'person-shaded-v2';
   return m;
 }
 export function setPersonOptions(o) { Object.assign(PERSON_OPTS, o || {}); }
@@ -267,13 +291,15 @@ export class HumanModel {
     armW = lerp(Math.min(armW, 2.8), armW, grow); armD = lerp(2.8, armD, grow); legW = lerp(3.1, legW, grow);
     // waist and hips: adult women get a waist and curved hips; extra depth goes to the rear
     const hipsGene = clamp(F.hips || 0, -1.2, 1.8);
-    const waistW = chestW - fem * (0.8 + Math.max(0, hipsGene) * 0.1) - masc * 0.2 + fat * 1.4;
-    const waistD = chestD - 0.3 * fem + fat * 1.2;
-    const gap = fem * (form === 'skinny' ? 0.55 : form === 'slim' ? 0.38 : 0.25) * (1 - clamp(fat * 3, 0, 0.8));
-    let hipsW = chestW + fem * (0.35 + hipsGene * 0.3) - masc * 0.15 + fat * 1.2;
-    const thighW = legW + fem * 0.15, shinW = legW - fem * 0.35 - (1 - grow) * 0.2;
+    const waistGene = clamp(F.waist || 0, -1.2, 1.6), thighGene = clamp(F.thighs || 0, -1.2, 1.5);
+    let waistW = chestW - fem * (0.7 + Math.max(0, hipsGene) * 0.1 + waistGene * 0.4) - masc * (0.2 - waistGene * 0.1) + fat * 1.4;
+    waistW = Math.max(waistW, chestW * 0.62);
+    const waistD = chestD - fem * (0.3 + Math.max(0, waistGene) * 0.15) + fat * 1.2;
+    const gap = fem * (form === 'skinny' ? 0.55 : form === 'slim' ? 0.38 : 0.25) * (1 - clamp(fat * 3, 0, 0.8)) * (1 - clamp(thighGene * 0.25, 0, 0.4));
+    let hipsW = chestW + fem * (0.35 + hipsGene * 0.45) - masc * 0.15 + fat * 1.2;
+    const thighW = legW + fem * (0.15 + thighGene * 0.28) + fat * 0.2, shinW = legW - fem * 0.35 - (1 - grow) * 0.2;
     hipsW = Math.max(hipsW, 2 * thighW + gap + 0.1);
-    const hipsD = chestD + fem * 0.45 + fat * 0.6;
+    const hipsD = chestD + fem * (0.45 + Math.max(0, hipsGene) * 0.2) + fat * 0.6;
     const hipsZ = (hipsD - chestD) * 0.4;
     const bust = adultF * clamp(0.35 + (F.bust || 0) * 0.32, 0.15, 0.95);
     // heights
@@ -351,10 +377,21 @@ export class HumanModel {
     // head: the front of the base head is the face canvas (material 1)
     add('head', [0, 4, 0], [8, 8, 8], boxFaces(L.head.base, 8, 8, 8), { group: { front: 1 }, uv01: { front: [0, 1, 1, 0] } });
     add('head', [0, 4, 0], [9, 9, 9], boxFaces(L.head.over, 8, 8, 8));
-    // torso segments: chest rows 0-6, waist 6-8, hips 8-12 of the body texture
-    both('chest', L.body, 0, 6, [0, B.chestH / 2, 0], [B.chestW, B.chestH, B.chestD]);
-    both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
-    both('hips', L.body, 8, 12, [0, B.hipsH / 2, B.hipsZ], [B.hipsW, B.hipsH, B.hipsD]);
+    // torso segments: chest rows 0-6, waist 6-8, hips 8-12 of the body texture. A woman's torso steps in
+    // through the lower ribs to the waist and flares out into the hips, so the outline reads as a curve
+    if (B.fem > 0.3 && B.hipsW - B.waistW > 0.5) {
+      const cH = B.chestH, rib = lerp(B.chestW, B.waistW, 0.45), flare = lerp(B.waistW, B.hipsW, 0.62);
+      both('chest', L.body, 0, 4.5, [0, cH * 1.5 / 6 + cH * 4.5 / 12, 0], [B.chestW, cH * 4.5 / 6, B.chestD]);
+      both('chest', L.body, 4.5, 6, [0, cH * 1.5 / 12, 0], [rib, cH * 1.5 / 6 + 0.05, lerp(B.chestD, B.waistD, 0.5)], OV, { ovY: 0.6 });
+      both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
+      const hH = B.hipsH, top = 1.3;                   // rows 8-9.3: the flare; 9.3-12: the full hips
+      both('hips', L.body, 8, 8 + top, [0, hH - hH * top / 8, B.hipsZ * 0.6], [flare, hH * top / 4 + 0.05, lerp(B.waistD, B.hipsD, 0.6)], OV, { ovY: 0.6 });
+      both('hips', L.body, 8 + top, 12, [0, (hH - hH * top / 4) / 2, B.hipsZ], [B.hipsW, hH - hH * top / 4, B.hipsD]);
+    } else {
+      both('chest', L.body, 0, 6, [0, B.chestH / 2, 0], [B.chestW, B.chestH, B.chestD]);
+      both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
+      both('hips', L.body, 8, 12, [0, B.hipsH / 2, B.hipsZ], [B.hipsW, B.hipsH, B.hipsD]);
+    }
     if (B.bust > 0.12) {
       // a modest bust box textured from the chest rows it sits on, under and over the clothes
       const bw = B.chestW - 1.5, bh = 3 * B.chestH / 6, cy = B.chestH / 2 + 0.1 * B.chestH / 6;
@@ -436,12 +473,18 @@ export class HumanModel {
     this.heldMesh = m;
   }
 
-  setLight(f) {
-    if (Math.abs(f - this.lightF) < 0.02) return;
+  setLight(f, torch = 0) {
+    if (Math.abs(f - this.lightF) < 0.02 && Math.abs(torch - (this.torchF || 0)) < 0.04) return;
     this.lightF = f;
+    this.torchF = torch;
     this._applyLight();
   }
-  _applyLight() { for (const m of this.materials) m.userData.uLight.value = this.lightF; }
+  _applyLight() {
+    for (const m of this.materials) {
+      m.userData.uLight.value = this.lightF;
+      if (m.userData.uTorch) m.userData.uTorch.value = this.torchF || 0;
+    }
+  }
 
   // ------------------------------------------------------------------ animation
   // s: {anim, pose, expr:[name,i], look:[x,y,z]|['yaw',v]|null, held, crouch, duck, sit, sleep, dead, uncon, speech, speed, yaw}
@@ -495,6 +538,7 @@ export class HumanModel {
       }
     } else this.fidget = null;
     let lieDown = 0;
+    if (anim !== 'despair') this.despT = 0;
     // ---- gaits
     if (moving && !s.sit && anim !== 'down' && anim !== 'sleep') {
       const run = speed > 3.2;
@@ -559,6 +603,49 @@ export class HumanModel {
       case 'jump': p.hipLX = 0.6; p.hipRX = 0.6; p.knL = -1.0; p.knR = -1.0; p.shLX = -0.4; p.shRX = -0.4; break;
       case 'dance': this._dance(p, B, (o) => { hipsY += o.dy || 0; spin = o.spin || 0; }); break;
       case 'clap': { const k = (Math.sin(this.t * 9) + 1) / 2; p.shLX = 0.9; p.shRX = 0.9; p.shLY = -0.7 - k * 0.25; p.shRY = 0.7 + k * 0.25; p.elL = 1.2; p.elR = 1.2; break; }
+      case 'cheer': {
+        // jumping for joy: little hops with both arms thrown up, a twirl now and then
+        const hop = Math.max(0, Math.sin(this.t * 7.5));
+        hipsY += px(0.16) * hop; p.hipLX = 0.25 * hop; p.hipRX = 0.25 * hop; p.knL = -0.5 * hop; p.knR = -0.5 * hop;
+        p.shLZ = -2.6 - swing(7.5, 0.2); p.shRZ = 2.6 + swing(7.5, 0.2); p.elL = 0.3; p.elR = 0.3; p.chestX = -0.12; p.headX = -0.2;
+        if (Math.sin(this.t * 0.9) > 0.85) spin = 7;
+        break;
+      }
+      case 'giddy': { // a happy little sway and clap for those past jumping
+        const k = (Math.sin(this.t * 6) + 1) / 2; p.shLX = 0.9; p.shRX = 0.9; p.shLY = -0.7 - k * 0.25; p.shRY = 0.7 + k * 0.25; p.elL = 1.2; p.elR = 1.2;
+        p.pelvisZ = swing(3, 0.07); p.headZ = swing(3, 0.1); p.headX = -0.12; break;
+      }
+      case 'cry': {
+        // face in the hands, shoulders shaking with each sob
+        const sob = Math.max(0, Math.sin(this.t * 5.5)) * (Math.sin(this.t * 0.7) > -0.3 ? 1 : 0.3);
+        p.shLX = 1.55; p.shRX = 1.55; p.shLY = -0.55; p.shRY = 0.55; p.shLZ = 0.15; p.shRZ = -0.15; p.elL = 2.35; p.elR = 2.35;
+        p.headX = 0.45 + sob * 0.06; p.chestX = 0.18 + sob * 0.05; p.spineX = 0.1; lean = 0.12;
+        p.shLZ += sob * 0.05; p.shRZ -= sob * 0.05; p.knL = -0.12; p.knR = -0.05;
+        break;
+      }
+      case 'despair': {
+        // sinking down: first onto the knees, then forward onto the hands - head hanging, sobbing
+        this.despT = (this.despT || 0) + dt;
+        const k = clamp(this.despT / 2.5);                 // knees
+        const f = clamp((this.despT - 4) / 2.5);           // forward onto all fours
+        const sob = Math.max(0, Math.sin(this.t * 4.5));
+        p.hipLX = 1.35 * k - 0.2 * f; p.hipRX = 1.35 * k - 0.2 * f; p.knL = -2.6 * k; p.knR = -2.6 * k; p.anL = 1.2 * k; p.anR = 1.2 * k;
+        lean = 0.25 * k + 0.85 * f;
+        // arms: first to the face, then down to the floor in front of the knees (palms on the ground)
+        p.shLX = lerp(1.5, -1.25, f) + sob * 0.05 * (1 - f); p.shRX = lerp(1.5, -1.25, f); p.elL = lerp(2.3, 0.1, f); p.elR = lerp(2.3, 0.1, f);
+        p.shLY = -0.5 * (1 - f); p.shRY = 0.5 * (1 - f); p.shLZ = -0.1 * f; p.shRZ = 0.1 * f;
+        p.headX = 0.5 + sob * 0.08; p.chestX = 0.1 + sob * 0.06;
+        break;
+      }
+      case 'rage': {
+        // fists clenched, stamping, a fist shaken at the sky
+        const st = Math.max(0, Math.sin(this.t * 6));
+        p.hipLX = 0.5 * st; p.knL = -0.7 * st; p.shLX = 0.25; p.shLZ = -0.25; p.elL = 1.9; p.shRX = 2.6 + swing(12, 0.15); p.shRZ = 0.2; p.elR = 0.7 + swing(12, 0.3);
+        p.chestX = 0.1; p.headX = -0.25; lean = 0.08; break;
+      }
+      case 'sulk': p.shLX = 0.42; p.shRX = 0.42; p.shLY = -1.25; p.shRY = 1.25; p.elL = 1.95; p.elR = 1.85; p.headX = 0.25; p.headZ = 0.12;
+        p.pelvisZ = 0.06; p.knR = -0.3; p.anR = 0.2; break;
+      case 'phone': p.shRX = 1.0; p.shRY = 0.9; p.shRZ = 0.35; p.elR = 2.5; p.headZ = 0.12; p.shLX = 0.15; p.elL = 0.5; break;
       case 'faint': case 'down': case 'unconscious': case 'dead': lieDown = 1; break;
       case 'sleep': lieDown = s.sit ? 0 : 1; break;
       case 'crouch': case 'sneak': p.hipLX += 0.9; p.hipRX += 0.9; p.knL -= 1.5; p.knR -= 1.5; p.anL += 0.6; p.anR += 0.6; lean += 0.35; break;
@@ -566,6 +653,9 @@ export class HumanModel {
     }
     // ---- poses (server-chosen or idle)
     this._pose(p, s.pose, B);
+    // ---- the body shows the feeling: posture, tension and tremble layered over whatever they are doing
+    const busyAnim = ['cheer', 'giddy', 'cry', 'despair', 'rage', 'sulk', 'dance', 'sleep', 'down', 'dead', 'faint', 'unconscious', 'fight_stance'].includes(anim);
+    if (!lieDown && !busyAnim) this._emotionLayer(p, s, B, moving, (o) => { if (o.lean) lean += o.lean; if (o.dy) hipsY += o.dy; });
     if (s.crouch || s.duck) { p.hipLX += 0.7; p.hipRX += 0.7; p.knL -= 1.2; p.knR -= 1.2; p.anL += 0.45; p.anR += 0.45; lean += s.duck ? 0.45 : 0.3; }
     if (s.sit && !lieDown) {
       hipsY = px(0.04) + B.legD * 0.3; p.hipLX = 1.5; p.hipRX = 1.5; p.knL = -1.45; p.knR = -1.45; p.anL = 0; p.anR = 0;
@@ -672,6 +762,66 @@ export class HumanModel {
     this.setHeld(s.held || null);
   }
 
+  // emotional body language. s.em = [strongest feeling, intensity], s.cold = cold stress, s.pain = pain
+  _emotionLayer(p, s, B, moving, set) {
+    const [emo, xi] = s.em || [null, 0];
+    const k = clamp(xi);
+    const free = !s.pose && !s.sit;                  // arms are free unless a pose or a seat already uses them
+    const t = this.t;
+    if (s.cold > 0.4) {                               // shivering: a fast fine tremble, arms in when standing
+      const sh = Math.sin(t * 34) * 0.03 * s.cold;
+      p.chestX += 0.06 * s.cold + sh; p.headX = (p.headX || 0) + 0.12 * s.cold;
+      if (free && !moving) { p.shLX = 0.7; p.shRX = 0.7; p.shLY = -1.05; p.shRY = 1.05; p.elL = 2.0; p.elR = 2.0; p.shLZ = 0.18 + sh; p.shRZ = -0.18 - sh; }
+    }
+    if (s.pain > 0.45) { p.chestX += 0.1 * s.pain; set({ lean: 0.08 * s.pain }); if (free && !moving) { p.shRX = 0.9; p.elR = 1.4; } }
+    if (!emo || k < 0.15) return;
+    switch (emo) {
+      case 'joy': case 'contentment': case 'gratitude': case 'hope': {
+        p.chestX -= 0.06 * k; p.headX = (p.headX || 0) - 0.1 * k;
+        if (!moving) { set({ dy: Math.max(0, Math.sin(t * 5)) * 0.012 * k }); p.pelvisZ += Math.sin(t * 2.5) * 0.04 * k; }
+        else { p.shLX *= 1 + 0.4 * k; p.shRX *= 1 + 0.4 * k; set({ dy: Math.abs(Math.sin(this.phase)) * 0.02 * k }); }
+        break;
+      }
+      case 'pride': p.chestX -= 0.1 * k; p.headX = (p.headX || 0) - 0.15 * k; if (free && !moving && k > 0.5) this._pose(p, 'hands_on_hips', B); break;
+      case 'affection': case 'attraction':
+        p.headZ = (p.headZ || 0) + 0.12 * k; p.pelvisZ += Math.sin(t * 1.6) * 0.05 * k;
+        if (free && !moving && k > 0.4) this._pose(p, 'hands_clasped', B); break;
+      case 'embarrassment': case 'shame':
+        p.headX = (p.headX || 0) + 0.35 * k; p.chestX += 0.08 * k; if (free && !moving && k > 0.35) this._pose(p, 'shy', B); break;
+      case 'sadness': case 'grief': case 'loneliness': {
+        // slumped: shoulders rolled in, head hanging, a slower heavier walk
+        p.chestX += 0.18 * k; p.spineX += 0.08 * k; p.headX = (p.headX || 0) + 0.38 * k;
+        p.shLZ += 0.12 * k; p.shRZ -= 0.12 * k; p.shLX *= 1 - 0.5 * k; p.shRX *= 1 - 0.5 * k;
+        if (free && !moving && k > 0.55 && emo === 'loneliness') this._pose(p, 'hug_self', B);
+        if (k > 0.7 && !moving) p.shLZ += Math.max(0, Math.sin(t * 5)) * 0.03;           // a sob
+        break;
+      }
+      case 'fear': case 'anxiety': {
+        // hunched and tense, a tremble, eyes darting
+        const tr = Math.sin(t * 27) * 0.02 * k;
+        p.chestX += 0.12 * k + tr; p.shLZ += 0.08 * k; p.shRZ -= 0.08 * k; p.headY = (p.headY || 0) + Math.sin(t * 2.3) * 0.35 * k;
+        if (free && !moving) { p.elL = Math.max(p.elL, 1.1 * k); p.elR = Math.max(p.elR, 1.1 * k); p.shLX = Math.max(p.shLX, 0.35 * k); p.shRX = Math.max(p.shRX, 0.35 * k); }
+        if (emo === 'anxiety' && free && !moving) { p.shLY = -0.7 * k; p.shRY = 0.7 * k; p.elL = 1.4 + Math.sin(t * 4) * 0.15; p.elR = 1.4 - Math.sin(t * 4) * 0.15; }
+        break;
+      }
+      case 'anger': case 'jealousy': {
+        // fists, squared shoulders, chin forward, a heavier stamp to the step
+        p.chestX -= 0.04 * k; p.headX = (p.headX || 0) + 0.12 * k; p.shLZ -= 0.12 * k; p.shRZ += 0.12 * k;
+        if (free) { p.elL = Math.max(p.elL, 0.9 * k); p.elR = Math.max(p.elR, 0.9 * k); }
+        if (!moving && k > 0.5 && free) { p.shRX = 0.4 + Math.max(0, Math.sin(t * 3)) * 0.8 * (k - 0.5); }
+        break;
+      }
+      case 'disgust': set({ lean: -0.08 * k }); p.headY = (p.headY || 0) + 0.4 * k; p.headX = (p.headX || 0) - 0.1 * k;
+        if (free && !moving && k > 0.4) { p.shRX = 0.9; p.elR = 1.6; } break;
+      case 'surprise': p.headX = (p.headX || 0) - 0.2 * k; set({ lean: -0.06 * k }); if (free && k > 0.4) { p.shLX = 0.5 * k; p.shRX = 0.5 * k; p.elL = 1.3 * k; p.elR = 1.3 * k; } break;
+      case 'boredom':
+        p.chestX += 0.1 * k; p.headX = (p.headX || 0) + 0.1 * k; p.pelvisZ += 0.07 * k;
+        if (!moving && free) { p.headY = (p.headY || 0) + Math.sin(t * 0.4) * 0.6 * k; if (Math.sin(t * 0.21) > 0.9) { p.shLZ -= 0.3; p.shRZ += 0.3; } } break;
+      case 'curiosity': set({ lean: 0.06 * k }); p.headZ = (p.headZ || 0) + 0.15 * k; break;
+      default: break;
+    }
+  }
+
   _pose(p, pose, B) {
     switch (pose) {
       case 'hands_on_hips': p.shLZ = -0.7; p.shRZ = 0.7; p.shLX = -0.2; p.shRX = -0.2; p.shLY = -1.45; p.shRY = 1.45; p.elL = 1.6; p.elR = 1.6; break;
@@ -687,6 +837,13 @@ export class HumanModel {
       case 'cower': p.shLX = 1.35; p.shRX = 1.35; p.shLY = -0.7; p.shRY = 0.7; p.shLZ = 0.1; p.shRZ = -0.1; p.elL = 2.1; p.elR = 2.1; p.knL -= 0.6; p.knR -= 0.6; p.hipLX += 0.4; p.hipRX += 0.4; p.headX = 0.4; break;
       case 'hands_on_counter': p.shLX = 0.65; p.shRX = 0.65; p.shLY = -0.3; p.shRY = 0.3; p.elL = 0.45; p.elR = 0.45; break;
       case 'wave': p.shRZ = 2.5; p.shRX = 0.2; p.elR = 0.5 + Math.sin(this.t * 9) * 0.45; p.headZ = 0.08; break;
+      case 'hug_self': { // cold or lonely: arms wrapped around the body, a shiver now and then
+        const sh = Math.sin(this.t * 31) * 0.025;
+        p.shLX = 0.75; p.shRX = 0.75; p.shLY = -1.1; p.shRY = 1.1; p.shLZ = 0.2; p.shRZ = -0.2; p.elL = 2.1; p.elR = 2.1;
+        p.chestX = 0.12 + sh; p.headX = 0.2; p.shLZ += sh; p.shRZ -= sh; break;
+      }
+      case 'hands_to_fire': p.shLX = 1.2; p.shRX = 1.2; p.shLY = -0.25; p.shRY = 0.25; p.elL = 0.35; p.elR = 0.35; p.chestX = 0.05; break;
+      case 'tend_wound': p.shLX = 1.3; p.shRX = 1.2; p.shLY = -0.4; p.shRY = 0.5; p.elL = 1.0; p.elR = 1.2; p.headX = 0.5; break;
       case 'stretch': { const k = (Math.sin(this.t * 0.8) + 1) / 2; p.shLZ = -2.7 - k * 0.2; p.shRZ = 2.7 + k * 0.2; p.elL = 0.25; p.elR = 0.25; p.chestX = -0.1 * k; p.headX = -0.15; break; }
       default: break;
     }
