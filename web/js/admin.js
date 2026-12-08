@@ -36,6 +36,7 @@ export class Admin {
     this.yaw = g.player.yaw + Math.PI;
     this.cutLevel = Math.floor(p[1]) + 3;
     document.body.classList.add('admin');
+    g.ui.clickToPlay(false);
     this._build();
     this._bind();
     g.ui.notify('system', 'Admin view. F6 to return. Drag with the right mouse to rotate, wheel to zoom, WASD to pan.');
