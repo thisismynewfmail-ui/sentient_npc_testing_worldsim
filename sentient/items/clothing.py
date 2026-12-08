@@ -368,6 +368,85 @@ CLOTHES = {
                   warmth=0.3, shape={"kind": "coat", "length": "thigh", "hood": True}, pal="bright"),
     "noble_mantle": G("Noble Mantle", "jacket", "u", ["aristocratic", "regal", "flashy"], ("noble",), wealth=(4, 4), cover=("back", "upper_arms"),
                       warmth=0.6, formality=1.0, shape={"kind": "cloak", "trim": True}, pal="rich"),
+    # --- work wear: each trade recognisable at a glance -------------------------------------------
+    "chef_whites": G("Chef's Whites", "outer_top", "u", ["professional", "clean"], ("cook", "baker"), cover=T_LONG, formality=0.6,
+                     shape={"kind": "shirt", "sleeve": "long", "neck": "high", "buttons": True}, pal="white"),
+    "striped_apron": G("Butcher's Apron", "jacket", "u", ["practical", "working"], ("butcher", "fishmonger", "cheesemaker"),
+                       cover=("chest", "abdomen", "thighs"), shape={"kind": "apron"}, pattern=("stripes",), pal="white"),
+    "smith_apron": G("Leather Smithing Apron", "jacket", "u", ["practical", "working", "rugged"], ("blacksmith", "armorer", "gunsmith", "glassblower"),
+                     cover=("chest", "abdomen", "thighs"), shape={"kind": "apron", "mat": "leather"}, pal="earthy"),
+    "nurse_dress": G("Nurse's Dress", "outer_top", "f", ["professional", "clean", "kind"], ("doctor",), cover=T_SHORT + ("pelvis", "buttocks", "thighs"),
+                     formality=0.6, shape={"kind": "dress", "sleeve": "short", "length": "knee", "skirt": "straight", "apron": True},
+                     pal="white"),
+    "scrubs": G("Surgical Scrubs", "outer_top", "u", ["professional", "clean"], ("doctor",), cover=T_SHORT, formality=0.55,
+                shape={"kind": "tee", "sleeve": "short", "neck": "v"}, pal="pastel"),
+    "breastplate": G("Steel Breastplate", "outer_top", "u", ["martial", "disciplined", "lawful"], ("guard", "soldier"),
+                     cultures=("aurelian", "hearth", "iron", "stone"), cover=TOP, warmth=0.2, formality=0.7,
+                     shape={"kind": "vest", "mat": "metal"}, pal="muted", icon="armor"),
+    "eyeshade_visor": G("Green Eyeshade", "hat", "u", ["professional", "bookish"], ("clerk", "banker", "printer", "scribe"),
+                        shape={"kind": "hat", "style": "cap"}, pal="frog"),
+    "cassock": G("Cassock", "outer_top", "u", ["spiritual", "humble", "traditional", "disciplined"], ("priest",),
+                 cover=T_LONG + ("pelvis", "buttocks", "thighs", "shins"), formality=0.8,
+                 shape={"kind": "robe", "sleeve": "long", "length": "ankle", "buttons": True}, pal="dark"),
+    "maid_dress": G("Housekeeper's Dress", "outer_top", "f", ["neat", "practical", "humble"], ("maid", "cook"),
+                    cover=T_LONG + ("pelvis", "buttocks", "thighs", "shins"), formality=0.5,
+                    shape={"kind": "dress", "sleeve": "long", "length": "shin", "skirt": "full", "apron": True}, pal="dark"),
+    "hi_vis_vest": G("High-Visibility Vest", "jacket", "u", ["practical", "working"], ("builder", "laborer", "mason"),
+                     cultures=("meridian", "iron"), cover=("chest", "abdomen", "back"), shape={"kind": "tabard"}, pal="bright"),
+    "farm_smock": G("Farm Smock", "outer_top", "u", ["rustic", "practical", "humble"], ("farmer", "shepherd", "florist", "beekeeper", "milkmaid"),
+                    cultures=("hearth", "verdant", "aurelian", "stone"), cover=T_LONG + ("pelvis", "thighs"), warmth=0.4,
+                    shape={"kind": "tunic", "sleeve": "long", "length": "thigh"}, pal="earthy"),
+    "sou_wester": G("Sou'wester", "hat", "u", ["practical", "outdoorsy"], ("fisher",), shape={"kind": "hat", "style": "wide"}, pal="bright"),
+    "miner_lamp_helmet": G("Miner's Lamp Helmet", "hat", "u", ["practical", "working"], ("miner",), shape={"kind": "hat", "style": "hardhat"},
+                           pal="muted"),
+    "tweed_jacket": G("Tweed Jacket", "jacket", "u", ["bookish", "intellectual", "quaint", "professional"], ("teacher", "librarian", "scholar", "scribe"),
+                      cultures=("hearth", "iron", "aurelian", "meridian"), wealth=(1, 4), cover=T_LONG, warmth=0.5, formality=0.7,
+                      shape={"kind": "jacket", "style": "suit", "lapels": True}, pattern=("woven",), pal="earthy"),
+    "barkeep_vest": G("Bartender's Waistcoat", "outer_top", "u", ["neat", "professional", "cheerful"], ("barkeep", "brewer"),
+                      cover=T_LONG, formality=0.6, shape={"kind": "shirt", "sleeve": "long", "neck": "collar", "vest": True}, pal="dark"),
+    # --- grown-up fashion (everyday, office and evening wear for adults) ------------------------------
+    "pantsuit_blazer": G("Tailored Blazer", "jacket", "f", ["professional", "elegant", "formal", "modern"], ("executive", "banker", "merchant"),
+                         cultures=("meridian", "iron", "aurelian"), wealth=(2, 4), cover=T_LONG, warmth=0.4, formality=0.95,
+                         shape={"kind": "jacket", "style": "blazer", "lapels": True}, pal="dark"),
+    "wide_trousers": G("Wide-Leg Trousers", "outer_bottom", "f", ["elegant", "professional", "modern"], ("executive", "banker", "merchant"),
+                       cultures=("meridian", "iron", "aurelian"), wealth=(2, 4), cover=("pelvis", "buttocks", "thighs", "shins"), formality=0.85,
+                       shape={"kind": "pants", "fit": "wide", "length": "ankle"}, pal="dark"),
+    "turtleneck": G("Turtleneck", "outer_top", "u", ["elegant", "intellectual", "modern", "cool"], cultures=("meridian", "iron", "frost"),
+                    wealth=(1, 4), cover=T_LONG + ("neck",), warmth=0.6, formality=0.65,
+                    shape={"kind": "sweater", "sleeve": "long", "neck": "turtle"}, pal="dark"),
+    "wrap_dress": G("Wrap Dress", "outer_top", "f", ["elegant", "romantic", "modern", "trendy"], cultures=("meridian", "aurelian", "sun", "verdant"),
+                    wealth=(1, 4), cover=T_SHORT + ("pelvis", "buttocks", "thighs"), formality=0.7,
+                    shape={"kind": "dress", "sleeve": "short", "length": "knee", "skirt": "flared", "neck": "v"},
+                    pattern=("solid", "floral", "dots"), pal="rich"),
+    "evening_suit": G("Evening Suit Jacket", "jacket", "m", ["formal", "elegant", "aristocratic", "flashy"], ("noble", "executive", "musician"),
+                      wealth=(3, 4), cover=T_LONG, warmth=0.4, formality=1.0, shape={"kind": "jacket", "style": "suit", "lapels": True},
+                      pal="dark"),
+    "pea_coat": G("Pea Coat", "jacket", "u", ["neat", "cool", "outdoorsy", "modern"], cultures=("meridian", "iron", "frost", "hearth"), wealth=(1, 4),
+                  cover=T_LONG + ("thighs",), warmth=0.8, shape={"kind": "coat", "length": "thigh", "buttons": True}, pal="dark"),
+    "leather_trousers": G("Leather Trousers", "outer_bottom", "u", ["rebellious", "cool", "punk"], cultures=("meridian", "ashen", "iron"),
+                          wealth=(1, 4), cover=("pelvis", "buttocks", "thighs", "shins"), warmth=0.4,
+                          shape={"kind": "pants", "fit": "slim", "length": "ankle", "mat": "leather"}, pal="dark"),
+    "ankle_boots": G("Ankle Boots", "feet_outer", "u", ["trendy", "elegant", "cool", "modern"], cultures=("meridian", "iron", "aurelian"),
+                     wealth=(1, 4), cover=("feet",), shape={"kind": "boots", "height": "ankle"}, pal="dark"),
+    "fedora": G("Fedora", "hat", "u", ["cool", "secretive", "elegant"], cultures=("meridian", "iron"), wealth=(1, 4), formality=0.7,
+                shape={"kind": "hat", "style": "boater"}, pal="dark"),
+    "beret": G("Beret", "hat", "u", ["creative", "bohemian", "intellectual", "romantic"], cultures=("meridian", "aurelian", "hearth"),
+               shape={"kind": "hat", "style": "beanie"}, pal="rich"),
+    "pleated_trousers": G("Pleated Trousers", "outer_bottom", "m", ["neat", "professional", "elegant"], ("executive", "banker", "clerk", "merchant"),
+                          wealth=(1, 4), cover=("pelvis", "buttocks", "thighs", "shins"), formality=0.8,
+                          shape={"kind": "pants", "fit": "regular", "length": "ankle"}, pal="muted"),
+    # --- nightwear: what people change into for bed ---------------------------------------------------
+    "pajama_top": G("Pyjama Top", "outer_top", "u", ["cozy", "casual"], cover=T_LONG, warmth=0.35, formality=0.0,
+                    shape={"kind": "shirt", "sleeve": "long", "neck": "collar", "buttons": True}, pattern=("solid", "stripes", "dots"),
+                    pal="pastel", ctx="sleep"),
+    "pajama_bottoms": G("Pyjama Trousers", "outer_bottom", "u", ["cozy", "casual"], cover=("pelvis", "buttocks", "thighs", "shins"), warmth=0.3,
+                        formality=0.0, shape={"kind": "pants", "fit": "loose", "length": "ankle"}, pattern=("solid", "stripes", "plaid"),
+                        pal="pastel", ctx="sleep"),
+    "nightgown": G("Nightgown", "outer_top", "f", ["cozy", "traditional", "modest"], cover=T_LONG + ("pelvis", "buttocks", "thighs", "shins"),
+                   warmth=0.35, formality=0.0, shape={"kind": "dress", "sleeve": "long", "length": "ankle", "skirt": "full"}, pal="white",
+                   ctx="sleep"),
+    "dressing_gown": G("Dressing Gown", "jacket", "u", ["cozy", "comfortable"], cover=T_LONG + ("thighs", "shins"), warmth=0.6, formality=0.1,
+                       shape={"kind": "coat", "length": "shin", "belt": True}, pal="rich", ctx="sleep"),
 }
 
 # occupations to profession names used by stations/jobs
@@ -474,7 +553,8 @@ def _score(t, sex, tags, occ, culture, wealth_tier, season, work):
 # garments that are for adults only; children's clothes are modest and plain
 ADULT_ONLY = {"crop_top", "crop_hoodie", "off_shoulder_top", "mini_skirt", "pleated_mini", "denim_shorts", "cocktail_dress", "gown",
               "heels", "stockings", "thigh_highs", "lace_bra", "lace_panties", "scrap_harness", "bodice", "loincloth", "binding_wrap",
-              "swim_bottoms", "silk_blouse"}
+              "swim_bottoms", "silk_blouse", "pantsuit_blazer", "wide_trousers", "wrap_dress", "evening_suit", "leather_trousers",
+              "breastplate", "smith_apron", "cassock", "fedora", "ankle_boots"}
 CHILD_INNER_TOPS = {"undershirt", "tank_undershirt", "camisole", "chemise", "thermal_top"}
 
 
@@ -562,7 +642,29 @@ def wardrobe_for(rng, sex, tags, occ, culture, wealth_tier, age=30):
     for slot in ("jacket", "hat"):
         if slot in winter:
             extra.append(winter[slot])
-    return {"work": work, "casual": casual, "extra": extra}
+    # nightwear: pyjamas or a nightgown (and maybe a dressing gown) to change into for bed
+    return {"work": work, "casual": casual, "extra": extra, "sleep": nightwear_set(rng, sex, age, wealth_tier)}
+
+
+def nightwear_set(rng, sex, age=30, wealth_tier=2):
+    """Pyjamas or a nightgown (and sometimes a dressing gown) to change into for bed."""
+    sleep = {}
+
+    def nightwear(slot):
+        keys = [k for k, t in CLOTHES.items() if t.get("ctx") == "sleep" and t["slot"] == slot and t["g"] in ("u", sex) and age_ok(k, age)]
+        return rng.choice(keys) if keys else None
+    top = nightwear("outer_top")
+    if top:
+        sleep["outer_top"] = garment(top, rng, 2)
+        if CLOTHES[top]["shape"].get("kind") not in ("dress", "robe"):
+            bot = nightwear("outer_bottom")
+            if bot:
+                sleep["outer_bottom"] = garment(bot, rng, 2)
+    if rng.random() < 0.35 and wealth_tier >= 2:
+        dg = nightwear("jacket")
+        if dg:
+            sleep["jacket"] = garment(dg, rng, 2)
+    return sleep
 
 
 def client_templates():

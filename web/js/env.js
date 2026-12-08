@@ -1,5 +1,6 @@
 // Environment: sky dome, sun, moon, stars, blocky clouds, rain and snow, lightning, fog and
 // the uniforms that make the voxel world follow time of day, season and weather.
+import { PERSON_LIGHT } from './person.js';
 import * as THREE from 'three';
 import { clamp, lerp, rng } from './util.js';
 
@@ -237,6 +238,22 @@ export class Environment {
     sh.uFogNear.value = near;
     sh.uFogFar.value = far;
     sh.uSunDir.value.copy(sunDir.y > 0 ? sunDir : sunDir.clone().negate());
+    // sun (or moon) and sky light, shared by the world and every person so they are lit as one scene:
+    // warm direct sun with cool sky fill by day, golden at dusk, soft and flat under cloud, blue moonlight at night
+    {
+      const up = sunDir.y > 0;
+      const direct = up ? clamp(day * 1.15) * clamp(1 - overcast * 1.5) : clamp(-sunY * 3) * 0.4 * clamp(1 - c.cloud * 1.2);
+      const sunTint = up ? new THREE.Color(1.0, 0.95, 0.86).lerp(new THREE.Color(1.0, 0.64, 0.4), dusk * 0.85) : new THREE.Color(0.68, 0.76, 1.0);
+      const skyTint = new THREE.Color(0.58, 0.66, 1.0).lerp(new THREE.Color(0.86, 0.91, 1.0), day).lerp(new THREE.Color(0.95, 0.85, 0.88), dusk * 0.4)
+        .lerp(new THREE.Color(0.9, 0.92, 0.95), overcast * 0.8);
+      const ambI = 0.5 + overcast * 0.28 + (bright ? 0.2 : 0), sunI = 0.6 * direct;
+      sh.uAmbColor.value.copy(skyTint).multiplyScalar(ambI);
+      sh.uSunColor.value.copy(sunTint).multiplyScalar(sunI);
+      PERSON_LIGHT.uSunDir.value.copy(sh.uSunDir.value);
+      PERSON_LIGHT.uSunColor.value.copy(sunTint);
+      PERSON_LIGHT.uAmbColor.value.copy(skyTint);
+      PERSON_LIGHT.uDirect.value = direct;
+    }
     sh.uTime.value = this.time;
     sh.uWind.value = c.wind + c.storm * 0.6;
     sh.uWindDir.value.set(t.windDir[0], t.windDir[1]);

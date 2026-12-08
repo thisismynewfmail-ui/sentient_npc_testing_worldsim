@@ -28,25 +28,49 @@ export const PERSON_OPTS = { skinny: false };
 // People are lit like Minecraft entities rather than by the scene lights: faces toward the viewer and
 // upward are bright, sides and undersides darker, all scaled by the light level where the person stands
 // (setLight). Colours stay saturated in daylight and fall off in shade and at night.
+// the world's light, shared by every person's material (env.js sets it each frame): sun/moon direction and colour,
+// sky colour, and how strongly direct light falls (0 indoors-ish / overcast .. 1 clear noon)
+export const PERSON_LIGHT = {
+  uSunDir: { value: new THREE.Vector3(-0.35, 0.8, 0.45).normalize() },
+  uSunColor: { value: new THREE.Color(1.0, 0.95, 0.88) },
+  uAmbColor: { value: new THREE.Color(0.78, 0.84, 0.95) },
+  uDirect: { value: 0.75 },
+};
 export function shadedMaterial(params) {
   const m = new THREE.MeshBasicMaterial(Object.assign({ alphaTest: 0.5 }, params));
-  const uLight = { value: 1 };
+  const uLight = { value: 1 }, uTorch = { value: 0 };
   m.userData.uLight = uLight;
+  m.userData.uTorch = uTorch;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uLight = uLight;
+    sh.uniforms.uTorch = uTorch;
+    Object.assign(sh.uniforms, PERSON_LIGHT);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vVN;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvVN = normalize( normalMatrix * normal );');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWN = normalize( mat3( modelMatrix ) * normal );\nvWP = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vVN;\nuniform float uLight;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;\nuniform float uLight;\nuniform float uTorch;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform vec3 uAmbColor;\nuniform float uDirect;')
       .replace('#include <map_fragment>', `#include <map_fragment>
       {
-        vec3 n = normalize( vVN );
-        float b = 0.42 + 0.5 * max( 0.0, dot( n, vec3( -0.2425, 0.7761, 0.5821 ) ) ) + 0.35 * max( 0.0, dot( n, vec3( 0.4243, 0.3182, 0.8485 ) ) );
-        diffuseColor.rgb *= min( b, 1.0 ) * uLight;
+        // soft, modern character light that matches the world: cool sky light from above, warm sun wrapping
+        // gently round the form, and a faint rim of light on the silhouette
+        vec3 n = normalize( vWN );
+        vec3 v = normalize( cameraPosition - vWP );
+        float hemi = 0.72 + 0.28 * n.y;
+        float wrap = clamp( ( dot( n, uSunDir ) + 0.35 ) / 1.35, 0.0, 1.0 );
+        vec3 sky = uAmbColor * hemi;
+        vec3 sun = uSunColor * wrap * wrap * uDirect;
+        // keep a little face-to-face contrast even in flat light so the blocky form reads
+        float form = 0.9 + 0.1 * max( dot( n, normalize( v + vec3( 0.0, 0.6, 0.0 ) ) ), 0.0 );
+        vec3 lit = ( sky * ( 1.0 - 0.45 * uDirect ) + sun * 0.85 ) * form;
+        // lit by lamps and fires: warm light from all round instead of sky and sun
+        lit = mix( lit, vec3( 1.08, 0.86, 0.6 ) * ( 0.8 + 0.2 * hemi ) * form, uTorch );
+        float rim = pow( 1.0 - max( dot( n, v ), 0.0 ), 3.0 ) * 0.22 * ( 0.4 + 0.6 * uDirect );
+        diffuseColor.rgb = diffuseColor.rgb * min( lit, vec3( 1.25 ) ) * uLight + rim * uSunColor * uLight * 0.6;
+        diffuseColor.rgb = diffuseColor.rgb / ( 1.0 + 0.22 * max( diffuseColor.rgb - 0.62, 0.0 ) );
       }`);
   };
-  m.customProgramCacheKey = () => 'person-shaded';
+  m.customProgramCacheKey = () => 'person-shaded-v2';
   return m;
 }
 export function setPersonOptions(o) { Object.assign(PERSON_OPTS, o || {}); }
@@ -267,13 +291,15 @@ export class HumanModel {
     armW = lerp(Math.min(armW, 2.8), armW, grow); armD = lerp(2.8, armD, grow); legW = lerp(3.1, legW, grow);
     // waist and hips: adult women get a waist and curved hips; extra depth goes to the rear
     const hipsGene = clamp(F.hips || 0, -1.2, 1.8);
-    const waistW = chestW - fem * (0.8 + Math.max(0, hipsGene) * 0.1) - masc * 0.2 + fat * 1.4;
-    const waistD = chestD - 0.3 * fem + fat * 1.2;
-    const gap = fem * (form === 'skinny' ? 0.55 : form === 'slim' ? 0.38 : 0.25) * (1 - clamp(fat * 3, 0, 0.8));
-    let hipsW = chestW + fem * (0.35 + hipsGene * 0.3) - masc * 0.15 + fat * 1.2;
-    const thighW = legW + fem * 0.15, shinW = legW - fem * 0.35 - (1 - grow) * 0.2;
+    const waistGene = clamp(F.waist || 0, -1.2, 1.6), thighGene = clamp(F.thighs || 0, -1.2, 1.5);
+    let waistW = chestW - fem * (0.7 + Math.max(0, hipsGene) * 0.1 + waistGene * 0.4) - masc * (0.2 - waistGene * 0.1) + fat * 1.4;
+    waistW = Math.max(waistW, chestW * 0.62);
+    const waistD = chestD - fem * (0.3 + Math.max(0, waistGene) * 0.15) + fat * 1.2;
+    const gap = fem * (form === 'skinny' ? 0.55 : form === 'slim' ? 0.38 : 0.25) * (1 - clamp(fat * 3, 0, 0.8)) * (1 - clamp(thighGene * 0.25, 0, 0.4));
+    let hipsW = chestW + fem * (0.35 + hipsGene * 0.45) - masc * 0.15 + fat * 1.2;
+    const thighW = legW + fem * (0.15 + thighGene * 0.28) + fat * 0.2, shinW = legW - fem * 0.35 - (1 - grow) * 0.2;
     hipsW = Math.max(hipsW, 2 * thighW + gap + 0.1);
-    const hipsD = chestD + fem * 0.45 + fat * 0.6;
+    const hipsD = chestD + fem * (0.45 + Math.max(0, hipsGene) * 0.2) + fat * 0.6;
     const hipsZ = (hipsD - chestD) * 0.4;
     const bust = adultF * clamp(0.35 + (F.bust || 0) * 0.32, 0.15, 0.95);
     // heights
@@ -351,10 +377,21 @@ export class HumanModel {
     // head: the front of the base head is the face canvas (material 1)
     add('head', [0, 4, 0], [8, 8, 8], boxFaces(L.head.base, 8, 8, 8), { group: { front: 1 }, uv01: { front: [0, 1, 1, 0] } });
     add('head', [0, 4, 0], [9, 9, 9], boxFaces(L.head.over, 8, 8, 8));
-    // torso segments: chest rows 0-6, waist 6-8, hips 8-12 of the body texture
-    both('chest', L.body, 0, 6, [0, B.chestH / 2, 0], [B.chestW, B.chestH, B.chestD]);
-    both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
-    both('hips', L.body, 8, 12, [0, B.hipsH / 2, B.hipsZ], [B.hipsW, B.hipsH, B.hipsD]);
+    // torso segments: chest rows 0-6, waist 6-8, hips 8-12 of the body texture. A woman's torso steps in
+    // through the lower ribs to the waist and flares out into the hips, so the outline reads as a curve
+    if (B.fem > 0.3 && B.hipsW - B.waistW > 0.5) {
+      const cH = B.chestH, rib = lerp(B.chestW, B.waistW, 0.45), flare = lerp(B.waistW, B.hipsW, 0.62);
+      both('chest', L.body, 0, 4.5, [0, cH * 1.5 / 6 + cH * 4.5 / 12, 0], [B.chestW, cH * 4.5 / 6, B.chestD]);
+      both('chest', L.body, 4.5, 6, [0, cH * 1.5 / 12, 0], [rib, cH * 1.5 / 6 + 0.05, lerp(B.chestD, B.waistD, 0.5)], OV, { ovY: 0.6 });
+      both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
+      const hH = B.hipsH, top = 1.3;                   // rows 8-9.3: the flare; 9.3-12: the full hips
+      both('hips', L.body, 8, 8 + top, [0, hH - hH * top / 8, B.hipsZ * 0.6], [flare, hH * top / 4 + 0.05, lerp(B.waistD, B.hipsD, 0.6)], OV, { ovY: 0.6 });
+      both('hips', L.body, 8 + top, 12, [0, (hH - hH * top / 4) / 2, B.hipsZ], [B.hipsW, hH - hH * top / 4, B.hipsD]);
+    } else {
+      both('chest', L.body, 0, 6, [0, B.chestH / 2, 0], [B.chestW, B.chestH, B.chestD]);
+      both('spine', L.body, 6, 8, [0, B.waistH / 2 - 0.15, 0], [B.waistW, B.waistH + 0.3, B.waistD], OV, { ovY: 0.5 });
+      both('hips', L.body, 8, 12, [0, B.hipsH / 2, B.hipsZ], [B.hipsW, B.hipsH, B.hipsD]);
+    }
     if (B.bust > 0.12) {
       // a modest bust box textured from the chest rows it sits on, under and over the clothes
       const bw = B.chestW - 1.5, bh = 3 * B.chestH / 6, cy = B.chestH / 2 + 0.1 * B.chestH / 6;
@@ -436,12 +473,18 @@ export class HumanModel {
     this.heldMesh = m;
   }
 
-  setLight(f) {
-    if (Math.abs(f - this.lightF) < 0.02) return;
+  setLight(f, torch = 0) {
+    if (Math.abs(f - this.lightF) < 0.02 && Math.abs(torch - (this.torchF || 0)) < 0.04) return;
     this.lightF = f;
+    this.torchF = torch;
     this._applyLight();
   }
-  _applyLight() { for (const m of this.materials) m.userData.uLight.value = this.lightF; }
+  _applyLight() {
+    for (const m of this.materials) {
+      m.userData.uLight.value = this.lightF;
+      if (m.userData.uTorch) m.userData.uTorch.value = this.torchF || 0;
+    }
+  }
 
   // ------------------------------------------------------------------ animation
   // s: {anim, pose, expr:[name,i], look:[x,y,z]|['yaw',v]|null, held, crouch, duck, sit, sleep, dead, uncon, speech, speed, yaw}

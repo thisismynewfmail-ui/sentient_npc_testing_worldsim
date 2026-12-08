@@ -1742,7 +1742,13 @@ class NPCManager:
             keep = {k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}
             stored = {k: v for k, v in n.outfit.items() if k not in keep}
             wd["_day"] = stored
-            n.outfit = keep or n.outfit
+            # into their pyjamas or nightgown (wardrobes from older saves get some the first night)
+            if "sleep" not in wd:
+                wd["sleep"] = C.nightwear_set(self.rng, n.sex, n.age, 2)
+            night = dict(keep)
+            for slot, g in (wd.get("sleep") or {}).items():
+                night[slot] = g
+            n.outfit = night or n.outfit
             return
         if kind == "warm":
             for g in wd.get("extra", []):

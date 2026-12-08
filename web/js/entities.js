@@ -223,7 +223,8 @@ export class Entities {
       // light at the entity
       const L = world.lightAt(st.pos[0], st.pos[1] + 1.0, st.pos[2]);
       const sky = Math.pow(L[0] / 15, 1.6) * (0.12 + daylight * 0.98), blk = Math.pow(L[1] / 15, 1.5);
-      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15));
+      const torch = blk > 0.05 ? clamp(blk / (blk + sky * 1.3 + 0.05)) : 0;     // share of the light from lamps and fires
+      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15), torch);
       const s = st.s;
       if (s.type === 'item') {
         e.obj.rotation.y = now * 1.5 + (e.created % 7);
