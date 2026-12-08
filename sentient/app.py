@@ -145,7 +145,8 @@ class App:
         try:
             seed = int(seed)
         except (TypeError, ValueError):
-            seed = abs(hash(str(seed) if seed else str(time.time()))) % (2 ** 31) if seed else int(time.time() * 1000) % (2 ** 31)
+            from .core.rng import str_hash
+            seed = str_hash(str(seed)) % (2 ** 31) if seed else int(time.time() * 1000) % (2 ** 31)
         size = int(params.get("size", 4096))
         size = 2048 if size < 3000 else 4096
         options = {"party": bool(params.get("party", True)), "player_name": params.get("player_name") or "Wanderer",
@@ -221,9 +222,11 @@ class App:
         if path == "npc":
             if not self.session:
                 return 404, {"error": "no world"}, "json"
-            return 200, self.session.npc_detail(q.get("id")), "json"
+            with self.session.lock:
+                return 200, self.session.npc_detail(q.get("id")), "json"
         if self.session:
-            res = self.session.http_get(path, q)
+            with self.session.lock:
+                res = self.session.http_get(path, q)
             if res is not None:
                 return res
         return 404, {"error": "unknown endpoint " + path}, "json"
@@ -259,7 +262,8 @@ class App:
         if path == "menu_npc/talk":
             return 200, self.menu_talk(body.get("text", "")), "json"
         if self.session:
-            res = self.session.http_post(path, body)
+            with self.session.lock:
+                res = self.session.http_post(path, body)
             if res is not None:
                 return res
         return 404, {"error": "unknown endpoint " + path}, "json"

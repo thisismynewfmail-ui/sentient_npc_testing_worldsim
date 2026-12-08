@@ -588,6 +588,15 @@ class NPCManager:
             for nid in list(self.active):
                 n = self.active[nid]
                 if n.d.get("party") and nid in p.party:
+                    # followers who fell far behind (fast travel, teleport, falling) catch up out of sight
+                    if not n.d.get("party_wait") and n.alive and math.dist(n.pos, p.pos) > 48:
+                        ang = self.rng.uniform(0, math.tau)
+                        self.teleport_near(n, (p.pos[0] - math.sin(p.yaw) * -4 + math.cos(ang) * 2, p.pos[1],
+                                               p.pos[2] - math.cos(p.yaw) * -4 + math.sin(ang) * 2))
+                        n.vel = [0.0, 0.0, 0.0]
+                        br = self.brains.get(nid)
+                        if br and br.current:
+                            br.finish(self, interrupted=True)
                     continue
                 if math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2]) > RELEASE_RADIUS:
                     self.release(nid)
@@ -1954,7 +1963,7 @@ class NPCManager:
     # -- party, travel, misc ------------------------------------------------------------
     def follow_target(self, n):
         p = self.s.player
-        if n.d.get("party") and n.id in p.party:
+        if n.d.get("party") and n.id in p.party and not n.d.get("party_wait"):
             return p.id
         return None
 
@@ -2233,7 +2242,28 @@ class NPCManager:
                         "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current else None,
                         "uncon": n.body.unconscious, "party": bool(n.d.get("party")), "fav": bool(n.d.get("favorite")),
                         "god": n.is_god(), "age": round(n.age, 1), "sex": n.sex})
+            if self.debug_all and d < 48:
+                out[-1]["dbg"] = self._debug_view(n, br)
         return out
+
+    def _debug_view(self, n, br):
+        """Everything the F7 'Full NPC Debug' overlay draws: vision cone, hearing, awareness, path, drives."""
+        p = self.s.player
+        mv = getattr(br.current, "mover", None) if br and br.current else None
+        path = []
+        if mv is not None and mv.path:
+            path = [[c[0], c[1], c[2]] for c in mv.path[mv.i:mv.i + 32]]
+        look_yaw = self._look_yaw(n) if n.look and n.look[0] == "ent" else n.yaw
+        sens = 1.0 + n.tags.get("anxious", 0) * 0.4 + n.mind.stress * 0.5 + (0.35 if self.s.clock.is_night() else 0.0)
+        return {"fov": 120, "vr": 40, "hy": round(look_yaw, 3), "eye": round(1.25 if n.crouch else 1.62, 2),
+                "aw": round(n.d.get("aware", {}).get(p.id, 0.0), 2), "sens": round(sens, 2), "path": path,
+                "sc": [[round(x[0], 2), x[1], x[2]] for x in (br.last_scores[:4] if br else [])],
+                "em": [[k, round(v, 2)] for k, v in n.mind.dominant(3)], "mood": [round(v, 2) for v in n.mind.mood()],
+                "needs": {k: round(v, 2) for k, v in n.mind.needs.items()},
+                "heard": [[round(h[0][0], 1), round(h[0][1], 1), round(h[0][2], 1), round(h[1], 2), h[2]] for h in n.heard[-4:]],
+                "light": n.debug.get("light"), "touch": n.debug.get("last_touch"),
+                "pc": [[pc.get("id"), pc.get("kind")] for pc in n.percepts if pc.get("kind") in ("person", "creature", "weapon_aimed", "corpse")][:8],
+                "stress": round(n.mind.stress, 2), "drive": n.d.get("moral_last")}
 
     def rel_view(self, n):
         p = self.s.player

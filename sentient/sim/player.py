@@ -47,6 +47,13 @@ class Player:
         self.weapon_drawn = False
         self.dead = False
         self.known_npcs = {}
+        self.grid = [None] * 4    # the 2x2 hand-crafting grid of the inventory screen
+        self.sleeping = None      # {"pos": bed, "until": clock t} while asleep
+        self.sitting = None       # seat position while seated
+        self.open = None          # {"kind": "container"/"station", "pos": [x, y, z]} UI the player has open
+        self.next_attack = 0.0
+        self.bounty = 0.0         # unpaid fines for crimes witnessed by guards
+        self.ammo_loaded = {}     # weapon key -> rounds in the magazine
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -123,7 +130,8 @@ class Player:
                 "inv": self.inv.to_json(), "hotbar": self.hotbar, "outfit": self.outfit, "wallet": self.wallet, "skills": self.skills,
                 "rep": self.rep, "tags": self.tags, "intimacy": self.intimacy, "party": self.party, "pets": self.pets,
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
-                "gamemode": self.gamemode, "known_npcs": self.known_npcs}
+                "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
+                "ammo_loaded": self.ammo_loaded}
 
     @classmethod
     def from_json(cls, d):
@@ -136,7 +144,7 @@ class Player:
         if "inv" in d:
             p.inv = Inventory.from_json(d["inv"])
         for k in ("hotbar", "outfit", "wallet", "skills", "rep", "tags", "intimacy", "party", "pets", "home", "favorite_npc",
-                  "stocks", "spawn", "gamemode", "known_npcs"):
+                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded"):
             if k in d:
                 setattr(p, k, d[k])
         return p
@@ -147,4 +155,7 @@ class Player:
                 "energy": round(b.energy, 3), "stamina": round(b.stamina, 3), "temp": round(b.temp, 1), "bleed": round(b.total_bleed(), 2),
                 "pain": round(b.pain, 2), "bac": round(b.bac, 3), "nausea": round(b.nausea, 2), "wallet": round(self.wallet, 2),
                 "conscious": round(b.consciousness, 2), "breath": round(b.breath, 2), "alive": b.alive, "hr": round(b.hr),
-                "spo2": round(b.spo2), "modesty": self.modesty(), "god": b.god}
+                "spo2": round(b.spo2), "modesty": self.modesty(), "god": b.god, "blood": round(b.blood / max(1.0, b.blood_max), 3),
+                "bladder": round(b.bladder, 3), "hygiene": round(b.hygiene, 3), "wet": round(b.wet, 2), "bounty": round(self.bounty, 1),
+                "sleeping": bool(self.sleeping), "sitting": self.sitting is not None, "drawn": self.weapon_drawn,
+                "shock": b.shock_class(), "effects": [e[0] for e in b.effects][:6]}

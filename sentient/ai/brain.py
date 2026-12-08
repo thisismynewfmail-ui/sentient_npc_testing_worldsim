@@ -109,9 +109,9 @@ class Brain:
         sch = self.schedule(ctx)
         out = []
 
-        def add(score, cls, reason, **kw):
+        def add(score, cls, why, **kw):
             if score > 0.02:
-                out.append([score, cls, reason, kw])
+                out.append([score, cls, why, kw])
         # --- emergencies -------------------------------------------------
         fear = m.emotions.get("fear", 0.0)
         threat = ctx.threat_of(n)
