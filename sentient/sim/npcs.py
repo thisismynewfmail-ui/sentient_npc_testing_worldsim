@@ -2397,6 +2397,7 @@ class NPCManager:
                 p.party.append(n.id)
             n.d["party"] = True
             n.d["party_wait"] = False
+            n.d["follow_commit"] = self.now() + 150.0
             self.index[n.id]["party"] = True
             if br:
                 br.switch(A.Follow(target=p.id), self)

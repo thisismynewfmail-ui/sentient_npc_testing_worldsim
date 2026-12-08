@@ -259,6 +259,12 @@ INTENTS = [
     ("flirt", ("date", "drink with me", "dinner", "kiss", "love you", "marry")),
     ("insult", ("stupid", "idiot", "ugly", "hate you", "shut up", "moron")),
     ("feel", ("how are you", "how do you feel", "you ok", "what's wrong", "are you alright")),
+    ("wave", ("wave",)),
+    ("dance", ("dance",)),
+    ("hug", ("hug", "embrace")),
+    ("sit", ("sit down", "take a seat", "have a seat")),
+    ("home", ("go home", "head home")),
+    ("gift", ("give me", "can i have", "spare something", "spare me")),
     ("thanks", ("thank", "thanks", "cheers")),
     ("bye", ("bye", "farewell", "see you", "later")),
 ]
@@ -322,6 +328,28 @@ def template_reply(rng, npc, text, ctx, player):
             out["say"] = rng.choice(["Lead the way!", "Alright, I'm with you.", "Why not - I could use an adventure."]) if ok else \
                 rng.choice(["I hardly know you.", "I have responsibilities here.", "Maybe once I know you better."])
         out["action"] = "follow" if ok else "none"
+    elif intent in ("wave", "dance", "hug", "sit", "home", "gift"):
+        shy = npc.tags.get("shy", 0) > 0.5
+        warm = like > 0.15 or rel.get("romance", 0) > 0.3
+        if intent == "wave":
+            out["say"], out["action"] = rng.choice(["Hello!", "There you go!", "Hi!"]), "wave"
+        elif intent == "dance":
+            ok = (like > -0.1 and not shy) or npc.tags.get("outgoing", 0) > 0.5
+            out["say"] = rng.choice(["Ha! Alright, just for you!", "Why not!"]) if ok else rng.choice(["Here? No thank you.", "I don't dance."])
+            out["action"] = "dance" if ok else "none"
+        elif intent == "hug":
+            ok = warm and not rude
+            out["say"] = rng.choice(["Come here, you.", "Alright - a quick one."]) if ok else rng.choice(["I'd rather not.", "We're not that close."])
+            out["action"] = "hug" if ok else "none"
+            out["like"] = 0.02 if ok else -0.02
+        elif intent == "sit":
+            out["say"], out["action"] = rng.choice(["Good idea, my feet hurt.", "Alright."]), "sit_down"
+        elif intent == "home":
+            out["say"], out["action"] = rng.choice(["I suppose I should.", "Yes, it's about time."]), "go_home"
+        else:
+            ok = like > 0.35 or npc.tags.get("generous", 0) > 0.6
+            out["say"] = rng.choice(["Here, take this.", "I can spare a little something."]) if ok else rng.choice(["Get your own!", "I don't think so."])
+            out["action"] = "give_gift" if ok else "none"
     elif intent == "stay":
         out["say"] = "Alright, I'll wait here."
         out["action"] = "stop_following"

@@ -1,0 +1,51 @@
+# Navigation
+
+File: `sentient/ai/nav.py`. Used by NPC actions (`Action.go` / `Action.move` in `ai/actions.py`) and tested by
+`tests/walkcheck.py` (via `tests/test_buildings.py`).
+
+## Walkable cells
+
+A *feet cell* `(x, y, z)` is where a body's feet are. `node_ok(world, x, y, z)` returns `(surface, headroom)`
+if a person can stand (headroom >= 1.8) or duck (>= 1.45) there, else None:
+
+* `surface` - the walking height: the top of a low block in the cell (slab, carpet, low furniture top up to
+  0.6), or the top of the block below (at least 0.85 high). Nobody stands on fences, walls or gates (1.5 high).
+* `headroom` - free height above the surface (`block_boxes` of everything above).
+
+Results are cached per chunk in `world.nav_cache` and invalidated precisely when blocks change
+(`World.nav_invalidate_block`).
+
+## Moves (`PathSearch`)
+
+From a cell to its 8 neighbours at the same level, one up, or one to three down:
+
+* up 0.6 or less: a step; up to one block: stairs in their climbing direction, or a **hop** onto a plain block
+  (terrain, a raised floor - never furniture, beds, chests or the side of a staircase), which costs a little
+  more so stairs and ramps are preferred;
+* down: allowed only if the neighbour column is open all the way from the landing to head height (no dropping
+  through floors or tables); more than 1.2 down is a `drop`;
+* diagonals only on the level and only if both sides are open; doors cost extra and are flagged `door`;
+  low ceilings are flagged `duck`; water `swim`; ladders `ladder`.
+
+The heuristic is slightly greedy (x1.25) so searches stay small. A search runs a few hundred nodes per tick
+(`step(budget)`); all NPCs share `PATH_BUDGET` nodes per tick (`NPCManager.path_budget`). A failed search gives
+the partial path to the closest reachable cell. If the person stands in a cell shared with a thin post
+(a fence by a balcony edge) the search starts beside it.
+
+## Following a path (`Mover`)
+
+`Mover.step(entity, world, dt, on_door)` walks waypoint to waypoint with `move_entity` physics: it opens
+doors ahead (and the one it stands in), closes them behind (never on someone in the doorway -
+`nav.door_occupied` is set by the NPC manager), walks through the free side of an open doorway, ducks under
+low ceilings, climbs ladders, swims, and hops (8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
+means `stuck`; actions then re-plan a few times before giving up.
+
+## Adding a block shape
+
+1. `sentient/world/blocks.py`: `collision_boxes(bid, meta, neighbor)` for the new shape, and `top_height` if
+   people stand on it.
+2. `web/js/shapes.js`: the same boxes for the browser (the player's collision and the mesh).
+3. Run `tests/test_collision.py` (client and server must agree) and `tests/test_buildings.py` (buildings
+   that use it stay walkable).
+4. If it is furniture people use, give the block a `furniture` kind and add anchors in the builders (see
+   content.md) so NPCs can find a place to stand beside it.

@@ -313,8 +313,12 @@ class Brain:
         follow = ctx.follow_target(n)
         if follow:
             # loyal, but not to the point of dying of thirst: pressing needs come first, then back to them
-            worst = max(b.thirst, b.hunger, 1.0 - b.energy, getattr(b, "cold_stress", 0.0) * 0.8, b.bladder * 0.9)
-            add(1.1 - max(0.0, worst - 0.35) * 2.0, A.Follow, "I'm with %s" % ctx.name_of(follow), target=follow)
+            # (a full bladder is handled by its own candidate when there is a toilet; it doesn't end loyalty)
+            worst = max(b.thirst, b.hunger, 1.0 - b.energy, getattr(b, "cold_stress", 0.0) * 0.8)
+            fs = 1.1 - max(0.0, worst - 0.35) * 2.0
+            if ctx.now() < n.d.get("follow_commit", 0) and b.thirst < 0.85 and b.hunger < 0.9 and b.energy > 0.12:
+                fs = max(fs, 1.35)                    # just agreed to come along: they mean it
+            add(fs, A.Follow, "I'm with %s" % ctx.name_of(follow), target=follow)
         trip = ctx.travel_wish(n)
         if trip:
             add(trip[0], A.Travel, trip[1], dest=trip[2], dest_town=trip[3])

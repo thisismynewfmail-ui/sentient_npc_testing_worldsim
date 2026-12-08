@@ -1,0 +1,51 @@
+# Testing
+
+## The suite
+
+Run from the repository root with Python 3.11+ (and Node.js for the collision test):
+
+| Test | Time | Proves |
+|---|---|---|
+| `python tests/smoke_server.py` | ~10 s | a world can be created, joined over WebSocket, played (chunks, NPCs, talk, admin, market), saved, quit and reloaded |
+| `python tests/test_npc_life.py [seed] [hours]` | ~2 min | people survive a game day (no deaths from thirst, hunger or cold), errands succeed, personal space holds, they learn their town, a witnessed theft is remembered and reported, a stranger can be talked into following and really follows, chat history persists, minds round-trip through saves |
+| `python tests/test_buildings.py` | ~30 s | every plot of every town is built and every door, bed, seat, counter, chest and station is reachable with the NPC movement rules |
+| `python tests/test_stores.py` | ~20 s | profession blocks make stores, can only be used standing beside them, rooms built from scratch become stores, stores survive a reload |
+| `python tests/test_collision.py` | ~5 s | the browser and the server collide identically for every block, orientation and neighbour combination |
+
+Run them all before a commit that touches the simulation.
+
+## Writing a test
+
+Copy the pattern in `tests/test_npc_life.py`:
+
+```python
+app = App(ROOT, tempfile.mkdtemp())
+app.settings["llm"]["enabled"] = False                 # templates only: deterministic and offline
+app.new_world({"name": "T", "seed": 777, "size": 2048})
+while not (app.job.get("done") or app.job.get("error")): time.sleep(0.2)
+s = app.session; s.stop()                              # drive ticks yourself
+conn = app.connect(FakeWS()); s._handle(conn, {"t": "join"})
+# load the chunks around the player (w.request / w.wait_chunk), then:
+for _ in range(ticks): s._tick(0.05)                   # 20 ticks = 1 s, 1000 ticks = 1 game hour
+```
+
+Then check outcomes with `check(condition, "what it proves")` and print a clear summary. Prefer checking
+results (nobody died, the guard was told, the item moved) over internals. Wrap brain methods to count how
+actions end when you need to find out why something fails (`Brain.step`, `Brain.switch`).
+
+Useful long-run diagnostics to build into a scratch script when something goes wrong:
+
+* **activity mix** - sample `brains[id].current.name` every few seconds; one activity eating half the day
+  (fleeing, hiding, warming up, seeking solitude) points at a feedback loop;
+* **action outcomes** - count done / fail per action and anchor kind; failures in the `go` phase are
+  navigation problems, `start-fail` means the path search could not even start;
+* **tick times** - the median should stay a few milliseconds and the 99th percentile well under 50 ms.
+
+## Looking at it
+
+The browser can be driven with Playwright (Chromium is preinstalled in the cloud environment): start the
+server (`python main.py --no-browser --port 8830 --data <dir>`), open `http://127.0.0.1:8830/`, click
+Continue, and use `window.__boot.game` to set the time (`link.send({t: 'admin', op: 'time', hour: 12})`),
+move the admin camera, and take screenshots. For people, render `Portrait`s from `/js/portrait.js` with
+appearances made by `sentient.life.npc.make_npc(...)` + `NPC(d).appearance()` and states such as
+`{anim: 'despair', expr: ['crying', 1]}` - from the front and from the side (`spin`).
