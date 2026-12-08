@@ -246,6 +246,15 @@ export class World {
     }
   }
 
+  dispose() {
+    for (const ctl of this.loading.values()) { try { ctl.abort(); } catch (e) { /* ignore */ } }
+    this.loading.clear();
+    this.disposed = true;
+    for (const [k, c] of [...this.chunks]) this._unload(k, c);
+    for (const w of this.workers) w.terminate();
+    this.workers = [];
+  }
+
   key(cx, cz) { return cx + ',' + cz; }
   chunk(cx, cz) { return this.chunks.get(cx + ',' + cz); }
 
@@ -332,6 +341,7 @@ export class World {
   }
 
   update() {
+    if (this.disposed) return;
     const [ccx, ccz] = this.center;
     const R = this.viewDist + 1;
     // queue loads in a spiral order (nearest first)
@@ -363,15 +373,15 @@ export class World {
     this.loading.set(k, ctl);
     try {
       let buf = null;
-      for (let attempt = 0; attempt < 40 && !buf; attempt++) {
+      for (let attempt = 0; attempt < 40 && !buf && !this.disposed; attempt++) {
         buf = await fetchChunk(cx, cz, ctl.signal);
         if (!buf) await new Promise((r) => setTimeout(r, 150));
         const [ccx, ccz] = this.center;
         if ((cx - ccx) ** 2 + (cz - ccz) ** 2 > (this.viewDist + 4) ** 2) break;
       }
-      if (buf) this._ingest(cx, cz, buf);
+      if (buf && !this.disposed) this._ingest(cx, cz, buf);
     } catch (e) {
-      if (e.name !== 'AbortError') console.warn('chunk', cx, cz, e.message);
+      if (e.name !== 'AbortError' && !this.disposed) console.warn('chunk', cx, cz, e.message);
     } finally {
       this.loading.delete(k);
     }

@@ -823,8 +823,31 @@ export class HumanModel {
     let hipsY = d.legLen, lean = 0, bob = 0;
     const breathe = Math.sin(this.t * 1.7) * 0.015;
     p.chestX = breathe; p.spineX = 0; p.spineZ = 0; p.chestY = 0;
-    p.shLX = 0; p.shLZ = -0.08; p.shRX = 0; p.shRZ = 0.08; p.elL = 0.12; p.elR = 0.12; p.wrL = 0; p.wrR = 0;
+    p.shLX = 0.03; p.shLZ = -0.13; p.shRX = 0.03; p.shRZ = 0.13; p.elL = 0.18; p.elR = 0.18; p.wrL = 0; p.wrR = 0;
     p.hipLX = 0; p.hipRX = 0; p.knL = 0; p.knR = 0; p.anL = 0; p.anR = 0; p.hipLZ = 0; p.hipRZ = 0;
+    // standing at rest: slow weight shifts (contrapposto), breathing in the shoulders, small fidgets
+    const still = !moving && !s.sit && !s.sleep && !s.dead && !s.uncon && (anim === 'idle' || anim === 'talk' || anim === 'stand_guard');
+    let hipsTilt = 0;
+    if (still) {
+      const w8 = Math.sin(this.t * 0.35 + (this.dims.H * 10));
+      hipsTilt = w8 * 0.035;
+      p.spineZ = -w8 * 0.03;
+      if (w8 > 0) { p.knL = -0.12 * w8; p.anL = 0.08 * w8; } else { p.knR = 0.12 * w8; p.anR = -0.08 * w8; }
+      p.shLZ -= breathe * 0.6; p.shRZ += breathe * 0.6;
+      this.fidgetT = (this.fidgetT ?? 4 + Math.random() * 6) - dt;
+      if (this.fidgetT <= 0) { this.fidget = { kind: ['look', 'face', 'clothes', 'stretch', 'shift'][Math.floor(Math.random() * 5)], t: 0 }; this.fidgetT = 7 + Math.random() * 9; }
+      const f = this.fidget;
+      if (f) {
+        f.t += dt;
+        const k = Math.sin(Math.min(1, f.t / 1.6) * Math.PI);
+        if (f.kind === 'look') p.headY = Math.sin(f.t * 2.2) * 0.7 * k;
+        else if (f.kind === 'face') { p.shRX = 0.03 + 1.25 * k; p.shRZ = 0.13 - 0.35 * k; p.elR = 0.18 + 1.9 * k; }
+        else if (f.kind === 'clothes') { p.shLX = 0.03 + 0.5 * k; p.shRX = 0.03 + 0.5 * k; p.elL = 0.18 + 0.9 * k; p.elR = 0.18 + 0.9 * k; p.headX = 0.3 * k; }
+        else if (f.kind === 'stretch') { p.shLZ = -0.13 - 0.9 * k; p.shRZ = 0.13 + 0.9 * k; p.chestX = -0.12 * k; }
+        else if (f.kind === 'shift') { hipsTilt += 0.05 * k; }
+        if (f.t > 1.6) this.fidget = null;
+      }
+    } else this.fidget = null;
     let lieDown = 0;
     if (moving && !s.sit && anim !== 'down' && anim !== 'sleep') {
       const run = speed > 3.2;
@@ -910,6 +933,9 @@ export class HumanModel {
     j.hips.position.y = lerp(c.hipsY, d.H * 0.09, c.lie);
     this.root.rotation.x = -c.lie * Math.PI / 2 * (s.sleep ? 1 : 1);
     this.root.position.y = c.lie * 0.0;
+    c.tilt = lerp(c.tilt || 0, hipsTilt, k);
+    j.hips.rotation.z = c.tilt;
+    j.spine.rotation.z = c.spineZ || 0;
     j.spine.rotation.x = c.lean * 0.6 + (c.spineX || 0);
     j.chest.rotation.x = c.lean * 0.4 + (c.chestX || 0);
     j.chest.rotation.y = c.chestY || 0;

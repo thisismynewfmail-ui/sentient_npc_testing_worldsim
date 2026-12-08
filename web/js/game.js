@@ -56,6 +56,11 @@ export class Game extends Emitter {
     this._bindMessages();
     await this.link.connect();
     this.link.send({ t: 'join' });
+    // after a dropped connection the link reconnects by itself: join the world again
+    let first = true;
+    this._offs = this._offs || [];
+    this._offs.push(this.link.on('open', () => { if (first) { first = false; return; } if (this.running) { this.link.send({ t: 'join' }); this.ui.notify('system', 'Reconnected to the world.'); } }));
+    this._offs.push(this.link.on('close', () => { if (this.running) this.ui.notify('system', 'Connection to the world server lost - retrying...'); }));
     this.running = true;
     this.last = performance.now();
     this.ui.show(true);
@@ -90,8 +95,7 @@ export class Game extends Emitter {
     this.ui.show(false);
     this.link.close();
     this.entities.clear();
-    for (const k of [...this.world.chunks.keys()]) this.world._unload(k, this.world.chunks.get(k));
-    for (const w of this.world.workers) w.terminate();
+    this.world.dispose();
     this.debug.disable();
     this.admin.disable(true);
     for (const off of this._offs || []) off();

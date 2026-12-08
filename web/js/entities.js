@@ -127,13 +127,16 @@ export class Entities {
 
   update(dt, camera) {
     const now = performance.now() / 1000;
+    this._placed = [];
     const world = this.game.world;
     const cam = camera.position;
     const w2 = window.innerWidth / 2, h2 = window.innerHeight / 2;
     const v = new THREE.Vector3();
     const daylight = this.game.env ? this.game.env.daylight : 1;
     const bright = this.game.env && this.game.env.clock && this.game.env.clock.bright_night;
-    for (const e of this.map.values()) {
+    // nearest first (last frame's distances), so close speakers keep their bubble in place
+    const list = [...this.map.values()].sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
+    for (const e of list) {
       this._ensureModel(e);
       const st = this._state(e, now);
       e.pos = st.pos;
@@ -205,8 +208,17 @@ export class Entities {
     if (sp && vis && dist < 28) {
       if (!e.bubble) { e.bubble = h('div', { class: 'bubble' }); this.labels.appendChild(e.bubble); }
       if (e.bubble.textContent !== sp.text) e.bubble.textContent = sp.text;
-      e.bubble.style.left = sx;
-      e.bubble.style.top = `calc(${sy} - 22px)`;
+      // keep bubbles of people standing together from covering each other: nearest first, push others up
+      let bx = v.x * w2 + w2, by = -v.y * h2 + h2 - 22;
+      const bw = Math.min(260, 24 + sp.text.length * 6.2), bh = 18 + Math.ceil(sp.text.length * 6.2 / 240) * 15;
+      for (let k = 0; k < 6; k++) {
+        const hit = this._placed.find((r) => Math.abs(r[0] - bx) < (r[2] + bw) / 2 && by > r[1] - bh && by - bh < r[1]);
+        if (!hit) break;
+        by = hit[1] - hit[3] - 4;
+      }
+      this._placed.push([bx, by, bw, bh]);
+      e.bubble.style.left = bx + 'px';
+      e.bubble.style.top = by + 'px';
       e.bubble.style.display = '';
       e.bubble.style.opacity = clamp((sp.until - now) * 1.5, 0, 1);
     } else if (e.bubble) e.bubble.style.display = 'none';
