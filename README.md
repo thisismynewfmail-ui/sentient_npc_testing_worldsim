@@ -94,5 +94,24 @@ sentient/
 web/                    browser client (three.js r170 vendored in web/lib)
 tools/                  Windows cross-build (C launcher + payload builder)
 buildhere/              SentientWorldSim.exe, build.bat, icon
-tests/                  walkability checker for generated buildings
+tests/                  server smoke test, building walkability test, WebSocket test client
 ```
+
+## Tests
+
+```bash
+python tests/smoke_server.py
+```
+
+Creates a world in a temporary folder, joins over WebSocket, streams chunks, wakes NPCs, talks to one,
+uses the admin panel, trades stock, saves, quits and reloads (about 10 seconds).
+
+```bash
+python tests/test_buildings.py
+```
+
+Generates a world, plans every town and builds every plot (about 4,500 buildings), then walks each one
+with the NPC movement rules (`tests/walkcheck.py`): doors, beds, seats, counters, chests and profession
+stations must be reachable, every store must have its stations, and plots must fill their lots without
+overlapping each other or the streets. Wilderness crypts, shrines, watchtowers and camps are checked too
+(about 30 seconds; pass a seed and map size to try another world).

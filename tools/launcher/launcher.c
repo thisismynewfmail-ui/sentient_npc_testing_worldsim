@@ -380,9 +380,10 @@ static int locate_payload(const unsigned char *self, size_t len, size_t *off, si
     return 0;
 }
 
-/* the build id is stored as a tiny file named BUILD_ID at the start of the archive's directory */
+/* the build id names the unpack folder: the CRC of the whole payload and its size, so a rebuilt game
+   (even a one-character change) always unpacks into a fresh folder */
 static void build_id(const unsigned char *zip, size_t zlen, char *out, size_t cap) {
-    snprintf(out, cap, "%08x", crc32_buf(zip, zlen > 65536 ? 65536 : zlen) ^ (uint32_t)zlen);
+    snprintf(out, cap, "%08x%08x", crc32_buf(zip, zlen), (uint32_t)zlen);
 }
 
 #ifdef _WIN32
