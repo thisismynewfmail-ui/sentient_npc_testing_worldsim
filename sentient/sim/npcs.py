@@ -36,6 +36,7 @@ from ..ai.swarm import Swarm
 from ..ai import society as SOCIETY
 from . import background as BG
 from ..persist import writer
+from ..core import pools
 
 
 def is_meal(it):
@@ -430,11 +431,9 @@ class NPCManager:
                 sm["state"] = "background"
 
     def shutdown(self):
-        if self.bg_pool:
-            try:
-                self.bg_pool.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                self.bg_pool.shutdown(wait=False)
+        self.closed = True
+        pool, self.bg_pool = self.bg_pool, None
+        pools.retire(pool)                          # in the background; never blocks quitting
 
     # ================================================================== activation
     def active_chunk_centers(self):
@@ -647,7 +646,55 @@ class NPCManager:
     def _install_hooks(self):
         nav.door_occupied = self.door_occupied
 
+    # "Pause meters" (admin toggle beside God mode): the passage of time stops wearing this person's meters down.
+    # Their needs can still get better (eating, drinking, sleep, a good talk) but never worse; nothing else
+    # changes - no protection, no healing, and no feelings about it (they don't know).
+    PAUSE_LOW = ("hunger", "thirst", "bladder", "dehyd", "starve")     # body meters where more is worse
+    PAUSE_HIGH = ("energy", "hygiene")                                 # body meters where more is better
+
+    def pause_meters(self, n, on):
+        if on:
+            b = n.body
+            hold = {k: round(getattr(b, k, 0.0), 4) for k in self.PAUSE_LOW + self.PAUSE_HIGH}
+            hold["needs"] = {k: round(v, 4) for k, v in n.mind.needs.items()}
+            hold["company"] = round(n.mind.company, 4)
+            hold["alone_t"] = round(n.mind.alone_t, 1)
+            n.d["paused"] = hold
+        else:
+            n.d.pop("paused", None)
+
+    def _hold_meters(self, n):
+        hold = n.d.get("paused")
+        if not hold:
+            return
+        b = n.body
+        for k in self.PAUSE_LOW:
+            if k in hold:
+                v = min(hold[k], getattr(b, k, hold[k]))
+                hold[k] = v
+                setattr(b, k, v)
+        for k in self.PAUSE_HIGH:
+            if k in hold:
+                v = max(hold[k], getattr(b, k, hold[k]))
+                hold[k] = v
+                setattr(b, k, v)
+        needs = hold.setdefault("needs", {})
+        for k, v in n.mind.needs.items():
+            hv = max(needs.get(k, v), v)
+            needs[k] = hv
+            n.mind.needs[k] = hv
+        if "company" in hold:
+            n.mind.company = hold["company"]
+        if "alone_t" in hold:
+            hold["alone_t"] = min(hold["alone_t"], n.mind.alone_t)
+            n.mind.alone_t = hold["alone_t"]
+
     def _update_npc(self, n, dt, gh, now):
+        self._update_npc_inner(n, dt, gh, now)
+        if n.alive and n.d.get("paused"):
+            self._hold_meters(n)
+
+    def _update_npc_inner(self, n, dt, gh, now):
         if not n.alive:
             if n.state != "dead":
                 self._death(n, n.body.cause_of_death or "unknown")
@@ -813,7 +860,8 @@ class NPCManager:
         targets = [(p.id, p.pos, "player")] + [(o.id, o.pos, "npc") for o in self.active.values() if o is not n]
         for c in self.s.creatures.near(n.pos, 32):
             targets.append((c.id, c.pos, "creature"))
-        aware = n.d.setdefault("aware", {})
+        old_aware = n.d.get("aware") or {}
+        aware = {}                     # rebuilt each look: who I'm aware of right now (people out of range fade out)
         for tid, tpos, kind in targets:
             dd = math.dist(tpos, n.pos)
             if dd > 48:
@@ -824,11 +872,14 @@ class NPCManager:
             if kind == "player":
                 stealth = (0.55 if p.crouch else 1.0) * (1.0 - p.skills.get("stealth", 0.15) * 0.4)
                 v *= stealth
-            prev = aware.get(tid, 0.0)
+            prev = old_aware.get(tid, 0.0)
             cur = clamp(prev + v * 1.4 - 0.15) if v > 0 else max(0.0, prev - 0.08)
-            aware[tid] = round(cur, 3)
+            if cur > 0.0:
+                aware[tid] = round(cur, 3)
             if cur >= 0.6 and v > 0:
                 seen.append(self._percept(n, tid, tpos, kind, dist))
+        n.d["aware"] = aware
+        self._watched(n, aware, daylight)
         # bodies and items
         for e in self.s.entities.near(n.pos, 14):
             seen.append({"kind": "item", "id": e.id, "pos": e.pos, "item": e.item, "owner": e.owner})
@@ -864,16 +915,92 @@ class NPCManager:
                 if lvl > 0.3 and n.look is None:
                     n.look = ("pos", (nz.pos[0], nz.pos[1] + 1.5, nz.pos[2]))
         n.heard = heard[-6:]
-        # self-awareness: what am I wearing, and where am I?
+        # self-awareness: what am I wearing, where am I, and whose eyes are on me?  Shame comes from being
+        # seen - by anyone, other people as much as the player - not merely from being out of doors
         expo = n.modesty_exposure()
-        priv = self.privacy_of(n)
-        if expo > 0.25 and priv in ("outdoors", "public", "staff"):
-            watchers = self.observers(n)
+        if expo > 0.25:
+            priv = self.privacy_of(n)
+            public = priv in ("outdoors", "public", "staff")
+            eyes = n.watched if public else n.watched_str * 0.8       # at home only outsiders' eyes count
             mod = n.values.get("modesty", 0.5)
-            n.mind.feel("shame", 0.06 * expo * (0.4 + mod) * (1 + watchers * 0.5), None,
-                        "I'm %s in public" % ("practically naked" if expo > 0.6 else "not properly dressed"), priv, now)
-            n.mind.feel("embarrassment", 0.05 * expo * (0.5 + mod), None, "people can see me like this", priv, now)
+            state = "practically naked" if expo > 0.6 else "not properly dressed"
+            # the feelings rise toward what this situation calls for (how bare, how many eyes - and the person's own
+            # modesty and temperament through their reactivity), not without end; cover up or get away and they fade
+            if eyes > 0.08:
+                who = self._watcher_words(n)
+                src = n.watched_by[0][0] if n.watched_by else None
+                n.mind.approach("shame", expo * (0.35 + eyes * 0.9) * (0.7 + mod * 0.6), 0.12, src,
+                                "I'm %s and %s can see me" % (state, who), priv, now)
+                n.mind.approach("embarrassment", expo * (0.2 + eyes * 1.0) * (0.7 + mod * 0.6), 0.15, src,
+                                "%s %s looking at me like this" % (who, "is" if len(n.watched_by) == 1 else "are"), priv, now)
+            elif public:
+                n.mind.approach("anxiety", expo * 0.5 * (0.6 + mod * 0.8), 0.08, None, "someone might see me like this", priv, now)
         n.debug["light"] = round(light, 2)
+
+    def _watched(self, n, aware, daylight):
+        """How watched n feels (0..1): everyone whose eyes are on them - other people's awareness of n, built up by
+        their own sight checks, and the player's view - weighted by distance and by whether n has noticed them
+        (seen them, or they are close enough to feel).  Sets n.watched, n.watched_str (outsiders only: not family
+        or a partner) and n.watched_by [(id, weight)]."""
+        rest = rest_str = 1.0
+        by = []
+        for o in self.active.values():
+            if o is n or not o.alive or o.sleeping or o.body.unconscious:
+                continue
+            a = (o.d.get("aware") or {}).get(n.id, 0.0)
+            if a < 0.15:
+                continue
+            d = math.dist(o.pos, n.pos)
+            if d > 32:
+                continue
+            notice = 1.0 if d < 3.0 else 0.3 + 0.7 * min(1.0, aware.get(o.id, 0.0) / 0.6)
+            wt = min(0.95, a * notice * clamp(1.25 - d / 26.0))
+            if wt > 0.02:
+                rest *= 1.0 - wt
+                r = n.mind.rel.get(o.id) or {}
+                if not (r.get("kin") or r.get("romance", 0) > 0.5 or "love" in r.get("tags", ())):
+                    rest_str *= 1.0 - wt
+                by.append((o.id, wt))
+        # the player: are they looking this way (view cone, line of sight, light)?
+        pl = self.s.player
+        prev = getattr(n, "p_seen", 0.0)
+        d = math.dist(pl.pos, n.pos)
+        v = 0.0
+        if d < 40:
+            peye = (pl.pos[0], pl.pos[1] + (1.25 if pl.crouch else 1.62), pl.pos[2])
+            tl = P.light_at(self.s.world, n.pos, daylight, self.light_cache)
+            v, _, _ = P.view_check(self.s.world, peye, pl.yaw, (n.pos[0], n.pos[1] + 1.6, n.pos[2]), (n.pos[0], n.pos[1] + 1.1, n.pos[2]),
+                                   100.0, 40.0, max(tl, 0.35))
+            if v > 0:
+                hd = math.hypot(n.pos[0] - pl.pos[0], n.pos[2] - pl.pos[2])
+                elev = math.atan2(n.pos[1] + 1.2 - peye[1], max(0.1, hd))
+                if abs(elev - pl.pitch) > 0.85:                   # looking at the sky or their feet
+                    v = 0.0
+        n.p_seen = clamp(prev + v * 1.4 - 0.15) if v > 0 else max(0.0, prev - 0.08)
+        if n.p_seen > 0.15:
+            notice = 1.0 if d < 3.0 else 0.3 + 0.7 * min(1.0, aware.get(pl.id, 0.0) / 0.6)
+            wt = min(0.95, n.p_seen * notice * clamp(1.25 - d / 26.0))
+            if wt > 0.02:
+                rest *= 1.0 - wt
+                r = n.mind.rel.get(pl.id) or {}
+                if not (r.get("romance", 0) > 0.5 or "love" in r.get("tags", ())):
+                    rest_str *= 1.0 - wt
+                by.append((pl.id, wt))
+        n.watched = round(1.0 - rest, 3)
+        n.watched_str = round(1.0 - rest_str, 3)
+        by.sort(key=lambda x: -x[1])
+        n.watched_by = by[:4]
+
+    def _watcher_words(self, n):
+        names = []
+        for oid, _ in n.watched_by[:2]:
+            names.append("the stranger" if oid == self.s.player.id and not (n.mind.rel.get(oid) or {}).get("familiarity", 0) > 0.2
+                         else self.name_of(oid).split(" ")[0] if oid != self.s.player.id else self.s.player.name)
+        if not names:
+            return "people"
+        if len(n.watched_by) > 2:
+            return ", ".join(names) + " and others"
+        return " and ".join(names)
 
     def _look_yaw(self, n):
         tgt = n.look[1] if n.look else None
@@ -1366,13 +1493,18 @@ class NPCManager:
         return None
 
     def shame_pressure(self, n):
+        """How badly n wants to get out of sight: being underdressed, and above all being looked at like that -
+        by other people as much as by the player.  At home only outsiders' eyes count."""
         expo = n.modesty_exposure()
         if expo < 0.2:
             return 0.0
         priv = self.privacy_of(n)
-        if priv in ("private", "home"):
+        home = priv in ("private", "home")
+        eyes = getattr(n, "watched_str", 0.0) * 0.8 if home else getattr(n, "watched", 0.0)
+        if home and eyes < 0.2:
             return 0.0
-        return clamp(n.mind.emotions.get("shame", 0) + expo * n.values.get("modesty", 0.5) * 0.6)
+        mod = n.values.get("modesty", 0.5)
+        return clamp(n.mind.emotions.get("shame", 0) * 0.7 + expo * mod * (0.35 + eyes * 0.6) + eyes * expo * 0.25)
 
     def stuck_high(self, n):
         if not n.on_ground or n.d.get("party"):
@@ -1411,15 +1543,110 @@ class NPCManager:
         return [a for a in (e or {}).get("anchors", []) if a["k"] in kinds]
 
     def my_bed(self, n):
-        h = n.d.get("home") or {}
-        if not h.get("bed"):
-            return None
+        """This person's bed at home, as the house is now: a bed that was taken away or moved is noticed, and they
+        settle on one of the beds the house has now - their own first, then one nobody else sleeps in, then one to
+        share (as families do) - or none at all."""
+        h = n.d.get("home")
         e = self._home(n)
-        for a in self._anchors(e, ("bed",)):
-            if a["p"] == h["bed"]:
-                return a
-        beds = self._anchors(e, ("bed",))
-        return beds[0] if beds else None
+        if not h or e is None:
+            return None
+        reg = self.s.townreg
+        beds = [a for a in self._anchors(e, ("bed",)) if reg.anchor_ok(a)]
+        want = h.get("bed")
+        if want:
+            for a in beds:
+                if list(a["p"]) == list(want):
+                    return a
+        if not beds:
+            if want:
+                h["bed"] = h["stand"] = None
+                self._bed_news(n, None)
+            return None
+        unit = h.get("unit")
+        if unit is not None:
+            beds = [a for a in beds if a.get("unit") == unit] or beds
+        elif want and any(a.get("unit") is not None for a in beds):
+            beds = [a for a in beds if math.dist(a["p"], want) < 10] or []      # a flat's bed, not the neighbours'
+            if not beds:
+                h["bed"] = h["stand"] = None
+                return None
+        used = {}
+        for rid in e.get("residents", []):
+            o = self.active.get(rid)
+            ob = (o.d.get("home") or {}).get("bed") if o is not None and rid != n.id else None
+            if ob:
+                used[tuple(ob)] = used.get(tuple(ob), 0) + 1
+        ref = want or n.pos
+        beds.sort(key=lambda a: (used.get(tuple(a["p"]), 0), math.dist(a["p"], ref)))
+        a = beds[0]
+        h["bed"] = list(a["p"])
+        h["stand"] = a.get("s")
+        if a.get("unit") is not None:
+            h["unit"] = a["unit"]
+        if want:
+            self._bed_news(n, a)
+        return a
+
+    def _bed_news(self, n, a):
+        now = self.now()
+        if a is None:
+            n.mind.feel("surprise", 0.3, None, "my bed is gone", None, now)
+            n.mind.feel("anxiety", 0.15, None, "I've nowhere to sleep at home", None, now)
+            n.mind.think(now, "My bed's gone. Where am I supposed to sleep?")
+        else:
+            n.mind.feel("surprise", 0.15, None, "my bed has been moved", None, now)
+            n.mind.think(now, "My bed isn't where it was - I'll sleep in the one over there now.")
+
+    def anchor_ok(self, a):
+        return self.s.townreg.anchor_ok(a)
+
+    def anchor_gone(self, n, a):
+        """n went to use something that isn't there any more: they forget it, and the building's record is put right."""
+        p = a.get("p")
+        if not p:
+            return
+        e = self.s.townreg.building_at(p[0], p[2])
+        if e is not None:
+            for b in list(e.get("anchors", [])):
+                if b["k"] == a.get("k") and list(b["p"]) == list(p) and not self.s.townreg.anchor_ok(b):
+                    self.s.townreg.drop_anchor(e, b)
+                    return
+        for k in [k for k, r in n.mind.places.places.items() if r.get("p") and list(r["p"]) == list(p)]:
+            n.mind.places.places.pop(k, None)
+
+    def furniture_changed(self, e, a, added, actor=None):
+        """A piece of furniture was put into building e or taken out of it (anchor a).  People who were using it stop
+        (a sleeper wakes up), what they remembered about that spot is corrected, and whoever lives there re-checks
+        their bed straight away rather than walking to where it used to be."""
+        now = self.now()
+        p = list(a["p"])
+        cells = [p] + ([list(a["ft"])] if a.get("ft") else [])
+        who = actor[1] if actor and len(actor) > 1 and actor[0] in ("player", "npc") else None
+        residents = set(e.get("residents", []))
+        for n in list(self.active.values()):
+            if not n.alive:
+                continue
+            br = self.brains.get(n.id)
+            cur = br.current if br else None
+            ca = getattr(cur, "a", None) if cur is not None else None
+            using = ca is not None and (list(ca.get("p") or ()) in cells or list(ca.get("ft") or ()) in cells)
+            if not added and using:
+                was_asleep = n.sleeping
+                br.finish(self, interrupted=True)
+                if was_asleep:
+                    n.anim = "idle"
+                    n.mind.feel("surprise", 0.5, who, "my bed was pulled out from under me", None, now)
+                    if who:
+                        n.mind.feel("anger", 0.3, who, "%s took my bed while I slept" % self.name_of(who), None, now)
+                        n.mind.rel_of(who)["like"] = max(-1.0, n.mind.rel_of(who).get("like", 0) - 0.1)
+                    self.say(n, "Hey! My bed!")
+            # what they know: a place that's gone is forgotten; people who see it happen (or live there) know at once
+            near = math.dist(n.pos, p) < 16 or n.id in residents
+            if not added:
+                for k in [k for k, r in n.mind.places.places.items() if r.get("p") and list(r["p"]) in cells]:
+                    n.mind.places.places.pop(k, None)
+            if a["k"] == "bed" and n.id in residents and near:
+                self.my_bed(n)
 
     def home_stand(self, n):
         e = self._home(n)
@@ -2713,6 +2940,8 @@ class NPCManager:
         towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
         if not towns:
             return
+        if getattr(self, "closed", False):
+            return
         if self.bg_pool is None:
             try:
                 ctx = multiprocessing.get_context("spawn")
@@ -2863,14 +3092,16 @@ class NPCManager:
         look_yaw = self._look_yaw(n) if n.look and n.look[0] == "ent" else n.yaw
         sens = 1.0 + n.tags.get("anxious", 0) * 0.4 + n.mind.stress * 0.5 + (0.35 if self.s.clock.is_night() else 0.0)
         return {"fov": 120, "vr": 40, "hy": round(look_yaw, 3), "eye": round(1.25 if n.crouch else 1.62, 2),
-                "aw": round(n.d.get("aware", {}).get(p.id, 0.0), 2), "sens": round(sens, 2), "path": path,
+                "aw": round(getattr(n, "watched", 0.0), 2), "sp": round(n.d.get("aware", {}).get(p.id, 0.0), 2),
+                "wb": [("you" if oid == p.id else self.name_of(oid).split(" ")[0], round(wt, 2)) for oid, wt in getattr(n, "watched_by", [])[:3]],
+                "sens": round(sens, 2), "path": path,
                 "sc": [[round(x[0], 2), x[1], x[2]] for x in (br.last_scores[:4] if br else [])],
                 "em": [[k, round(v, 2)] for k, v in n.mind.dominant(3)], "mood": [round(v, 2) for v in n.mind.mood()],
                 "needs": {k: round(v, 2) for k, v in n.mind.needs.items()},
                 "heard": [[round(h[0][0], 1), round(h[0][1], 1), round(h[0][2], 1), round(h[1], 2), h[2]] for h in n.heard[-4:]],
                 "light": n.debug.get("light"), "touch": n.debug.get("last_touch"),
                 "pc": [[pc.get("id"), pc.get("kind")] for pc in n.percepts if pc.get("kind") in ("person", "creature", "weapon_aimed", "corpse")][:8],
-                "stress": round(n.mind.stress, 2), "drive": n.d.get("moral_last")}
+                "stress": round(n.mind.stress, 2), "drive": n.d.get("moral_last"), "paused": bool(n.d.get("paused"))}
 
     def rel_view(self, n):
         p = self.s.player
@@ -2898,6 +3129,8 @@ class NPCManager:
                 "activity": n.d.get("activity"), "scores": br.last_scores if br else [], "habits": br.habits.summary() if br else None,
                 "debug": n.debug, "percepts": [{k: v for k, v in pc.items() if k not in ("item",)} for pc in n.percepts][:12],
                 "heard": [(h[2], round(h[1], 2)) for h in n.heard], "aware": n.d.get("aware", {}), "god": n.is_god(),
+                "paused": bool(n.d.get("paused")), "watched": round(getattr(n, "watched", 0.0), 2),
+                "watched_by": [self.name_of(oid) for oid, _ in getattr(n, "watched_by", [])[:4]],
                 "role": n.d.get("role"), "favorite": bool(n.d.get("favorite")), "genome_summary": {"sex": n.genome.sex_chr}}
 
     def on_message(self, conn, msg):
@@ -3077,6 +3310,9 @@ class NPCManager:
                 self.say(n, "I feel... unstoppable.")
             else:
                 n.mind.feel("anxiety", 0.2, None, "the strange strength has left me", None, now)
+        elif op == "pause_meters":
+            # silently: this is the world standing still around their meters, not something they feel
+            self.pause_meters(n, bool(msg.get("on")))
         elif op == "toggle_slot":
             slot = msg.get("slot")
             if n.age < 18:

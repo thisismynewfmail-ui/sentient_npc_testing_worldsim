@@ -1,5 +1,12 @@
-"""Minimal RFC 6455 WebSocket server-side implementation (stdlib only)."""
+"""Minimal RFC 6455 WebSocket server-side implementation (stdlib only).
+
+Sending never blocks the caller: frames go into a per-connection queue that a sender thread writes out
+(several at a time), so the game thread - which broadcasts while holding the game lock - can't be held
+up by a client that reads slowly or has stopped reading.  A client that falls hopelessly behind is
+dropped instead of growing the queue without end.
+"""
 import base64
+import collections
 import hashlib
 import json
 import socket
@@ -24,20 +31,28 @@ def _unmask(payload, mask):
 
 
 class WebSocket:
+    MAX_BACKLOG = 64 * 1024 * 1024      # bytes waiting for a client that has stopped reading before it is dropped
+
     def __init__(self, sock, rfile):
         self.sock = sock
         self.rfile = rfile
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.closed = False
+        self.closing = False
         self.sent_bytes = 0
         self.recv_bytes = 0
+        self._out = collections.deque()
+        self._queued = 0
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
+        self._sender = threading.Thread(target=self._send_loop, name="ws-send", daemon=True)
+        self._sender.start()
 
     # -- sending -----------------------------------------------------------
-    def _send(self, op, payload):
+    @staticmethod
+    def _frame(op, payload):
         n = len(payload)
         head = bytearray([0x80 | op])
         if n < 126:
@@ -48,16 +63,62 @@ class WebSocket:
         else:
             head.append(127)
             head += struct.pack(">Q", n)
+        return bytes(head) + payload
+
+    def _send(self, op, payload):
+        data = self._frame(op, payload)
         with self.lock:
-            if self.closed:
+            if self.closed or self.closing:
                 return False
+            if self._queued + len(data) > self.MAX_BACKLOG:
+                self._drop()                    # it isn't reading any more: let it go rather than hold anything up
+                return False
+            self._out.append(data)
+            self._queued += len(data)
+            if op == OP_CLOSE:
+                self.closing = True
+            self.lock.notify()
+        return True
+
+    def _drop(self):
+        self.closed = True
+        self._out.clear()
+        self._queued = 0
+        self.lock.notify_all()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _send_loop(self):
+        while True:
+            with self.lock:
+                while not self._out and not self.closed and not self.closing:
+                    self.lock.wait(1.0)
+                if self.closed or (not self._out and self.closing):
+                    break
+                batch = list(self._out)
+                self._out.clear()
+                size = sum(len(b) for b in batch)
+                self._queued -= size
             try:
-                self.sock.sendall(bytes(head) + payload)
-                self.sent_bytes += n + len(head)
-                return True
+                self.sock.sendall(b"".join(batch))
+                self.sent_bytes += size
             except OSError:
+                with self.lock:
+                    self._drop()
+                break
+        if self.closing:
+            with self.lock:
                 self.closed = True
-                return False
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def flush(self, timeout=1.0):
+        """Wait (a little) until what was queued has gone out - e.g. the close frame before the socket closes."""
+        self._sender.join(timeout) if self.closing else None
 
     def send_text(self, text):
         return self._send(OP_TEXT, text.encode("utf-8"))
@@ -69,16 +130,12 @@ class WebSocket:
         return self._send(OP_BIN, bytes(data))
 
     def close(self, code=1000, reason=""):
-        if self.closed:
+        """Queue a close frame; the sender thread sends what is left, then shuts the socket."""
+        if self.closed or self.closing:
             return
-        try:
-            self._send(OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120])
-        finally:
-            self.closed = True
-            try:
-                self.sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        if not self._send(OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120]):
+            with self.lock:
+                self._drop()
 
     # -- receiving -----------------------------------------------------------
     def _read_exact(self, n):

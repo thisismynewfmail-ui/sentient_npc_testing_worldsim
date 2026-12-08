@@ -34,6 +34,27 @@ Rules:
 * Never write save files with `open(...).write` from the game thread - use the writer.
 * On exit `main.py` unloads the world and flushes before the process ends.
 
+## Save & quit (`App.unload`)
+
+1. `Session.stop()` ends the game loop (waits up to 5 s for the current tick).
+2. `Session.save(lock_timeout=15)` writes everything; if the game thread were wedged it saves anyway after
+   15 s instead of waiting forever.
+3. `writer.flush()` - the reply to "Save & quit" is only sent once the save is on disk.
+4. `Session.shutdown()` runs on a background thread: worker pools are retired with `core/pools.py`
+   `retire()` (shutdown without waiting, then any worker process still alive a few seconds later is
+   terminated). Shutting a process pool down can block on some systems; it must never hold up quitting.
+
+Two rules keep the game thread (which holds `session.lock` while it ticks) from ever wedging:
+
+* WebSocket sends never block it - each connection has a sender thread and a queue (`net/websocket.py`);
+  a client that stops reading is dropped once 64 MB are waiting. (Before, a blocked `sendall` while the
+  lock was held made "Save & quit" hang.)
+* `World.request` hands work to the generator pool without holding the world lock (the pool's own thread
+  needs that lock to deliver chunks).
+
+On exit `main.py` saves, flushes, stops the HTTP server and leaves with `os._exit(0)`, so a busy worker
+process can't keep the window open.
+
 ## Keeping old saves working
 
 * New fields: give them a default when loading (`d.get("field", default)`, `setdefault`) and in `__init__`.

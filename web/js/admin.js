@@ -204,8 +204,13 @@ export class Admin {
     const age = stop(h('input', { type: 'number', value: Math.floor(d.age), min: 0, max: 120, style: { width: '70px' } }));
     const god = h('input', { type: 'checkbox', checked: !!d.god });
     god.addEventListener('change', () => send('god', { on: god.checked }));
+    // Pause meters: their needs stop wearing down (they can still improve). Not God mode: no protection, no
+    // healing, and the person feels nothing about it.
+    const pause = h('input', { type: 'checkbox', checked: !!d.paused });
+    pause.addEventListener('change', () => send('pause_meters', { on: pause.checked }));
     b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, h('label', {}, 'Age'), age, h('button', { class: 'btn small primary', onclick: () => send('set_age', { age: +age.value }) }, 'Apply'),
-      h('label', { style: { marginLeft: '10px' } }, god, ' God mode')));
+      h('label', { style: { marginLeft: '10px' } }, god, ' God mode'),
+      h('label', { style: { marginLeft: '10px' }, title: 'Freeze hunger, thirst, tiredness and other needs where they are (they can still get better). Not God mode.' }, pause, ' Pause meters')));
     b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '6px' } },
       h('button', { class: 'btn small', onclick: () => send('heal') }, 'Heal'), h('button', { class: 'btn small', onclick: () => send('teleport_player') }, 'Bring to me'),
       h('button', { class: 'btn small', onclick: () => { const e = g.entities.map.get(d.id); if (e && e.pos) this.focus.set(e.pos[0], e.pos[1] + 1, e.pos[2]); } }, 'Focus'),

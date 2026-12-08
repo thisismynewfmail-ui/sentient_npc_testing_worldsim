@@ -73,6 +73,7 @@ class App:
         self.llm = LLMClient(self)
         self.menu_npc = None
         self.shutdown_event = threading.Event()
+        self.unload_lock = threading.Lock()
 
     # ------------------------------------------------------------------ files
     def _read_json(self, path, default):
@@ -180,15 +181,35 @@ class App:
         return self._run_job("load", work)
 
     def unload(self):
-        s = self.session
-        if s is not None:
+        """Stop the world, save it, and make sure the save is on disk before returning.  Tearing down the
+        worker pools happens afterwards in the background: it can block on some systems, and it must never
+        hold up 'Save & quit' (the save is already safe by then)."""
+        with self.unload_lock:                # two quit requests at once (a double click) tear down only once
+            s = self.session
+            if s is None:
+                return
+            self.session = None               # nothing new reaches the old world from here on
+            t0 = time.time()
             try:
                 s.stop()
-                s.save()
             except Exception:
                 traceback.print_exc()
+            try:
+                s.save(lock_timeout=15.0)
+            except Exception:
+                traceback.print_exc()
+            writer.flush(timeout=30.0)
+            dt = time.time() - t0
+            if dt > 3.0:
+                print("saving the world took %.1f s" % dt)
+            threading.Thread(target=self._teardown, args=(s,), name="teardown", daemon=True).start()
+
+    @staticmethod
+    def _teardown(s):
+        try:
             s.shutdown()
-            self.session = None
+        except Exception:
+            traceback.print_exc()
 
     def delete_world(self, dirname):
         if self.session and os.path.basename(self.session.dir) == dirname:

@@ -29,6 +29,31 @@ AROUSAL = {"joy": 0.5, "sadness": -0.4, "anger": 0.9, "fear": 0.9, "disgust": 0.
            "hope": 0.3}
 HALF_LIFE = {"surprise": 15, "anger": 240, "fear": 120, "joy": 300, "sadness": 900, "disgust": 200, "shame": 400, "embarrassment": 180,
              "grief": 6000, "guilt": 1500, "affection": 600, "trust": 3000, "pride": 600}
+# Feelings pull against each other: feeling X (by amount a) damps each listed feeling by up to a * weight.
+# Shame and embarrassment keep joy, pride and contentment down; fear and grief smother good cheer; joy and
+# company ease sadness and loneliness, and so on.
+OPPOSE = {
+    "shame": {"joy": 0.9, "pride": 1.0, "contentment": 0.8, "affection": 0.45, "hope": 0.4, "attraction": 0.4, "trust": 0.2},
+    "embarrassment": {"joy": 0.6, "pride": 0.8, "contentment": 0.6, "affection": 0.25, "attraction": 0.3},
+    "guilt": {"joy": 0.6, "pride": 0.8, "contentment": 0.6},
+    "fear": {"joy": 0.8, "contentment": 0.9, "trust": 0.5, "curiosity": 0.5, "boredom": 0.9, "affection": 0.3, "attraction": 0.5},
+    "anxiety": {"contentment": 0.7, "joy": 0.4, "boredom": 0.4},
+    "sadness": {"joy": 0.9, "contentment": 0.7, "hope": 0.4, "pride": 0.3, "curiosity": 0.3},
+    "grief": {"joy": 1.0, "contentment": 0.9, "hope": 0.5, "pride": 0.4, "attraction": 0.6, "boredom": 0.5},
+    "anger": {"affection": 0.6, "joy": 0.6, "contentment": 0.7, "trust": 0.5, "attraction": 0.4},
+    "disgust": {"affection": 0.5, "attraction": 0.7, "joy": 0.3},
+    "loneliness": {"contentment": 0.6, "joy": 0.4},
+    "jealousy": {"contentment": 0.6, "trust": 0.5, "joy": 0.4},
+    "joy": {"sadness": 0.6, "loneliness": 0.5, "boredom": 0.7, "anxiety": 0.3, "grief": 0.1},
+    "contentment": {"anxiety": 0.4, "boredom": 0.3, "discomfort": 0.3},
+    "affection": {"loneliness": 0.6, "anger": 0.3, "sadness": 0.2},
+    "pride": {"shame": 0.4, "embarrassment": 0.4},
+    "trust": {"fear": 0.3, "anxiety": 0.3},
+    "gratitude": {"anger": 0.4, "sadness": 0.2},
+    "hope": {"sadness": 0.3, "anxiety": 0.2},
+    "curiosity": {"boredom": 0.7},
+    "boredom": {"curiosity": 0.3, "joy": 0.2},
+}
 
 
 class Mind:
@@ -52,14 +77,83 @@ class Mind:
         self.intents = Intentions()
         self.company = 0.8            # social battery: 1 = glad of company .. 0 = had enough of people
         self.alone_t = 0.0            # clock seconds since they last had company
+        # how strongly this person feels each emotion (from temperament; see set_persona) and the resting
+        # level some feelings settle back to instead of zero (a cheerful soul is a little content at rest)
+        self.react = {}
+        self.baseline = {}
+        self._habit = {}              # (emotion, reason) -> [last time, recent amount]: the same thing again moves us less
+        self._clock = 0.0             # the mind's own running time (advanced by decay), for habituation
 
     # ------------------------------------------------------------------ emotions
+    def set_persona(self, temper=None, tags=None, values=None):
+        """Tune emotional reactivity and resting levels to the person's temperament, so feelings fit who they are."""
+        tp = temper or {}
+        tg = tags or {}
+        vl = values or {}
+        ext, neu, agr = tp.get("extraversion", 0.5), tp.get("neuroticism", 0.5), tp.get("agreeableness", 0.5)
+        r = {}
+        for e in EMOTIONS:
+            v = VALENCE.get(e, 0)
+            r[e] = (0.75 + ext * 0.5) if v > 0.3 else (0.65 + neu * 0.7) if v < -0.3 else 1.0
+        r["shame"] = r["embarrassment"] = (0.5 + vl.get("modesty", 0.5) * 0.6 + tg.get("shy", 0) * 0.3 - tg.get("proud", 0) * 0.15
+                                           + neu * 0.2)
+        r["anger"] = 0.55 + tp.get("aggression", 0.5) * 0.8 - agr * 0.2
+        r["fear"] = 0.6 + neu * 0.6 + tg.get("cautious", 0) * 0.2 - tg.get("adventurous", 0) * 0.2
+        r["affection"] = r["attraction"] = 0.6 + tp.get("romance", 0.5) * 0.4 + agr * 0.2
+        r["joy"] = 0.7 + ext * 0.35 + tg.get("cheerful", 0) * 0.2
+        r["curiosity"] = 0.6 + tp.get("openness", 0.5) * 0.7
+        r["boredom"] = 0.6 + tg.get("impulsive", 0) * 0.4 + tg.get("adventurous", 0) * 0.2
+        r["loneliness"] = 0.5 + ext * 0.6 - tg.get("loner", 0) * 0.3
+        self.react = {k: round(max(0.25, min(1.6, v)), 3) for k, v in r.items()}
+        self.baseline = {k: round(v, 3) for k, v in {
+            "contentment": max(0.0, 0.08 + tg.get("calm", 0) * 0.12 + tg.get("cheerful", 0) * 0.12 - neu * 0.08),
+            "anxiety": max(0.0, (neu - 0.55) * 0.3 + tg.get("anxious", 0) * 0.1),
+            "curiosity": max(0.0, (tp.get("openness", 0.5) - 0.55) * 0.2),
+        }.items() if v > 0.01}
+
     def feel(self, emo, amount, src=None, why="", where=None, t=0.0):
         if amount == 0:
             return
+        if amount > 0:
+            if VALENCE.get(emo, 0) >= 0.3 or emo == "surprise":
+                # good things (and surprises) lose their shine when they keep coming: the more of the same we
+                # have had in the last minute or so, the less each new dose adds.  Bad feelings don't wear off
+                # like that - a pointed gun, or days alone, keep hurting - they are held in check by decay,
+                # saturation and the balance with everything else instead
+                now = self._clock
+                key = (emo, why)
+                h = self._habit.get(key)
+                if h is None:
+                    h = self._habit[key] = [now, 0.0]
+                    if len(self._habit) > 160:
+                        for k2 in sorted(self._habit, key=lambda k: self._habit[k][0])[:60]:
+                            self._habit.pop(k2, None)
+                recent = h[1] * 0.5 ** (max(0.0, now - h[0]) / 60.0)
+                h[0], h[1] = now, recent + amount
+                amount /= 1.0 + recent / 0.25
+            amount *= self.react.get(emo, 1.0)      # each temperament feels some things more strongly than others
         cur = self.emotions.get(emo, 0.0)
-        new = clamp(cur + amount * (1.0 - cur * 0.5) if amount > 0 else cur + amount)
+        # saturating: the stronger a feeling already is, the less more of the same adds
+        new = clamp(cur + amount * (1.0 - cur) ** 1.3 if amount > 0 else cur + amount)
+        self._set(emo, cur, new, amount, src, why, where, t)
+
+    def approach(self, emo, level, rate, src=None, why="", where=None, t=0.0):
+        """A feeling that belongs to a situation (shame at being seen half-dressed, say) rises toward the level the
+        situation calls for - scaled by temperament - rather than piling up for as long as it lasts.  rate is the
+        share of the gap closed per call.  It never pushes a feeling down: decay does that once things change."""
+        level = clamp(level * self.react.get(emo, 1.0))
+        cur = self.emotions.get(emo, 0.0)
+        if level <= cur + 1e-4:
+            return
+        self._set(emo, cur, cur + (level - cur) * rate, (level - cur) * rate, src, why, where, t)
+
+    def _set(self, emo, cur, new, amount, src, why, where, t):
         self.emotions[emo] = new
+        if amount > 0:
+            for other, w in OPPOSE.get(emo, {}).items():
+                if other in self.emotions:
+                    self.emotions[other] = max(0.0, self.emotions[other] * (1.0 - min(0.9, amount * w * 1.5)))
+            self._balance()
         lst = self.sources.setdefault(emo, [])
         lst.append({"src": src, "why": why, "w": round(amount, 3), "t": round(t, 1), "where": where})
         if len(lst) > 6:
@@ -67,13 +161,50 @@ class Mind:
         if emo in ("fear", "anger", "anxiety", "shame", "discomfort"):
             self.stress = clamp(self.stress + amount * 0.3)
 
+    def _balance(self):
+        """Strong bad feelings leave little room for good ones (and the reverse, more gently): nobody is
+        consumed by shame and glowing with joy at the same moment."""
+        negs = [(k, v) for k, v in self.emotions.items() if VALENCE.get(k, 0) <= -0.5]
+        neg = max([v for _, v in negs] or [0.0])
+        pos = max([v for k, v in self.emotions.items() if VALENCE.get(k, 0) >= 0.5] or [0.0])
+        cap_pos = 1.0 - 0.75 * neg
+        if pos > cap_pos:
+            f = cap_pos / pos
+            for k in list(self.emotions):
+                if VALENCE.get(k, 0) >= 0.5:
+                    self.emotions[k] *= f
+        cap_neg = 1.0 - 0.45 * pos
+        neg2 = max([v for k, v in negs if k != "grief"] or [0.0])        # grief is never trimmed (nor measured here)
+        if neg2 > cap_neg:
+            f = cap_neg / neg2
+            for k in list(self.emotions):
+                if VALENCE.get(k, 0) <= -0.5 and k != "grief":
+                    self.emotions[k] *= f
+
     def decay(self, dt):
+        self._clock += dt
+        # a feeling that lasts keeps pressing on its opposites for as long as it lasts: shame that won't go away
+        # keeps joy and affection down, real happiness eases loneliness - not only at the moment it arrives
+        if dt > 0:
+            press = {}
+            for e, v in self.emotions.items():
+                if v >= 0.15:
+                    for o, w in OPPOSE.get(e, {}).items():
+                        press[o] = press.get(o, 0.0) + v * w
+            for o, pr in press.items():
+                if o in self.emotions:
+                    self.emotions[o] *= math.exp(-pr * dt / 30.0)
         for k in list(self.emotions.keys()):
             hl = HALF_LIFE.get(k, 400)
-            self.emotions[k] *= 0.5 ** (dt / hl)
-            if self.emotions[k] < 0.01:
+            base = self.baseline.get(k, 0.0)
+            self.emotions[k] = base + (self.emotions[k] - base) * 0.5 ** (dt / hl)
+            if self.emotions[k] < 0.01 and k not in self.baseline:
                 del self.emotions[k]
                 self.sources.pop(k, None)
+        for k, base in self.baseline.items():
+            if k not in self.emotions and base > 0.01:
+                self.emotions[k] = base * (1.0 - 0.5 ** (dt / 600.0))     # drifts back to the resting level
+        self._balance()
         self.stress = max(0.0, self.stress - dt * 0.0015)
 
     def mood(self):

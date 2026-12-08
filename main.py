@@ -86,8 +86,15 @@ def main(argv=None):
             writer.flush()                    # every save is on disk before the process ends
         except Exception as e:
             print("save on exit failed:", e)
-        srv.shutdown()
-    return 0
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+    # Everything is saved and on disk.  Leave at once: a normal interpreter exit waits for the worker pools'
+    # threads and processes, and one busy or stuck worker could keep the game window open (frozen) forever.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":

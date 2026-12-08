@@ -165,6 +165,8 @@ class Handler(BaseHTTPRequestHandler):
                     app.on_message(conn, msg)
         finally:
             app.disconnect(conn)
+            ws.close()
+            ws.flush(1.0)                     # let the close frame go out before the socket is closed
             self.close_connection = True
 
 

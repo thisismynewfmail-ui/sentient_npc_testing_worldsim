@@ -49,3 +49,20 @@ means `stuck`; actions then re-plan a few times before giving up.
    that use it stay walkable).
 4. If it is furniture people use, give the block a `furniture` kind and add anchors in the builders (see
    content.md) so NPCs can find a place to stand beside it.
+
+## Furniture anchors follow the world
+
+Buildings list their furniture as anchors (`{"k": "bed", "p": head, "ft": foot, "s": stand, "f": facing}`,
+seats, wardrobes, stoves, taps...). They are kept true to the world, live:
+
+* `TownRegistry.on_block_placed` / `on_block_broken` add or remove an anchor when furniture is put into or
+  taken out of a building (`FURN_ANCHOR` maps a block's `furniture` kind to an anchor kind; beds record head
+  and foot) and call `NPCManager.furniture_changed`: whoever was using it stops (a sleeper wakes), memories
+  of that spot are corrected, and residents re-check their bed at once.
+* `TownRegistry.anchor_ok(a)` checks that the block an anchor stands for is still there (`ANCHOR_FURN`).
+  `AtAnchor` actions check it when they start, every 1.5 s on the way and on arrival; if it is gone they ask
+  `relocate()` - `Sleep` takes whatever bed the house has now (`NPCManager.my_bed`: their own, else a free
+  one, else one to share) - or give up, and the stale anchor is dropped (`anchor_gone`).
+
+When you add a furniture kind that NPCs should use, add it to both tables in `sim/towns.py`.
+
