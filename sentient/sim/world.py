@@ -6,7 +6,7 @@ import threading
 import time
 
 from ..world import blocks as B
-from ..world import terrain as T
+from ..world import gen as G
 from ..world.chunk import Chunk, CS, H
 from ..persist import writer
 from ..core import pools
@@ -36,13 +36,13 @@ class World:
         if use_processes:
             try:
                 ctx = multiprocessing.get_context("spawn")
-                self.pool = cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=T.worker_init,
+                self.pool = cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=G.worker_init,
                                                    initargs=(seed, wm.to_features(), towns))
                 self.pool_kind = "process"
             except Exception:
                 self.pool = None
         if self.pool is None:
-            self.local_ctx = T.GenContext(seed, wm, towns)
+            self.local_ctx = G.make_context(seed, wm, towns)
             self.pool = cf.ThreadPoolExecutor(max_workers=1)
             self.pool_kind = "thread"
         self._gen_lock = threading.Lock()
@@ -64,7 +64,7 @@ class World:
     def _gen_local(self, cx, cz, overrides):
         with self._gen_lock:
             self.local_ctx.overrides = overrides or {}
-            return T.generate(self.local_ctx, cx, cz).to_worker()
+            return G.generate(self.local_ctx, cx, cz).to_worker()
 
     def request(self, cx, cz):
         """Make sure the chunk is loaded or being generated; returns the Chunk if ready."""
@@ -100,7 +100,7 @@ class World:
             if pool is None:
                 raise RuntimeError("world is shutting down")
             if self.pool_kind == "process":
-                fut = pool.submit(T.worker_generate, cx, cz, ov)
+                fut = pool.submit(G.worker_generate, cx, cz, ov)
             else:
                 fut = pool.submit(self._gen_local, cx, cz, ov)
         except Exception:

@@ -44,6 +44,10 @@ BIOME_INFO = {
 
 
 class WorldMap:
+    """Generation version 1 (worlds made before version 2).  Never change what it computes for a seed: old
+    saves regenerate their untouched terrain with it.  Version 2 lives in worldmap2.WorldMap2."""
+    version = 1
+
     def __init__(self, seed, size_blocks=4096):
         self.seed = int(seed)
         self.size = int(size_blocks)
@@ -577,12 +581,15 @@ class WorldMap:
 
     # ------------------------------------------------------------------
     def to_features(self):
-        return {"seed": self.seed, "size": self.size, "rivers": self.rivers, "lakes": self.lakes,
+        return {"version": self.version, "seed": self.seed, "size": self.size, "rivers": self.rivers, "lakes": self.lakes,
                 "roads": self.roads, "sites": self.sites, "grid_cell": self.grid_cell,
                 "grid": ({"G": self.grid["G"], "h": list(self.grid["h"]), "b": list(self.grid["b"])} if self.grid else None)}
 
     @classmethod
     def from_features(cls, f):
+        if cls is WorldMap and int(f.get("version", 1) or 1) >= 2:
+            from .worldmap2 import WorldMap2           # a world made with generation version 2
+            return WorldMap2.from_features(f)
         wm = cls(f["seed"], f["size"])
         wm.rivers = [{"pts": [tuple(p) for p in r["pts"]], "w": list(r["w"])} for r in f["rivers"]]
         wm.lakes = [dict(l) for l in f["lakes"]]

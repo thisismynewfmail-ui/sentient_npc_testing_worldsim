@@ -580,7 +580,7 @@ class TownRegistry:
         dd = max(7, min(11, (lot["z1"] - lot["z0"] + 1 if lot["rot"] in (0, 2) else lot["x1"] - lot["x0"] + 1) - 3))
         spec = {"kind": bkind, "culture": t["culture"], "tier": lot.get("tier", 1), "tech": t.get("tech", 0.4), "w": w, "d": dd,
                 "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2,
-                "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None}
+                "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None, "gen": 2}
         if self.aest and bkind in ("house", "shop", "workshop"):
             spec, sc = self.aest.design(spec, self.rng, tries=6)
         st["dev"] -= 60 + 25 * st["level"]
@@ -660,7 +660,7 @@ class TownRegistry:
         bkind = "manor" if tier >= 3 and w >= 11 else "house"
         spec = {"kind": bkind, "culture": t["culture"], "tier": max(1, min(4, int(tier) + 1)), "tech": t.get("tech", 0.4), "w": w,
                 "d": dd, "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2, "stations": None,
-                "name": None}
+                "name": None, "gen": 2}
         if style:
             spec["style"] = style
         if self.aest:

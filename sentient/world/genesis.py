@@ -26,13 +26,23 @@ def fit_radii(towns):
             break
 
 
-def create_world(seed, size=4096, progress=None, years=520):
+GEN_VERSION = 2       # generation version of newly created worlds (old saves keep the version they were made with)
+
+
+def create_world(seed, size=4096, progress=None, years=520, version=GEN_VERSION):
     t0 = time.time()
-    wm = WorldMap(seed, size)
+    if version >= 2:
+        from .worldmap2 import WorldMap2
+        wm = WorldMap2(seed, size)
+    else:
+        wm = WorldMap(seed, size)
     wm.build(progress=progress)
     hist = History(seed, wm, years=years)
     hist.run(progress=progress)
     fit_radii(hist.towns)
+    if version >= 2:
+        for t in hist.towns:
+            t["gen"] = version                # towns are planned and built by that generation's engines
     for t in hist.towns:
         wm.set_site_radius(t["site"], t["r"], keep_water=False)
     if progress:
