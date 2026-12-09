@@ -7,6 +7,7 @@ export const ACTION_LABELS = {
   drop: 'Drop item', map: 'World map', chat: 'Chat / speak', inspect_npc: 'Inspect NPC (F2)', admin: 'Admin view (F6)', debug: 'Debug overlay (F7)', npc_debug: 'Full NPC debug (F10)',
   creative: 'Creative mode (F4)', capsule: 'Capsule: catch / set down a person (creative)',
   capsule_prev: 'Capsules: select the one above (creative)', capsule_next: 'Capsules: select the one below (creative)',
+  waypoint_show: 'Waypoint: show / hide its marker', waypoint_tp: 'Waypoint: go back to it',
   party: 'Party & reputation', journal: 'Journal & news', market: 'Stock market', thoughts: 'Read thoughts', pause: 'Pause menu',
   screenshot: 'Screenshot', hotbar1: 'Hotbar 1', hotbar2: 'Hotbar 2', hotbar3: 'Hotbar 3', hotbar4: 'Hotbar 4', hotbar5: 'Hotbar 5',
   hotbar6: 'Hotbar 6', hotbar7: 'Hotbar 7', hotbar8: 'Hotbar 8', hotbar9: 'Hotbar 9', zoom: 'Zoom', walk_toggle: 'Walk toggle',
@@ -109,6 +110,12 @@ export class Input extends Emitter {
     document.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.canvas;
+      if (this.locked && this.uiMode) {
+        // a lock that was asked for a moment ago landed after a menu opened: a menu always has the mouse
+        document.exitPointerLock();
+        this.locked = false;
+        return;
+      }
       this.emit('lock', this.locked);
       if (!this.locked) { for (const c of [...this.down]) if (c.startsWith('Mouse')) this.down.delete(c); }
     });
@@ -116,7 +123,7 @@ export class Input extends Emitter {
   }
 
   lock() {
-    if (this.locked) return;
+    if (this.locked || this.uiMode) return;
     try {
       const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
       if (p && p.catch) p.catch(() => { try { this.canvas.requestPointerLock(); } catch (e) { /* ignore */ } });

@@ -451,11 +451,22 @@ class Brain:
         else:
             # out in the open, but held all the same (set down here by someone, herded with others dressed alike, a
             # collar): get away - home, or anywhere away from them - together if others are going
+            chained = bool((n.d.get("collar") or {}).get("hook"))
             if cp and cp[1] < 5.0 and fear > 0.55 and courage < 0.45:
                 add(1.2 + fear * 0.5, A.Cower, "Don't hurt me...", threat=cp[0])
-            if lead and lead[1] is None and courage < 0.6:
+            if lead and lead[1] is None and courage < 0.6 and not chained:
                 add(1.05 + b_ * 0.6, A.Follow, "Stay with %s" % ctx.name_of(lead[0]), target=lead[0], until=30.0)
-            add(0.95 + b_ * 0.8 + fr * 0.4, A.Escape, "I have to get away from here", mode="away")
+            if chained:
+                # chained to a wall: pulling at it now and then, shouting for someone to come, and in the end despair
+                if hope > 0.3:
+                    add((0.95 + b_ * 0.8 + fr * 0.4) * 0.6, A.Escape, "Maybe it'll give this time", mode="away")
+                add(0.8 + b_ * 0.5 + fr * 0.4, A.CallForHelp, "Somebody has to hear me")
+                if hope < 0.35 and fr < 0.5:
+                    add(0.8 + (0.35 - hope) * 1.5, A.Emote, "Nobody's coming", kind="despair",
+                        line=random.choice(["Nobody's coming...", "I'm never getting out of here.", None]))
+                    add(0.7 + (0.35 - hope), A.Cower, "I just want to go home", threat=None)
+            else:
+                add(0.95 + b_ * 0.8 + fr * 0.4, A.Escape, "I have to get away from here", mode="away")
             if cp and cp[1] < 10.0 and b_ > 0.5:
                 add(0.85 + b_ * 0.4, A.Plead, "Let me go", captor=cp[0])
 

@@ -52,6 +52,13 @@ export class Chain {
     this.rattleT = 0;
   }
 
+  // a new length (from a hand, the chain is shorter by the hand's reach; from a hook on the wall it runs full length)
+  setLength(L) {
+    if (Math.abs(L - this.L) < 1e-3) return;
+    this.L = L;
+    this.seg = L / this.n;
+  }
+
   // a sharp yank from the hand: the links nearest the hand jump back toward it and the wave runs down the chain
   tug() {
     if (!this.ready || this.free) return;

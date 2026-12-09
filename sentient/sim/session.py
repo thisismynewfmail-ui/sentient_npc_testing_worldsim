@@ -139,6 +139,7 @@ class Session:
         so = g.get("season")
         self.clock.season_override = int(so) if so not in (None, "", "none") else None
         self.aging = bool(g.get("aging", True))
+        self.grave_zombies = bool(g.get("grave_zombies", False))      # the dead rising from graveyards and crypts at night
         self.view_distance = int(s.get("graphics", {}).get("view_distance", 7))
 
     # ------------------------------------------------------------------ genesis / persistence
@@ -366,6 +367,7 @@ class Session:
         self.send_capsules(conn)
         if self.player.leash:
             self.send(conn, {"t": "leash", "id": self.player.leash, "len": self.npcs.COLLAR_LEN})
+        self.send_waypoint(conn)
 
     # ------------------------------------------------------------------ the NPC Collar
     def _m_collar(self, conn, msg):
@@ -373,6 +375,19 @@ class Session:
         if not self.player.body.alive:
             return
         self.npcs.collar_toggle(conn, msg.get("id"))
+
+    def _m_collar_hook(self, conn, msg):
+        """The chain in hand, right-click a block: fix it to a hook there."""
+        if self.player.body.alive:
+            try:
+                self.npcs.collar_hook(conn, int(msg["x"]), int(msg["y"]), int(msg["z"]), msg.get("face", 2))
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    def _m_collar_unhook(self, conn, msg):
+        """Right-click the hook (or the chain on the wall): take the chain back."""
+        if self.player.body.alive:
+            self.npcs.collar_unhook(conn, msg.get("id"))
 
     def _m_collar_tug(self, conn, msg):
         """A sharp yank on the collar chain (the attack button with it in hand)."""
@@ -669,6 +684,15 @@ class Session:
         return True
 
     def _after_place(self, x, y, z, bid, meta, actor):
+        if bid == B.WAYPOINT and actor and actor[0] == "player":
+            # the waypoint set down last is the one: respawn here, its marker in the world, L to come back
+            p = self.player
+            p.waypoint = [x, y, z]
+            self.send_waypoint()
+            keys = (self.app.settings.get("controls", {}).get("keys", {}) or {})
+            kn = lambda a, d: (((keys.get(a) or [d])[0]) or d).replace("Key", "")
+            self.app.broadcast({"t": "notify", "kind": "system", "text": "Waypoint set: you'll respawn here. %s shows or hides its marker, %s takes you back."
+                                % (kn("waypoint_show", "KeyO"), kn("waypoint_tp", "KeyL"))})
         for sub in self.subsystems:
             fn = getattr(sub, "on_block_placed", None)
             if fn:
@@ -676,6 +700,11 @@ class Session:
 
     def _on_block(self, x, y, z, bid, meta, cause):
         self.outbox_blocks.append([x, y, z, bid, meta])
+        wp = self.player.waypoint
+        if wp and wp[0] == x and wp[1] == y and wp[2] == z and bid != B.WAYPOINT:
+            self.player.waypoint = None                 # the waypoint is gone (broken, burnt, built over)
+            self.send_waypoint()
+            self.app.broadcast({"t": "notify", "kind": "system", "text": "Your waypoint is gone."})
         tile = self.world.get_tile(x, y, z)
         if tile and tile.get("type") in ("sign", "flower", "station"):
             self.outbox_blocks[-1].append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"),
@@ -731,6 +760,24 @@ class Session:
         if held:
             self.use_item(conn, held, msg)
 
+    def _m_creative_give(self, conn, msg):
+        """Creative mode: take anything from the palette (a stack, or one) into the hotbar or the pack."""
+        p = self.player
+        if p.gamemode != "creative":
+            return self.send(conn, {"t": "notify", "kind": "info", "text": "That palette is for creative mode (F4)."})
+        k = str(msg.get("k") or "")
+        d = I.get(k)
+        if not d or k.startswith("cloth:"):
+            return
+        try:
+            n = max(1, min(int(msg.get("n", 1)), int(d.get("stack", 64) or 64)))
+        except (TypeError, ValueError):
+            n = 1
+        left = p.inv.add(I.make(k, n))
+        if left:
+            self.send(conn, {"t": "notify", "kind": "info", "text": "Your pack is full."})
+        self.push_inventory(conn)
+
     def _m_inv(self, conn, msg):
         """Inventory operations: move a->b, drop slot, equip/unequip clothing."""
         p = self.player
@@ -774,11 +821,59 @@ class Session:
         self.entities.drop(it, (p.pos[0] + dx * 0.6, p.pos[1] + 1.4, p.pos[2] + dz * 0.6), (dx * 4.5, 2.5, dz * 4.5), owner=None,
                            delay=1.2, thrown_by=p.id)
 
+    def send_waypoint(self, conn=None):
+        msg = {"t": "waypoint", "pos": self.player.waypoint}
+        if conn:
+            self.send(conn, msg)
+        else:
+            self.app.broadcast(msg)
+
+    def _waypoint_stand(self):
+        """Where to stand at the waypoint: on top of it (or beside it if something is built over it)."""
+        wp = self.player.waypoint
+        if not wp or self.world.get(*wp) != B.WAYPOINT:
+            return None
+        from ..ai import nav
+        for c in [(wp[0], wp[1] + 1, wp[2])] + [(wp[0] + dx, wp[1] + dy, wp[2] + dz) for dy in (0, 1, -1) for dx, dz in B.DIRS]:
+            ok = nav.node_ok(self.world, *c)
+            if ok:
+                return [c[0] + 0.5, ok[0] + 0.01, c[2] + 0.5]
+        return None
+
+    def _m_waypoint(self, conn, msg):
+        """L: back to the waypoint."""
+        p = self.player
+        if msg.get("op") != "tp" or not p.body.alive:
+            return
+        if not p.waypoint:
+            return self.send(conn, {"t": "notify", "kind": "info", "text": "No waypoint yet: set one down first."})
+        if p.sleeping or p.sitting:
+            return self.send(conn, {"t": "notify", "kind": "info", "text": "Get up first."})
+        cx, cz = p.waypoint[0] >> 4, p.waypoint[2] >> 4
+        if self.world.get_chunk(cx, cz) is None:
+            self.world.request(cx, cz)
+            if self.world.wait_chunk(cx, cz, 5) is None:
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "The way back isn't ready yet - try again in a moment."})
+        at = self._waypoint_stand()
+        if at is None:
+            if self.world.get(*p.waypoint) != B.WAYPOINT:
+                p.waypoint = None
+                self.send_waypoint(conn)
+                return self.send(conn, {"t": "notify", "kind": "info", "text": "Your waypoint is gone."})
+            return self.send(conn, {"t": "notify", "kind": "info", "text": "There's no room to stand at your waypoint."})
+        p.pos = at
+        p.vel = [0.0, 0.0, 0.0]
+        self.send(conn, {"t": "correct", "pos": p.pos, "respawn": True})
+        self.send(conn, {"t": "fx", "kind": "waypoint_tp", "pos": p.pos})
+
     def _m_respawn(self, conn, msg):
         p = self.player
         p.body.full_heal()
         p.body.hunger = p.body.thirst = 0.2
-        if p.spawn:
+        at = self._waypoint_stand() if p.waypoint else None
+        if at:
+            p.pos = at                                  # back at the waypoint
+        elif p.spawn:
             p.pos = list(p.spawn)
         self.send(conn, {"t": "correct", "pos": p.pos, "respawn": True})
 

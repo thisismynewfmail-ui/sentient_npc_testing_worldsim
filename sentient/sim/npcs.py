@@ -122,6 +122,8 @@ class NPCManager:
         self.debug_all = False
         self.situ = SIT.Situations(session.world)      # enclosed spaces found recently, shared by everyone inside
         self.captives = set()                           # who is shut in and believes they are held (for rescuers)
+        self.resume_ids = set()     # in the world when the game was saved: back first, wherever they are, untouched till then
+        self.loose = set()          # people (or bodies) somewhere away from their own town - woken wherever they are
         session.world.listeners.append(self._situ_block)
         self.stats = {"activated": 0, "released": 0, "births": 0, "deaths": 0, "bg_jobs": 0, "bg_ms": 0.0, "llm": 0}
 
@@ -421,6 +423,7 @@ class NPCManager:
                 self.sync_record(n)               # exact place, what they're doing, needs, wallet... in the index too
             elif n.d.get("corpse") and self.index.get(n.id) is not None:
                 self.index[n.id]["corpse"] = dict(n.d["corpse"])
+                self._note_loose(n.id, n.d["corpse"].get("pos"))
             self._write(n.to_json())
         idx = {"next_id": self.next_id, "index": self.index, "stats": self.stats}
         writer.write_json(os.path.join(self.dir, "_index.json"), idx)
@@ -471,6 +474,24 @@ class NPCManager:
                        "purpose": n.mind.needs["purpose"]}
         sm["pos"] = [round(v, 3) for v in n.pos]
         sm["pos_valid"] = True
+        # held (on a chain, or shut in and knowing it): nobody walks them home while the player is away
+        st = getattr(n, "situ", None) or {}
+        held = bool(n.d.get("collar")) or ((n.d.get("captive") or {}).get("b", 0) >= 0.3 and st.get("encl") is not None)
+        if held:
+            sm["pinned"] = True
+        else:
+            sm.pop("pinned", None)
+        self._note_loose(n.id, sm["pos"])
+
+    def _note_loose(self, nid, pos):
+        """Keep track of who is somewhere away from their own town: the activation pass only looks through the towns
+        near the player, so these are looked for by where they actually are."""
+        sm = self.index.get(nid) or {}
+        t = self.s.town_by_id.get(sm.get("town"))
+        if pos and (t is None or math.hypot(pos[0] - t["x"], pos[2] - t["z"]) > t["r"] * 1.3):
+            self.loose.add(nid)
+        else:
+            self.loose.discard(nid)
 
     def _resume(self, n, ctx):
         """Pick up what they were doing when the game was saved (asleep in bed, sitting, at work...)."""
@@ -514,11 +535,23 @@ class NPCManager:
         self.next_id = idx.get("next_id", len(self.index) + 1)
         self.stats.update(idx.get("stats", {}))
         self.by_town = {}
+        self.resume_ids = set()
+        self.loose = set()
         for nid, sm in self.index.items():
             if sm.get("town"):
                 self.by_town.setdefault(sm["town"], []).append(nid)
             if sm.get("state") == "active":
+                # in the world when it was saved: they come back first, exactly where they were, and the background
+                # simulation leaves them alone until then
                 sm["state"] = "background"
+                if sm.get("alive") and sm.get("pos_valid") and sm.get("pos"):
+                    sm["resume"] = True
+            if sm.get("resume"):
+                self.resume_ids.add(nid)
+            if sm.get("alive") and sm.get("pos_valid") and sm.get("pos"):
+                self._note_loose(nid, sm["pos"])
+            elif not sm.get("alive") and (sm.get("corpse") or {}).get("pos"):
+                self._note_loose(nid, sm["corpse"]["pos"])
 
     def shutdown(self):
         self.closed = True
@@ -591,6 +624,32 @@ class NPCManager:
                 d = math.hypot(pos[0] - px, pos[2] - pz)
                 if d < ACTIVE_RADIUS:
                     cand.append((d, nid))
+        # people who were in the world when the game was saved, and people away from their own town: wherever they are
+        for nid in list(self.resume_ids | self.loose):
+            sm = self.index.get(nid)
+            if sm is None or nid in self.active or sm.get("state") == "capsule":
+                self.resume_ids.discard(nid)
+                self.loose.discard(nid)
+                continue
+            if not sm.get("alive"):
+                cp = (sm.get("corpse") or {}).get("pos")
+                if not cp:
+                    self.loose.discard(nid)
+                elif math.hypot(cp[0] - px, cp[2] - pz) < ACTIVE_RADIUS:
+                    self.wake_corpse(nid)
+                continue
+            pos = sm.get("pos") if sm.get("pos_valid") else None
+            if pos is None:
+                self.resume_ids.discard(nid)
+                sm.pop("resume", None)
+                self.loose.discard(nid)
+                continue
+            d = math.hypot(pos[0] - px, pos[2] - pz)
+            if d < ACTIVE_RADIUS:
+                cand.append((d - (1000.0 if nid in self.resume_ids else 0.0), nid))
+            elif nid in self.resume_ids and d > RELEASE_RADIUS:
+                self.resume_ids.discard(nid)            # the player went elsewhere: back to their life in the background
+                sm.pop("resume", None)
         # party members and travellers arriving near the player
         for nid in p.party:
             if nid not in self.active and nid in self.index and self.index[nid]["alive"] and self.index[nid].get("state") != "capsule":
@@ -601,9 +660,13 @@ class NPCManager:
                 if tp and math.hypot(tp[0] - px, tp[2] - pz) < ACTIVE_RADIUS:
                     cand.append((1.0, nid))
         cand.sort()
+        seen = set()
         for d, nid in cand:
             if len(self.active) >= MAX_ACTIVE:
                 break
+            if nid in seen:
+                continue
+            seen.add(nid)
             self.activate(nid)
 
     def activate(self, nid, at=None):
@@ -655,6 +718,8 @@ class NPCManager:
         self.active[nid] = npc
         self.brains[nid] = Brain(npc)
         sm["state"] = "active"
+        sm.pop("resume", None)
+        self.resume_ids.discard(nid)
         self.stats["activated"] += 1
         npc.closes_doors = npc.tags.get("neat", 0) > 0.2 or npc.tags.get("disciplined", 0) > 0.3
         npc.next_think = self.s.clock.t + self.rng.uniform(0.1, 1.5)
@@ -718,6 +783,20 @@ class NPCManager:
         st = nav.nearest_standable(w, int(cell[0]), int(cell[1]), int(cell[2]), 2)
         if st is None:
             return None
+        if self.occupies(st[0], st[1], st[2]):
+            # never inside someone else: the nearest free spot around it
+            free = None
+            for r in (1, 2):
+                for dx in range(-r, r + 1):
+                    for dz in range(-r, r + 1):
+                        c = nav.nearest_standable(w, st[0] + dx, st[1], st[2] + dz, 1)
+                        if c and not self.occupies(c[0], c[1], c[2]) and (free is None or math.dist(c, st) < math.dist(free, st)):
+                            free = c
+                if free:
+                    break
+            if free is None:
+                return None
+            st = free
         entry = next((c for c in p.capsules if c["id"] == nid), None) or p.capsules[-1]
         nid = entry["id"]
         sm = self.index.get(nid)
@@ -731,6 +810,11 @@ class NPCManager:
             return None
         p.capsules.remove(entry)
         now = self.now()
+        # they come out awake - dazed and unsteady, but on their feet (not lying there as they were caught)
+        n.body.unconscious = False
+        n.body.consciousness = max(n.body.consciousness, 0.7)
+        n.sleeping = False
+        n.sitting = None
         caught = n.d.pop("capsule", None) or {}
         n.d["placed"] = {"t": now, "by": p.id, "how": "capsule", "from": caught.get("from")}   # someone put them here
         SIT.mark(n)
@@ -776,6 +860,7 @@ class NPCManager:
             if sm is not None:
                 sm["state"] = "dead"
                 sm["corpse"] = dict(npc.d["corpse"]) if npc.d.get("corpse") else None
+                self._note_loose(nid, (sm["corpse"] or {}).get("pos"))
             self.brains.pop(nid, None)
             self._write(npc.to_json())
             return
@@ -905,6 +990,8 @@ class NPCManager:
 
     def _update_npc(self, n, dt, gh, now):
         self._update_npc_inner(n, dt, gh, now)
+        if n.alive and n.d.get("collar") and n.d["collar"].get("hook"):
+            self._tether(n, dt)
         if n.alive and n.d.get("paused"):
             self._hold_meters(n)
 
@@ -2689,6 +2776,8 @@ class NPCManager:
             return self.s.send(conn, {"t": "notify", "kind": "info", "text": "Get closer."})
         col = n.d.get("collar")
         if col:
+            if col.get("hook"):
+                return self.collar_unhook(conn, n.id)         # chained to a wall: the chain comes back to the hand first
             if n.alive and col.get("by") == p.id and p.leash != n.id:
                 self._take_chain(n, conn)
                 return
@@ -2754,6 +2843,15 @@ class NPCManager:
         p = self.s.player
         now = self.now()
         col = n.d.pop("collar", None) or {}
+        if col.get("hook"):
+            hk = col.pop("hook")
+            item = hk.get("item")
+            if item:
+                item.pop("on", None)
+                left = p.inv.add(item)                     # the collar comes back to the player off the hook
+                if left:
+                    self.s.entities.drop(left, (p.pos[0], p.pos[1] + 1.0, p.pos[2]))
+            self.s.app.broadcast({"t": "fx", "kind": "collar_unhook", "id": n.id, "pos": hk["at"]})
         if p.leash == n.id:
             p.leash = None
         for it in p.inv.slots:
@@ -2853,6 +2951,108 @@ class NPCManager:
         if self.rng.random() < 0.7:
             self.say(n, self.rng.choice(["Ow!", "Stop pulling!", "Don't yank me about!", "Ngh-!", "Alright, alright!"]
                                         if not hot else ["Don't you dare!", "Try that again!", "Let GO!"]))
+
+    # -- the chain hooked to a wall ------------------------------------------------------------------------------
+    HOOK_FACES = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)]     # bottom, top, north, south, west, east
+
+    def collar_hook(self, conn, x, y, z, face):
+        """The collar's chain in hand, used on a block: the chain is fixed to a metal hook on that face, and the collar
+        (the item: collar and chain) stays there with it.  The person on it is held within the chain's reach of the
+        hook - otherwise they get on with what they can."""
+        p = self.s.player
+        n = self.active.get(p.leash) if p.leash else None
+        if n is None or not n.d.get("collar"):
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "You aren't holding anyone's chain."})
+        w = self.s.world
+        bid = w.get(x, y, z)
+        try:
+            face = int(face)
+        except (TypeError, ValueError):
+            return
+        if not bid or not B.SOLID[bid] or not (0 <= face < 6) or not self.s._reach_ok(x, y, z, 5.5):
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "Fix the chain to something solid within reach."})
+        nx, ny, nz = self.HOOK_FACES[face]
+        if w.get(x + nx, y + ny, z + nz) not in (0,) and not B.REPLACEABLE[w.get(x + nx, y + ny, z + nz) or 0]:
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "There's no room for a hook there."})
+        at = [round(x + 0.5 + nx * 0.56, 3), round(y + 0.5 + ny * 0.56, 3), round(z + 0.5 + nz * 0.56, 3)]
+        if math.hypot(at[0] - n.pos[0], at[2] - n.pos[2]) > COLLAR_LEN + 0.8:
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "The chain won't reach that far."})
+        # the collar item goes with the chain onto the hook
+        item = None
+        for i, it in enumerate(p.inv.slots):
+            if it and it.get("k") == "npc_collar" and it.get("on") == n.id:
+                item = it
+                p.inv.slots[i] = None
+                break
+        n.d["collar"]["hook"] = {"block": [x, y, z], "face": face, "at": at, "item": item or I.make("npc_collar", on=n.id)}
+        p.leash = None
+        br = self.brains.get(n.id)
+        if br and isinstance(br.current, A.Leashed):
+            br.finish(self, interrupted=True)
+        n.mind.feel("fear", 0.15, p.id, "chained to the wall", None, self.now())
+        self.say(n, self.rng.choice(["You can't leave me here like this!", "No - don't chain me up!", "Come back!", "Please, not like this..."]))
+        self.s.app.broadcast({"t": "fx", "kind": "collar_hook", "id": n.id, "pos": at})
+        self.s.send(conn, {"t": "leash", "id": None})
+        self.s.send(conn, {"t": "notify", "kind": "info", "text": "You fix the chain to the hook."})
+        self.s.push_inventory(conn)
+        SIT.mark(n)
+
+    def collar_unhook(self, conn, nid, drop=False):
+        """Take the chain back off its hook: the collar item back into the hotbar or pack and the chain in hand again
+        (drop=True: the hook's block is gone - the chain falls free and the item drops where the hook was)."""
+        p = self.s.player
+        n = self.active.get(nid)
+        col = (n.d.get("collar") if n is not None else None) or {}
+        hk = col.pop("hook", None)
+        if not hk:
+            return
+        item = hk.get("item") or I.make("npc_collar", on=nid)
+        item["on"] = nid
+        if drop:
+            self.s.entities.drop(item, (hk["at"][0], hk["at"][1], hk["at"][2]))
+            self.s.app.broadcast({"t": "fx", "kind": "collar_unhook", "id": nid, "pos": hk["at"]})
+            return
+        if conn is not None and math.dist(hk["at"], (p.pos[0], p.pos[1] + 1.4, p.pos[2])) > 6.0:
+            col["hook"] = hk
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "Get closer to the hook."})
+        left = p.inv.add(item)
+        if left:
+            self.s.entities.drop(left, (p.pos[0], p.pos[1] + 1.0, p.pos[2]))
+        if p.leash is None and n is not None and n.alive:
+            p.leash = nid
+            if conn is not None:
+                self.s.send(conn, {"t": "leash", "id": nid, "len": COLLAR_LEN})
+        self.s.app.broadcast({"t": "fx", "kind": "collar_unhook", "id": nid, "pos": hk["at"]})
+        if conn is not None:
+            self.s.send(conn, {"t": "notify", "kind": "info", "text": "You take the chain off the hook."})
+            self.s.push_inventory(conn)
+
+    def _tether(self, n, dt):
+        """Someone chained to a hook goes about whatever they can - within the chain's reach of it.  Past it, the
+        chain holds them (and a hook whose block is gone lets go)."""
+        hk = (n.d.get("collar") or {}).get("hook")
+        if not hk:
+            return
+        b = hk["block"]
+        if self.s.world.get(b[0], b[1], b[2]) in (0, None) and self.s.world.get_chunk(b[0] >> 4, b[2] >> 4) is not None:
+            self.collar_unhook(None, n.id, drop=True)
+            self.say(n, self.rng.choice(["It came loose!", "The hook's gone!"]))
+            return
+        at = hk["at"]
+        dx, dz = n.pos[0] - at[0], n.pos[2] - at[2]
+        d = math.hypot(dx, dz)
+        L = COLLAR_LEN
+        if d > L and d > 1e-6:
+            # back along the chain to its full length (with collisions, so never into a wall)
+            k = (d - L) / d
+            vel = [-dx * k / max(dt, 1e-3), 0.0, -dz * k / max(dt, 1e-3)]
+            np_, nv, og, hit = nav.move_entity(self.s.world, n.pos, vel, dt, gravity=False)
+            n.pos = np_
+            n.vel[0] = n.vel[2] = 0.0
+            n.tether_t = self.now()
+            if hit:
+                n.pos = [at[0] + dx / d * L, n.pos[1], at[2] + dz / d * L] if not nav.embedded(self.s.world, [at[0] + dx / d * L, n.pos[1], at[2] + dz / d * L]) else n.pos
+        n.tugging = d > L - 0.25
 
     def leash_holder(self, n):
         p = self.s.player
@@ -4192,7 +4392,8 @@ class NPCManager:
     def _bg_job(self, t, gdt):
         tid = t["id"]
         npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
-                and nid not in self.active and self.index[nid].get("state") != "capsule"]
+                and nid not in self.active and self.index[nid].get("state") != "capsule"
+                and not self.index[nid].get("resume") and not self.index[nid].get("pinned")]
         st = self.s.townreg.state.get(tid, {})
         stores = [{"key": e["key"], "store": e.get("store"), "owner": e.get("owner"), "kind": e.get("kind")}
                   for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
@@ -4210,8 +4411,8 @@ class NPCManager:
             if nid in self.active:
                 continue  # the active simulation owns this NPC now
             sm = self.index.get(nid)
-            if sm is None:
-                continue
+            if sm is None or sm.get("resume") or sm.get("pinned") or sm.get("state") == "capsule":
+                continue  # waiting to come back exactly as they were (or held where they are, or in a capsule)
             old_loc = dict(sm.get("loc") or {})
             sm.update(upd)
             new_loc = sm.get("loc") or {}
@@ -4293,6 +4494,11 @@ class NPCManager:
                 out[-1]["collar"] = 1
                 if self.s.player.leash == n.id:
                     out[-1]["leash"] = round(getattr(n, "leash_res", 0.3), 2)     # how hard they pull against it
+                hk = n.d["collar"].get("hook")
+                if hk:
+                    out[-1]["hook"] = list(hk["at"]) + [hk["face"]] + list(hk["block"])   # the chain runs from here, not a hand
+                    if getattr(n, "tugging", False) and not out[-1]["pose"] and n.anim in ("walk", "idle"):
+                        out[-1]["pose"] = "dragged"                              # straining at the end of the chain
             if getattr(n, "preg", 0.0) > 0.0 and n.alive:
                 out[-1]["preg"] = round(n.preg, 3)
                 if n.preg > 0.55 and not out[-1]["pose"] and n.anim in ("idle", "talk") and not n.sitting:

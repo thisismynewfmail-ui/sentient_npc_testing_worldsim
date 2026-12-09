@@ -247,8 +247,8 @@ class CreatureManager:
             return
         p = s.player
         rng = self.rng
-        # graveyards and crypts near the player call up the dead
-        for t in s.towns:
+        # graveyards and crypts near the player call up the dead (only with the setting on: off by default)
+        for t in (s.towns if getattr(s, "grave_zombies", False) else ()):
             if math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]) > 140:
                 continue
             for e in s.townreg.buildings.get(t["id"], []):

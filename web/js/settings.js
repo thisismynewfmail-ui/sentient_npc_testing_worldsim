@@ -131,6 +131,7 @@ export class SettingsWindow {
     el.appendChild(this.row('Ageing', this.check('gameplay.aging'), 'Off: children still grow up, adults stop ageing at 25'));
     el.appendChild(this.row('Bright Night', this.check('gameplay.bright_night'), 'Nights stay light enough to see'));
     el.appendChild(this.row('Time speed', this.range('gameplay.time_scale', 0.1, 20, 0.1, (v) => '×' + (+v).toFixed(1)), 'One day lasts 20 minutes at ×1'));
+    el.appendChild(this.row('The dead rise from graves', this.check('gameplay.grave_zombies'), 'At night, risen dead and skeletons climb out of graveyards and crypts near you (off by default)'));
     el.appendChild(h('h3', {}, 'Seasons'));
     el.appendChild(this.row('Current season', this.select('gameplay.season', [[null, 'Follow the calendar'], ...SEASONS.map((s, i) => [i, titleCase(s)])]), 'Jump straight to a season'));
     el.appendChild(this.row('Pause on season', this.select('gameplay.season_lock', [[null, 'Seasons change normally'], ...SEASONS.map((s, i) => [i, 'Stay in ' + titleCase(s)])]), 'Freeze the world in one season'));

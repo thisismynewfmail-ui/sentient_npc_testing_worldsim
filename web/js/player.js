@@ -346,6 +346,17 @@ export class Player {
       }
       const t = this.target;
       const sneaking = this.crouch;
+      if (t) {
+        // the collar chain: right-click (or E) the block a chain is hooked to to take it back; with the chain in hand,
+        // right-click a block to fix it to a hook there
+        const hooked = g.hookOn && g.hookOn(t.x, t.y, t.z);
+        if (hooked) { g.link.send({ t: 'collar_unhook', id: hooked }); this.swing = 0.4; return; }
+        if (pressedUse && !onlyInteract && held && held.k === 'npc_collar' && g.leash) {
+          g.link.send({ t: 'collar_hook', x: t.x, y: t.y, z: t.z, face: t.face });
+          this.swing = 0.5;
+          return;
+        }
+      }
       if (t && sneaking && pressedUse && !onlyInteract && !(hd && hd.block)) {
         // crouch + use on a door: lock or unlock it (a locked door is a wall to anyone without the key)
         const tb = g.reg.blocks[t.id];

@@ -174,6 +174,10 @@ function colorParam(p, fallback) {
 }
 
 P.stone = (t) => stoneLike(t, C('#7d7d80'), { cracks: 1 });
+// the waypoint: dark dressed stone with a glowing blue rune
+P.waypoint_top = (t) => { stoneLike(t, C('#4e5360'), { amt: 0.06 }); t.circle(8, 8, 6, C('#3f9cff'), false); t.circle(8, 8, 3, C('#a6dcff'), false); t.px(8, 8, C('#e8f6ff')); t.px(7, 7, C('#e8f6ff')); t.border(C('#2e323c')); return t; };
+P.waypoint_side = (t) => { stoneLike(t, C('#4e5360'), { amt: 0.06 }); t.vline(7, 3, 12, C('#3f9cff')); t.vline(8, 3, 12, C('#a6dcff')); t.hline(5, 10, 6, C('#3f9cff')); t.hline(5, 10, 9, C('#3f9cff')); t.border(C('#2e323c')); return t; };
+P.waypoint_bottom = (t) => { stoneLike(t, C('#43474f'), { amt: 0.08 }); t.border(C('#2e323c')); return t; };
 P.deepslate = (t) => { stoneLike(t, C('#4a4a52'), { amt: 0.08 }); for (let y = 0; y < S; y += 3) t.hline(0, 15, y, shade(C('#4a4a52'), 0.8), 255); return t; };
 P.bedrock = (t) => stoneLike(t, C('#3a3a3e'), { amt: 0.35, blot: 10 });
 P.cobblestone = (t) => cobble(t, C('#848484'), C('#4a4a4a'));
