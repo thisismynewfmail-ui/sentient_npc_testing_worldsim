@@ -69,6 +69,15 @@ blame, since when, tries, hope - see npc-mind.md); `d["placed"]`; `d["collar"]` 
 were doing before); `d["lkp"]` (where they last saw people). The player keeps `leash` (whose chain is in hand)
 and `kit` (the starter-kit version: a world from before the NPC Collar gets one in slot 8 on load).
 
+### Coming back after a load
+
+`NPCManager.restore` marks everyone who was in the world at save time `resume` (`resume_ids`). The activation pass
+wakes them first, wherever they are, and `_bg_job` / `_merge_bg` leave them alone until then (the flag is dropped
+once they are active, or if the player goes beyond `RELEASE_RADIUS` of them). People and bodies away from their
+own town are kept in `loose` and woken by their own position (the pass otherwise only looks through towns near
+the player). `sm["pinned"]` (held: collared, or shut in and aware of it) keeps the background simulation off
+someone entirely while the player is away.
+
 ## Capsules
 
 `player.json` keeps `gamemode` and the canister (`capsules`: id, name, appearance). A person in a capsule has
