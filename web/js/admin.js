@@ -228,6 +228,18 @@ export class Admin {
       b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '6px', alignItems: 'center' } },
         h('label', {}, preg, ' Pregnant'), h('span', { style: { marginLeft: '12px' } }, 'Stage '), stage, lbl));
     }
+    // what they make of their situation: on a chain, held captive (how sure, how frantic, how much hope is left)
+    const cap = d.captive;
+    if (d.collar || (cap && (cap.b || 0) > 0.05)) {
+      const bits = [];
+      if (d.collar) bits.push('Wearing the NPC Collar');
+      if (cap && (cap.b || 0) > 0.05) {
+        bits.push(`Believes they are ${cap.kind === 'trapped' ? 'trapped' : 'held captive'}: ${Math.round(cap.b * 100)}%`);
+        bits.push(`frantic ${Math.round((cap.frantic || 0) * 100)}%`, `hope ${Math.round((cap.hope ?? 1) * 100)}%`);
+        if (cap.tries) bits.push(`${Math.round(cap.tries)} tries to get out`);
+      }
+      b.appendChild(h('div', { class: 'row muted', style: { flexWrap: 'wrap', marginTop: '6px', color: '#ffb48a' } }, bits.join(' · ')));
+    }
     b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '6px' } },
       h('button', { class: 'btn small', onclick: () => send('heal') }, 'Heal'), h('button', { class: 'btn small', onclick: () => send('teleport_player') }, 'Bring to me'),
       h('button', { class: 'btn small', onclick: () => { const e = g.entities.map.get(d.id); if (e && e.pos) this.focus.set(e.pos[0], e.pos[1] + 1, e.pos[2]); } }, 'Focus'),

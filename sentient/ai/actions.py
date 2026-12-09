@@ -2470,6 +2470,17 @@ class Leashed(Action):
         sx = sz = 0.0
         if mode == "panic" and drag < 0.5:
             sx, sz = -uz * self.side * 1.1, ux * self.side * 1.1          # jerking sideways against it
+        # a yank on the chain: jerked toward whoever holds it for a moment, off balance
+        tug = getattr(npc, "tug", None)
+        tk = 0.0
+        if tug is not None:
+            age = ctx.now() - tug["t"]
+            if age < 0.45 and d > 1.3:
+                tk = tug["pull"] * 3.6 * (1.0 - age / 0.45)      # a step or two, off balance
+                sx += tug["dir"][0] * tk
+                sz += tug["dir"][1] * tk
+            else:
+                npc.tug = None
         npc.vel[0] = ux * (want + drag) + sx
         npc.vel[2] = uz * (want + drag) + sz
         np_, nv, og, hit = nav.move_entity(ctx.world, npc.pos, npc.vel, dt)
@@ -2497,7 +2508,9 @@ class Leashed(Action):
         if d > 0.3:
             npc.yaw = math.atan2(-dx, -dz)      # always facing whoever holds the chain
         sp = math.hypot(npc.vel[0], npc.vel[2])
-        if drag > 0.4 and mode in ("resist", "panic", "fight"):
+        if tk > 0.5:
+            npc.anim, npc.pose = "dizzy", "dragged"       # stumbling forward from the yank
+        elif drag > 0.4 and mode in ("resist", "panic", "fight"):
             npc.anim, npc.pose = "walk", "dragged"        # leaning back against the pull, hands on the chain
         elif mode == "panic":
             npc.anim, npc.pose = ("walk" if sp > 0.4 else "idle"), "collar_tug"

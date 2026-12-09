@@ -293,6 +293,9 @@ export class Game extends Emitter {
         const loud = Math.max(0.08, 1 - d / 48) * (m.kind === 'block_hit' ? 1.6 : 1.2);
         if (m.kind === 'block_hit') this.audio.hit(m.mat, loud); else this.audio.breakBlock(m.mat, loud);
       }
+    } else if (m.kind === 'collar_tug') {
+      const c = this.chains && this.chains.get(m.id);
+      if (c && c.tug && !(this.leash && this.leash.id === m.id)) c.tug();     // (your own yank already moved it)
     } else if (m.kind === 'collar') {
       // the collar snapping shut (or opening): a heavy metallic clack
       this.audio.chain(1.0, true);

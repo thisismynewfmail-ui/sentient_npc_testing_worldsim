@@ -12,9 +12,15 @@ Run from the repository root with Python 3.11+ (and Node.js for the collision te
 | `python tests/test_creative.py [seed]` | ~20 s | creative mode holds the player's meters full, J catches a person in a capsule (gone from the world, not simulated, kept through a reload), J sets them down dazed, the canister holds six, survival lets the meters run again |
 | `python tests/test_buildings.py` | ~30 s | every plot of every town is built and every door, bed, seat, counter, chest and station is reachable with the NPC movement rules |
 | `python tests/test_stores.py` | ~20 s | profession blocks make stores, can only be used standing beside them, rooms built from scratch become stores, stores survive a reload |
+| `python tests/test_persistence.py [seed]` | ~15 s | everyone near is back at their exact spot after a reload (a sleeper still asleep in bed, someone moved with a capsule where they were put), far-off people keep their exact spot in the index, money, feelings, memories, clothes, pockets and needs survive, release and re-activation round-trip, and towns save their projects |
+| `python tests/test_npc_states.py [seed]` | ~50 s | the dead fall, can't be talked to, grey and are gone after eight days (through a reload); God-mode NPCs never faint or drop below 1 point and heal a point a second; no seeing through walls or behind your back; pregnancy (never for a child) slows a woman and ends in a birth; no hunger/thirst holds only those meters; someone in their underwear in public feels it at once and onlookers react |
+| `python tests/test_captivity.py [seed]` | ~50 s | door locks (player and path planner); someone locked in finds out, believes it, sharpens up, is heard, kicks the door in, escapes and means to report it; someone in a sealed box searches, calls (heard outside), loses hope, keeps their belief through a reload and gets out when a wall opens; strangers set down together dressed alike catch on and make off; routine checks are cheap |
+| `python tests/test_collar.py [seed]` | ~15 s | the collar in slot 8, never on a child, on and off with the chain in hand, a yank, dragging (never past the chain, round corners), onlookers, a reload, reactions of their own, a dropped chain picked up again |
 | `python tests/test_collision.py` | ~5 s | the browser and the server collide identically for every block, orientation and neighbour combination |
 
-Run them all before a commit that touches the simulation.
+Run them all before a commit that touches the simulation. Several are stochastic (people make their own
+choices); run a failing one again before chasing it, and make a check robust rather than lucky (wait for the
+spot to clear, sample a peak over a run instead of one moment, set the time of day you need).
 
 ## Writing a test
 

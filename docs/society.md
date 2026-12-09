@@ -36,6 +36,7 @@ the original content (`core`), never "X told me Y told me...".
 ## Crime and the law
 
 * `NPCManager.witness(pos, crime, culprit, victim)` - everyone awake within 24 m who can actually see the spot
+  (in their view cone and line of sight - or right beside it, within 3.5 m, whichever way they face)
   feels fear or anger and calls `society.witnessed`, which stores the memory and, for people with enough sense
   of duty, a `report` intention. A guard who sees it acts at once (fights the culprit; a player gets a fine).
   The player's reputation in town drops only as far as people actually saw it.
@@ -46,6 +47,15 @@ the original content (`core`), never "X told me Y told me...".
 * `Pursue` - the guard goes after the culprit and `confront`s them (an arrest and a fight for an NPC, a
   demand to pay the fine for the player).
 * Guards also patrol (`Patrol` while on duty), run toward screams and fights, and fight dangerous animals.
+
+* Kidnapping: collaring someone (`collar_on`), leading them about on the chain in sight of others
+  (`_saw_collared`: once per person seen, guards act), and - from the victim - being locked in, set down
+  somewhere against their will or kept on a chain all become `kidnapping` reports (fine 150; reputation tag
+  `kidnapper`). Someone who escapes or is let go means to report it themselves (`situation._freed`,
+  `collar_off`). People who hear calls for help (`help` noises) remember who called (`help_heard`); guards
+  run toward them like a scream, and the dutiful, kind or brave may break the person out (`Brain._rescue`).
+* Public indecency: a stickler (lawful or pious) who sees someone practically naked in public reports it
+  (`report_indecency`, fine 10).
 
 There is no spawning and no shortcut: if nobody saw it and nobody told, nobody knows.
 

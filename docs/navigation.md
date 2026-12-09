@@ -40,6 +40,19 @@ doors ahead (and the one it stands in), closes them behind (never on someone in 
 low ceilings, climbs ladders, swims, and hops (8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
 means `stuck`; actions then re-plan a few times before giving up.
 
+## Locked doors
+
+Door meta bit 5 (`blocks.DOOR_LOCKED`, 32) on both halves locks a door (bit 3 is the hinge side - the client's
+`shapes.js` uses it). The player toggles it with crouch + use (`Interact._lock_door`, which shuts the door
+first and does a double door's partner too); a locked door won't open for the player until unlocked.
+`PathSearch` treats a locked door cell as a wall unless the cost function carries a key that opens it
+(`cost_fn.keys(x, y, z)` - `NPCManager.path_cost` attaches `has_key`: the person's own home's and workplace's
+doors). The `Mover` lets a key holder through (unlocks, opens, and locks again behind them via `relock`); for
+anyone else a door locked since the way was planned stops them at once (`locked`, `"stuck"`) and
+`nav.door_rattled` tells the NPC manager (a rattling handle others can hear; the situation is looked at
+again). Locks and block changes by the player, NPCs or builders invalidate enclosure checks near them (see
+npc-mind.md, "Situation and captivity").
+
 ## Adding a block shape
 
 1. `sentient/world/blocks.py`: `collision_boxes(bid, meta, neighbor)` for the new shape, and `top_height` if

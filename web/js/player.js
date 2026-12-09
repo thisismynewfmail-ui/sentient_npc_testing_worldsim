@@ -282,6 +282,20 @@ export class Player {
     const hd = held ? g.reg.items[held.k] : null;
     const weapon = hd && hd.weapon;
     const ranged = weapon && (weapon.skill === 'firearm' || weapon.skill === 'bow');
+    // ---- the collar chain in hand: the attack button yanks it (instead of a punch or breaking a block)
+    if (held && held.k === 'npc_collar' && g.leash && input.wasPressed('attack')) {
+      if (this.cooldown <= 0) {
+        this.cooldown = 0.9;
+        this.swing = 0.8;
+        g.link.send({ t: 'collar_tug' });
+        const c = g.chains && g.chains.get(g.leash.id);
+        if (c && c.tug) c.tug();
+        g.audio && g.audio.chain && g.audio.chain(1.0, true);
+      }
+      this._stopBreak();
+      return;
+    }
+    if (held && held.k === 'npc_collar' && g.leash && input.isDown('attack')) { this._stopBreak(); return; }
     // ---- attack / break
     if (input.isDown('attack')) {
       if (this.targetEnt && this.targetEnt.last.type !== 'item') {

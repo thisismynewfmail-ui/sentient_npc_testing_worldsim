@@ -374,6 +374,11 @@ class Session:
             return
         self.npcs.collar_toggle(conn, msg.get("id"))
 
+    def _m_collar_tug(self, conn, msg):
+        """A sharp yank on the collar chain (the attack button with it in hand)."""
+        if self.player.body.alive:
+            self.npcs.collar_tug()
+
     # ------------------------------------------------------------------ creative mode (F4) and capsules (J)
     def _m_creative(self, conn, msg):
         p = self.player

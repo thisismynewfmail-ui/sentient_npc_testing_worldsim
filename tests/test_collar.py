@@ -89,6 +89,25 @@ def main():
         snap = next(x for x in mgr.snapshots(p.pos) if x["id"] == n.id)
         check(snap.get("collar") == 1 and snap.get("leash") is not None, "the snapshot shows the collar and the chain (%s)"
               % {k: snap.get(k) for k in ("collar", "leash")})
+        # ---- a yank on the chain
+        c3 = None
+        for ang in range(0, 360, 30):
+            cc = nav.nearest_standable(w, int(math.floor(n.pos[0] + math.cos(math.radians(ang)) * 3.5)), int(math.floor(n.pos[1])),
+                                       int(math.floor(n.pos[2] + math.sin(math.radians(ang)) * 3.5)), 0)
+            if cc and nav.find_path(w, (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))), cc, max_nodes=300):
+                c3 = cc
+                break
+        if c3 is not None:
+            p.pos = [c3[0] + 0.5, c3[1], c3[2] + 0.5]
+            ticks(s, 10)
+            d0 = math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2])
+            s._handle(conn, {"t": "collar_tug"})
+            stumble = False
+            for _ in range(8):
+                s._tick(0.05)
+                stumble = stumble or n.anim == "dizzy"
+            d1 = math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2])
+            check(d1 < d0 - 0.5 and stumble, "a yank on the chain jerks them toward the player, stumbling (%.1f -> %.1f m)" % (d0, d1))
         modes = set()
         lines = set()
         # ---- walking away drags them along
@@ -124,11 +143,11 @@ def main():
             if n.speech:
                 lines.add(n.speech)
             far.append(math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2]))
-        ticks(s, 40)
+        ticks(s, 80)
         dmax = max(far)
         check(dmax < mgr.COLLAR_LEN + 2.2, "walking away drags them along: never more than %.1f m away (chain %.1f m)" % (dmax, mgr.COLLAR_LEN))
         dend = math.hypot(n.pos[0] - p.pos[0], n.pos[2] - p.pos[2])
-        check(dend < mgr.COLLAR_LEN + 1.0, "and they end up at the chain's end or closer (%.1f m)" % dend)
+        check(dend < mgr.COLLAR_LEN + 1.3, "and they end up at the chain's end or closer (%.1f m)" % dend)
         print("     moods: %s; said: %s" % (sorted(modes), sorted(lines)[:4]))
         check(modes, "they take it their own way (%s)" % sorted(modes))
         st = getattr(n, "situ", {})

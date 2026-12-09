@@ -55,6 +55,20 @@ Two rules keep the game thread (which holds `session.lock` while it ticks) from 
 On exit `main.py` saves, flushes, stops the HTTP server and leaves with `os._exit(0)`, so a busy worker
 process can't keep the window open.
 
+## People in the world keep their place
+
+`NPCManager.sync_record` keeps each person's record and index entry in step - exact position (`pos`,
+`pos_valid`), where they are (`loc`) and what they are doing (`ctx`: asleep, seated, the action and its
+anchor, facing) - on every save, when they go to the background, and every half minute of play. Activation puts
+them back exactly where they were (`activate`: snapped to standable ground only if they would be stuck in a
+block) and `_resume` picks the activity up again (back in bed asleep, at work, on the chain...). The
+background simulation invalidates the exact spot only when it really moves someone somewhere else.
+
+Also kept with a person: a body (`d["corpse"]`, in the index too) until it is gone; `d["captive"]` (belief,
+blame, since when, tries, hope - see npc-mind.md); `d["placed"]`; `d["collar"]` (by whom, when, and what they
+were doing before); `d["lkp"]` (where they last saw people). The player keeps `leash` (whose chain is in hand)
+and `kit` (the starter-kit version: a world from before the NPC Collar gets one in slot 8 on load).
+
 ## Capsules
 
 `player.json` keeps `gamemode` and the canister (`capsules`: id, name, appearance). A person in a capsule has
@@ -70,3 +84,6 @@ anyone no longer in the canister back into their life and drops entries for peop
 * New wardrobe sets or person data: create them lazily the first time they are needed (nightwear is made on
   a person's first night if their wardrobe has none).
 * If a format really must change, bump `VERSION` and convert on load.
+* The writer never fails a whole file for one bad value: anything that isn't JSON (a runtime object left in a
+  dict) is skipped with a warning (`writer._fallback`) - but keep runtime objects out of saved dicts anyway
+  (towns cache blueprints outside the project records for this reason).

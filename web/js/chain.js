@@ -52,6 +52,19 @@ export class Chain {
     this.rattleT = 0;
   }
 
+  // a sharp yank from the hand: the links nearest the hand jump back toward it and the wave runs down the chain
+  tug() {
+    if (!this.ready || this.free) return;
+    const p = this.p, q = this.q, n = this.n;
+    const hx = p[0], hy = p[1], hz = p[2];
+    for (let i = 1; i < n; i++) {
+      const k = i * 3, f = Math.pow(1 - i / n, 1.6) * 0.16;
+      const dx = hx - p[k], dy = hy - p[k + 1], dz = hz - p[k + 2];
+      const d = Math.hypot(dx, dy, dz) || 1;
+      q[k] -= dx / d * f; q[k + 1] -= dy / d * f - f * 0.25; q[k + 2] -= dz / d * f;    // a velocity toward the hand (and a little up)
+    }
+  }
+
   dispose() {
     this.scene.remove(this.mesh);
     this.mesh.geometry.dispose();

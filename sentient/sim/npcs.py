@@ -2826,6 +2826,34 @@ class NPCManager:
         except TypeError:
             return False
 
+    def collar_tug(self):
+        """The player yanks the chain: whoever is on it is jerked toward them and stumbles - and takes it as they
+        are (fear in the timid, fury in the proud, the fierce yank back)."""
+        p = self.s.player
+        n = self.active.get(p.leash) if p.leash else None
+        if n is None or not n.alive or not n.d.get("collar"):
+            return
+        now = self.now()
+        if now - getattr(n, "tug_t", -1e9) < 0.8:
+            return
+        n.tug_t = now
+        d = math.hypot(p.pos[0] - n.pos[0], p.pos[2] - n.pos[2])
+        if d < 1.2:
+            return
+        n.tug = {"t": now, "dir": [(p.pos[0] - n.pos[0]) / d, (p.pos[2] - n.pos[2]) / d], "pull": min(2.2, 0.6 + max(0.0, d - 1.5) * 0.6)}
+        self.hear_noise(n.pos, 0.3, "chain", p.id)
+        self.s.app.broadcast({"t": "fx", "kind": "collar_tug", "id": n.id})
+        m = n.mind
+        t = n.tags
+        hot = t.get("proud", 0) + t.get("aggressive", 0) + t.get("rebellious", 0) > 0.7
+        m.feel("anger" if hot else "fear", 0.15 + (0.1 if hot else 0.0), p.id, "they yanked the chain", None, now)
+        m.adjust(p.id, like=-0.06, trust=-0.04)
+        if getattr(n, "watched", 0.0) > 0.25:
+            m.approach("embarrassment", 0.5, 0.2, None, "yanked about on a chain in front of people", None, now)
+        if self.rng.random() < 0.7:
+            self.say(n, self.rng.choice(["Ow!", "Stop pulling!", "Don't yank me about!", "Ngh-!", "Alright, alright!"]
+                                        if not hot else ["Don't you dare!", "Try that again!", "Let GO!"]))
+
     def leash_holder(self, n):
         p = self.s.player
         return p.id if (p.leash == n.id and n.d.get("collar")) else None
