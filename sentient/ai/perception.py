@@ -28,8 +28,9 @@ SEE_THROUGH = set(b["id"] for b in B.BLOCKS if not b["opaque"]) | {0}
 LIGHT_BLOCKS = set(b["id"] for b in B.BLOCKS if b["light"] > 0)
 
 
-def raycast_visibility(world, a, b, max_steps=96):
-    """1.0 = clear line of sight, 0 = blocked.  Foliage attenuates multiplicatively."""
+def raycast_visibility(world, a, b, max_steps=None):
+    """1.0 = clear line of sight, 0 = blocked.  Foliage attenuates multiplicatively.  The whole way is traced:
+    (a fixed step budget used to stop short on long rays and report them clear - sight through walls at range)."""
     x0, y0, z0 = a
     x1, y1, z1 = b
     dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
@@ -51,7 +52,10 @@ def raycast_visibility(world, a, b, max_steps=96):
     ty = ((iy + (1 if dy > 0 else 0)) - y0) / dy if dy else 1e30
     tz = ((iz + (1 if dz > 0 else 0)) - z0) / dz if dz else 1e30
     vis = 1.0
-    for _ in range(max_steps):
+    steps = abs(ex - ix) + abs(ey - iy) + abs(ez - iz) + 2
+    if max_steps is not None:
+        steps = min(steps, max_steps)
+    for _ in range(min(steps, 1200)):
         if (ix, iy, iz) == (ex, ey, ez):
             return vis
         if tx < ty and tx < tz:
@@ -83,7 +87,7 @@ def raycast_visibility(world, a, b, max_steps=96):
                 vis *= 0.75
             continue
         return 0.0
-    return vis
+    return 0.0                    # never got there: no line of sight
 
 
 def light_at(world, pos, daylight, cache=None):

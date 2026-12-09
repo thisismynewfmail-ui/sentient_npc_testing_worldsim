@@ -14,6 +14,8 @@ Files: `sentient/life/npc.py` (the person), `life/body.py`, `life/mind.py`, `lif
    system). Percepts land in `n.percepts`; `appraise_sight` turns them into feelings. `_watched` works out
    how watched they feel (see "Being watched" below) and the self-awareness check turns being seen
    underdressed into shame. Then:
+   * `situation.update` reads their situation (shut in? held? among others dressed alike? cornered?) - see
+     "Situation and captivity" below;
    * `_unstick` frees a body found inside a block;
    * `society.update_company` runs the company meter;
    * every 2.5 s `society.observe` updates the map of places and where people were last seen.
@@ -128,6 +130,24 @@ Modesty runs on it: shame and embarrassment rise with `watched` (anyone looking,
 staring at the hiding place. Unobserved, an underdressed person feels only a little uneasy. The F10 overlay
 shows it as `AWARE nn% seen by ...` (and `SEES YOU` for their awareness of the player).
 
+Sight (`_perceive`): the view cone follows where the **head** is turned (`_view_yaw`: at someone, at a noise,
+or just looking about - never more than ~80 degrees off the body), and every check is a full line of sight
+(`perception.raycast_visibility`, which reports "blocked" when the ray can't reach): nobody sees through a
+wall or behind their back. In open ground the player and animals are seen up to `SIGHT_FAR` (90 m) in good
+light, other people to `SIGHT_NEAR` (48 m). What they saw or heard last is kept in `n.d["lkp"]`
+(`known_pos(n, id, max_age)`: the live position only while in view or within arm's reach, else where they
+were last seen or heard), and `n.seen_last` keeps when each person was last *seen* (hearing them doesn't
+count) - anyone within 2.2 m is felt and glimpsed whichever way the person faces. Gazes, pursuits, fights and
+flight all aim at the known position, not the true one.
+
+Being underdressed: `clothing.modesty_state` counts the private regions covered by nothing but underwear
+(briefs, or a bra or chest wrap alone) as mostly bare, so someone in their underwear in the street is "not
+properly dressed" (about 0.5) or "practically naked" (0.7) - an undershirt over trousers is ordinary dress.
+Onlookers react through `appraise_exposed` (surprise, embarrassment, disgust or anger by persona, worry from
+the kind, a laugh from the cheeky; `ReactTo`, `OfferClothes`, a report from sticklers), and the underdressed
+look for clothes anywhere they know of (`clothes_source`: lying about, a friend right there, a clothier, home)
+- a clothier sells them what actually covers them, a top and trousers in one visit if need be.
+
 ## Hiding, getting dressed, and ignoring the player
 
 * `PutOn` - underdressed with clothes in their pockets: they put them on where they stand, before anything
@@ -158,12 +178,78 @@ listed in `player.capsules`. Set down again (`release_capsule`) they come out `D
 `uncanny` memory of being pulled into the dark. `check_capsules` keeps the canister and the index in step on
 join.
 
+## Situation and captivity (`ai/situation.py`)
+
+Every active person's situation is read with each look around (`situation.update`):
+
+* **Enclosure** - a bounded flood fill (`Situations.start`, a `PathSearch` toward nowhere with `CAP` nodes)
+  over the cells the path planner walks, with every door they can open (a locked door is a wall unless
+  `has_key`). Running dry before `CAP` means they are shut in: a `Region` with its cells, size, locked doors,
+  windows, open sky (a pit) and `breaches` - thin places in its walls that lead somewhere, with the time it
+  takes to get through them by hand (`HAND`: glass, earth, wood...) or with a tool they carry (`TOOL_K`).
+  Regions are shared by everyone inside and forgotten when a block near them changes
+  (`NPCManager._situ_block`, `on_lock`). Fills run from their own per-tick budget (`SITU_BUDGET`), routinely
+  every ~45 s and at once after anything that may have changed it (set down, a door rattled, a lock, a wall).
+* **Cues** (`_appraise`) - shut in (more for a small space, more again for a locked door), the time it has gone
+  on, being set down by someone (`n.d["placed"]`, from a capsule or the admin hand), a collar, a strange place
+  far from home, the dark, others in the same boat saying it out loud (`alarm`), and **fellows**: two or more
+  strangers right by them, seen lately, dressed exactly as they are (same garments, colours and pattern) or as
+  bare - not their family, their household at home or their workmates at work.
+* **Belief** `cap["b"]` (in `n.d["captive"]`, saved) rises toward the cues - faster for the anxious and
+  suspicious - and fades slowly; `kind` is `captive` (someone to blame: `by`) or `trapped`; being shut in at
+  home or at work without a lock counts for little. **Frantic** (belief with fear and nerves, failed tries, a
+  small or dark space, against calm and courage) and **hope** (falls with every try that fails and with time)
+  follow. While it lasts: fear, anxiety, anger at the captor, sadness as hope goes; a wider eye, keener ears
+  and quicker looks (`perceive_mod`); ordinary life on hold (`life_on_hold` scales work, errands, visits and
+  leisure down). The moment it dawns on them they say so (`LINES`), remember it and blame the captor; the
+  moment they are out (`got_out`) they shout it, feel relief, remember it and mean to report the kidnapping.
+* **What they do** (`Brain._captive`): `Escape` (search: try every locked door - pounding, shouting through it -
+  look out of the windows, feel along the far walls; away: home, or well away from the captor), `BreakOut`
+  (kick a door in, smash a window, pound through a thin wall; several people at one spot add up;
+  `block_damage`), `CallForHelp` (heard far off as `help`), `Plead` (beg, demand, bargain or reason, by
+  persona: `plead_style`), `Cower` (into the corner farthest from the threat; hugging themselves when there is
+  none), despair (`Emote`), and following a fellow who leads (`escape_leader`). What was just tried counts for
+  less for a while, so they vary it. Cornered (`st["cornered"]`: danger close and nowhere to run, or a `Flee`
+  that failed) the brave fight and the rest cower. Others who hear calls for help (`help_heard`) or see someone
+  shut in come and break them out when duty, kindness or courage is enough (`Brain._rescue`,
+  `rescue_target`).
+
+The F10 overlay shows `HELD nn% FRANTIC nn% HOPE nn%`, the size of the space and `LOCKED`, `ALIKE n`,
+`CORNERED`; the F6 panel shows the same in a line.
+
+## The NPC Collar and the chain (`NPCManager.collar_*`, `actions.Leashed`)
+
+`collar_toggle` puts it on a grown-up (never under 18) and puts the chain in the player's hand (`p.leash`), or
+takes it off (or picks a dropped chain up again). On: `n.d["collar"] = {by, t, prev}` (`prev` is what they were
+doing), a memory, fear and anger by temperament, a crime witnessed (`witness`, kidnapping), and the
+non-interruptible `Leashed` action. In it their mood (`leash_mood`) - comply, plead, resist, panic, fight -
+changes as they tire, as time goes on and with how they feel; past `COLLAR_LEN` the chain drags them along it
+(harder for those who come, softer for those who fight it), round corners and back through doorways by a path
+when they are caught on something (`route`, never a detour the chain couldn't take); a yank (`collar_tug`)
+jerks them a step or two toward the player. Lines by mode (`leash_line`), humiliation when watched, and
+onlookers who see someone on a chain take it as a kidnapping (`_saw_collared`; guards act). `_leash_step`
+drops the chain if the two end up far apart (the collar stays on; the chain trails behind them). Off
+(`collar_off`): a memory, relief, an intention to report it, and a reaction of their own (`flee`, `rage`,
+`relief`, `cold`); the calm ones go back to what they were doing (`_restore_activity`). Everything is saved
+(`n.d["collar"]`, `player.leash`) and picked up after a reload.
+
 ## Pausing an NPC's meters (admin)
 
 The admin panel's **Pause meters** box (next to God mode) sets `n.d["paused"]`: `NPCManager._hold_meters`
 then stops time wearing that person's meters down - hunger, thirst, bladder, energy, hygiene, the
 psychological needs, the company meter - while still letting them get better (eating, drinking, sleep, a good
 talk). It is not God mode: no protection, no healing, no feelings about it (they don't know).
+
+The other F6 switches: **God mode** for an NPC (`body.immortal`) - they are hurt like anyone but never faint,
+never drop below 1 point in any part, and heal 1 point a second (`Body._immortal_tick`, `_immortal_floor`);
+**No hunger/thirst** (`n.d["no_food"]`) - only those two meters are held at nothing, everything else runs; and
+for a grown woman **Pregnant** with a stage (`op: pregnancy`: `body.pregnant = {father, t0, due}` set back by
+the stage) - `n.preg` 0..1 drives the belly on the model (from about the fourth month), a slower walk late on,
+a hand resting on the belly, and the birth at term (with an unknown father, a stranger's genes).
+
+The dead are dead: `_death` takes the brain away, the body stays where it fell (`d["corpse"]`, also in the
+index), can't be talked to, greys over `CORPSE_GREY` game days (`rot`, the `uRot` uniform on the client) and is
+gone after `CORPSE_GONE`.
 
 ## Persona tags
 

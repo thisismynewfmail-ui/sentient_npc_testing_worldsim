@@ -13,6 +13,7 @@ import { Debug } from './debug.js';
 import { MapWindow } from './map.js';
 import { Audio } from './audio.js';
 import { SettingsWindow } from './settings.js';
+import { Chain } from './chain.js';
 
 export class Game extends Emitter {
   constructor(boot) {
@@ -96,8 +97,9 @@ export class Game extends Emitter {
       () => this.ui.show(false),
       () => this.link.close(),
       () => this.entities.clear(),
+      () => { for (const c of (this.chains || new Map()).values()) c.dispose(); this.chains = new Map(); this.leash = null; },
       () => this.world.dispose(),
-      () => this.debug.disable(),
+      () => this.debug.shutdown(),
       () => this.admin.disable(true),
       () => { for (const off of this._offs || []) off(); this._offs = []; },
     ];
@@ -140,15 +142,25 @@ export class Game extends Emitter {
       this.player.setOutfitColor(this.inv.outfit);
       for (const k of ['inventory', 'container', 'station', 'shop']) { const w = this.ui.find(k); if (w && w.obj) w.obj.refresh(); }
     });
+    // the NPC Collar: whose chain is in your hand (null: none)
+    on('leash', (m) => { this.leash = m.id ? { id: m.id, len: m.len || 4.2 } : null; });
     on('capsules', (m) => {
+      const before = (this.capsules || []).map((c) => c.id);
       this.capsules = m.list || [];
       if (m.creative !== undefined) this.creative = !!m.creative;
-      this.ui.updateCanister(this.capsules, this.creative);
+      // someone new caught: they're selected; otherwise keep the selection on the same person if they're still in there
+      const n = this.capsules.length;
+      const fresh = this.capsules.find((c) => !before.includes(c.id));
+      const keepId = before[this.capSel ?? -1];
+      if (fresh) this.capSel = this.capsules.indexOf(fresh);
+      else if (keepId && this.capsules.some((c) => c.id === keepId)) this.capSel = this.capsules.findIndex((c) => c.id === keepId);
+      else this.capSel = n ? Math.min(this.capSel ?? n - 1, n - 1) : null;
+      this.ui.updateCanister(this.capsules, this.creative, this.capSel);
     });
     on('hud', (m) => {
       const prev = this.hud;
       this.hud = m.hud;
-      if (!!m.hud.creative !== !!this.creative) { this.creative = !!m.hud.creative; this.ui.updateCanister(this.capsules || [], this.creative); }
+      if (!!m.hud.creative !== !!this.creative) { this.creative = !!m.hud.creative; this.ui.updateCanister(this.capsules || [], this.creative, this.capSel); }
       this.env.setClock(m.clock);
       this.env.setWeather(m.weather);
       this.ui.updateHud(m.hud, m.clock, m.weather);
@@ -230,7 +242,8 @@ export class Game extends Emitter {
     const hit = this.world.raycast(origin, dir, 14);
     if (!hit) { this.ui.notify('system', 'Look at the ground where they should go.'); return; }
     const off = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][hit.face] || [0, 1, 0];
-    this.link.send({ t: 'capsule', op: 'release', x: hit.x + off[0], y: hit.y + off[1], z: hit.z + off[2] });
+    const sel = this.capsules[this.capSel ?? this.capsules.length - 1];
+    this.link.send({ t: 'capsule', op: 'release', x: hit.x + off[0], y: hit.y + off[1], z: hit.z + off[2], id: sel ? sel.id : null });
   }
 
   _capsuleFx(pos, into) {
@@ -273,6 +286,20 @@ export class Game extends Emitter {
         const fade = () => { const f = 1 - (performance.now() - t0) / 180; if (f <= 0) { this.scene.remove(line); g.dispose(); return; } line.material.opacity = f; requestAnimationFrame(fade); };
         fade();
       }
+    } else if (m.kind === 'block_hit' || m.kind === 'block_break') {
+      // someone pounding on a door or a wall (or breaking through it): heard, fading with distance
+      const d = m.pos ? Math.hypot(m.pos[0] - this.player.pos[0], m.pos[1] - this.player.pos[1], m.pos[2] - this.player.pos[2]) : 0;
+      if (d < 48) {
+        const loud = Math.max(0.08, 1 - d / 48) * (m.kind === 'block_hit' ? 1.6 : 1.2);
+        if (m.kind === 'block_hit') this.audio.hit(m.mat, loud); else this.audio.breakBlock(m.mat, loud);
+      }
+    } else if (m.kind === 'collar_tug') {
+      const c = this.chains && this.chains.get(m.id);
+      if (c && c.tug && !(this.leash && this.leash.id === m.id)) c.tug();     // (your own yank already moved it)
+    } else if (m.kind === 'collar') {
+      // the collar snapping shut (or opening): a heavy metallic clack
+      this.audio.chain(1.0, true);
+      setTimeout(() => this.audio.chain(0.6, false), 90);
     } else if (m.kind === 'music') this.audio.music(m.inst, m.skill);
     else if (m.kind === 'privacy') this.ui.notify('npc', m.text || 'They want some privacy.');
     else if (m.text) this.ui.notify('npc', m.text);
@@ -355,6 +382,13 @@ export class Game extends Emitter {
           toggle('journal', () => this.openJournal()); break;
         case 'creative': this.link.send({ t: 'creative', on: !this.creative }); break;
         case 'capsule': if (this.creative && !open) this._capsule(); break;
+        case 'capsule_prev': case 'capsule_next':
+          if (this.creative && this.capsules && this.capsules.length) {
+            const n = this.capsules.length;
+            this.capSel = ((this.capSel ?? n - 1) + (a === 'capsule_prev' ? -1 : 1) + n) % n;
+            this.ui.updateCanister(this.capsules, this.creative, this.capSel);
+          }
+          break;
         case 'party': toggle('party', () => { this._wantParty = true; this.link.send({ t: 'party_view' }); }); break;
         case 'market': toggle('market', () => this.link.send({ t: 'market_open' })); break;
         case 'chat': if (!open) this.ui.openChat(e && e.code === 'Slash' ? '/' : ''); break;
@@ -434,7 +468,10 @@ export class Game extends Emitter {
     if (this.admin.active) this.admin.update(dt);
     this.env.update(dt, (this.admin.active ? this.admin.camera : this.camera).position);
     this.entities.update(dt, this.admin.active ? this.admin.camera : this.camera);
+    this._chains(dt);
     this.debug.update(dt);
+    this.ui.tick();
+    this._closeGoneNpcMenu();
     this.ui.updateCompass(p.yaw);
     this._targetText();
     document.getElementById('underwater').style.opacity = this.underwater ? '1' : '0';
@@ -442,6 +479,61 @@ export class Game extends Emitter {
     this.renderer.render(this.scene, cam);
     if (!this.admin.active) this.player.renderViewmodel(this.renderer);
     this.input.endFrame();
+  }
+
+  // collar chains: the one in your hand runs from your hand to their collar; one nobody holds hangs from the collar
+  // and trails along the ground behind them (see chain.js for the physics)
+  _chains(dt) {
+    this.chains = this.chains || new Map();
+    const want = new Map();
+    for (const e of this.entities.map.values()) {
+      if (e.last && e.last.collar && e.model && e.model.collarPoint && !(e.dist > 48)) want.set(e.id, e);
+    }
+    for (const [id, c] of this.chains) if (!want.has(id)) { c.dispose(); this.chains.delete(id); }
+    const b = this._chainB || (this._chainB = new THREE.Vector3());
+    const a = this._chainA || (this._chainA = new THREE.Vector3());
+    for (const [id, e] of want) {
+      let c = this.chains.get(id);
+      // the leash is measured body to body; the chain itself runs from the hand (half a metre out in front) to the
+      // ring at the front of the collar - so it is that much shorter, and goes taut just as the leash does
+      if (!c) { c = new Chain(this.scene, this.world, Math.max(1.5, ((this.leash && this.leash.len) || 4.2) - 0.75), 34, this.audio); this.chains.set(id, c); }
+      if (!e.model.collarPoint(b)) continue;
+      if (this.leash && this.leash.id === id && !this.player.dead) {
+        if (this.admin.active) {
+          const p = this.player;
+          a.set(p.pos[0] - Math.sin(p.yaw) * 0.35 + Math.cos(p.yaw) * 0.25, p.pos[1] + 1.05, p.pos[2] - Math.cos(p.yaw) * 0.35 - Math.sin(p.yaw) * 0.25);
+        } else {
+          this.camera.updateMatrixWorld();
+          a.set(0.27, -0.3, -0.5);
+          this.camera.localToWorld(a);       // in your hand, where the viewmodel's hand is
+        }
+        c.update(dt, a, b);
+      } else c.update(dt, null, b);
+    }
+  }
+
+  // the collar chain at its end: walking on away from them means dragging them - slower the harder they pull back -
+  // and at the end of the slack, no further.  {ux, uz: away from them, k: share of the outward speed it takes}
+  leashPull(pos) {
+    if (!this.leash) return null;
+    const e = this.entities.map.get(this.leash.id);
+    if (!e || !e.pos || !e.last) return null;
+    const dx = pos[0] - e.pos[0], dz = pos[2] - e.pos[2];
+    const d = Math.hypot(dx, dz);
+    const over = d - this.leash.len;
+    if (over <= 0 || d < 1e-3) return null;
+    const res = e.last.leash ?? 0.3;
+    const k = over > 1.3 ? 1 : Math.min(1, (over / 1.3) * (0.3 + res * 0.65));
+    return { ux: dx / d, uz: dz / d, k };
+  }
+
+  // a conversation window whose person has died, vanished (caught, gone out of range) or walked off: it closes
+  _closeGoneNpcMenu() {
+    const w = this.ui.find('npc');
+    if (!w || !w.obj) return;
+    const e = this.entities.map.get(w.obj.id);
+    const gone = !e || !e.last || e.last.dead || (e.pos && Math.hypot(e.pos[0] - this.player.pos[0], e.pos[2] - this.player.pos[2]) > 14);
+    if (gone) { this._npcGoneT = (this._npcGoneT || 0) + 1; if (this._npcGoneT > 20) { this._npcGoneT = 0; this.ui.close(w); } } else this._npcGoneT = 0;
   }
 
   _targetText() {

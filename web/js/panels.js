@@ -65,7 +65,7 @@ export class InventoryWindow {
     if (match) {
       for (const c of slotContent(g, recipeOut(g, match))) result.appendChild(c);
       result.addEventListener('mousedown', (e) => { g.link.send({ t: 'craft', rid: match.id, src: 'grid', n: e.shiftKey ? 64 : 1 }); });
-      result.addEventListener('mouseenter', () => ui.showTip(recipeOut(g, match)));
+      result.addEventListener('mouseenter', () => ui.showTip(recipeOut(g, match), undefined, result));
       result.addEventListener('mouseleave', () => ui.hideTip());
     }
     const craft = h('div', {}, h('h3', {}, 'Crafting'), h('div', { class: 'craft2' }, grid, h('span', { class: 'arrow' }, '⇒'), result));
@@ -290,7 +290,7 @@ export class ShopWindow {
     const buy = h('div', { class: 'list scroll', style: { maxHeight: '52vh' } });
     for (const row of v.items) {
       const it = row.item;
-      buy.appendChild(h('div', { class: 'li', onmouseenter: () => g.ui.showTip(it), onmouseleave: () => g.ui.hideTip() }, iconBox(g, it),
+      buy.appendChild(h('div', { class: 'li', onmouseenter: (ev) => g.ui.showTip(it, undefined, ev.currentTarget), onmouseleave: () => g.ui.hideTip() }, iconBox(g, it),
         h('span', { class: 'grow' }, itemName(g, it) + (it.n > 1 ? ' ×' + it.n : '') + (it.q > 1 ? ' (Q' + it.q + ')' : '')), h('span', { class: 'price' }, fmtMoney(row.price)),
         h('button', { class: 'btn small primary', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: 1 }) }, 'Buy'),
         it.n > 1 ? h('button', { class: 'btn small', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: it.n }) }, 'All') : null));
@@ -621,11 +621,11 @@ export class InspectWindow {
     } else if (this.tab === 'inventory') {
       body.appendChild(h('h3', {}, 'Wearing'));
       const of = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(9, 46px)' } });
-      for (const s of SLOT_ORDER) { const it = (d.outfit || {})[s]; const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot'), 'data-hint': SLOT_HINT[s] }); if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.onmouseenter = () => g.ui.showTip(it); el.onmouseleave = () => g.ui.hideTip(); } of.appendChild(el); }
+      for (const s of SLOT_ORDER) { const it = (d.outfit || {})[s]; const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot'), 'data-hint': SLOT_HINT[s] }); if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.onmouseenter = () => g.ui.showTip(it, undefined, el); el.onmouseleave = () => g.ui.hideTip(); } of.appendChild(el); }
       body.appendChild(of);
       body.appendChild(h('h3', {}, 'Carrying'));
       const inv = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(9, 46px)' } });
-      for (const it of (d.inv && d.inv.slots) || []) { const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot') }); if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.onmouseenter = () => g.ui.showTip(it); el.onmouseleave = () => g.ui.hideTip(); } inv.appendChild(el); }
+      for (const it of (d.inv && d.inv.slots) || []) { const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot') }); if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.onmouseenter = () => g.ui.showTip(it, undefined, el); el.onmouseleave = () => g.ui.hideTip(); } inv.appendChild(el); }
       body.appendChild(inv);
       if (d.wardrobe) { body.appendChild(h('h3', {}, 'Wardrobe')); body.appendChild(h('div', { class: 'muted' }, Object.keys(d.wardrobe).map(titleCase).join(', '))); }
     } else if (this.tab === 'mind') {

@@ -39,6 +39,14 @@ legs (`parts`).
 `starve` or `dehyd` at 1, alcohol poisoning. The NPC manager then runs `_death` (belongings to heirs, grief for
 the people who loved them).
 
+## God mode for an NPC
+
+`Body.immortal` (the F6 God mode for an NPC; `Body.god` is the player's invulnerability): they are hurt like
+anyone - wounds, pain, bleeding - but `_immortal_tick` heals every wound a point a second (blood, organs and
+pain recover at a matching pace), `_immortal_floor` keeps every part at 1 point or more, organs, blood, oxygen
+and temperature out of danger and consciousness up (no fainting, no knock-outs), and `_check_death` passes
+them by.
+
 ## Extending
 
 * New effect over time: add a field with a default in `__init__`, update it in `tick`, add it to `to_json`

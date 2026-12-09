@@ -135,7 +135,30 @@ export class UI {
   }
 
   closeAll(silent) {
-    for (const w of [...this.windows]) this.close(w);
+    // every window goes, even if one of them fails to clean up after itself
+    for (const w of [...this.windows]) {
+      try { this.close(w); } catch (e) {
+        console.error('close:', e);
+        const i = this.windows.indexOf(w);
+        if (i >= 0) this.windows.splice(i, 1);
+        if (w.el) w.el.remove();
+        if (w.dim) w.dim.remove();
+      }
+    }
+    this.hideTip();
+    this.cancelDrag();
+  }
+
+  // every frame: nothing left floating that belongs to something no longer there (a tooltip whose slot was redrawn
+  // under the mouse never gets its mouseleave; a drag whose window closed never gets its mouseup)
+  tick() {
+    if (!this.tooltip.classList.contains('hidden') && (!this._tipSrc || !this._tipSrc.isConnected)) this.hideTip();
+    if (this.drag && !this.windows.length) this.cancelDrag();
+  }
+
+  cancelDrag() {
+    this.drag = null;
+    if (this.dragIcon) this.dragIcon.classList.add('hidden');
   }
 
   top() { return this.windows[this.windows.length - 1] || null; }
@@ -216,18 +239,25 @@ export class UI {
   }
 
   // the capsule canister (creative mode): people caught with J, the last one caught set down first
-  updateCanister(list, creative) {
+  updateCanister(list, creative, sel) {
     list = list || [];
+    sel = sel === undefined || sel === null ? list.length - 1 : sel;
     this.creativeEl.classList.toggle('hidden', !creative);
     this.canister.classList.toggle('hidden', !creative && !list.length);
     this.canister.classList.toggle('dim', !creative);
-    const key = list.map((c) => c.id).join(',') + '|' + (creative ? 1 : 0);
+    const key = list.map((c) => c.id).join(',') + '|' + (creative ? 1 : 0) + '|' + sel;
+    if (this._canKey && this._canKey.split('|')[0] === key.split('|')[0] && this._canKey.split('|')[1] === key.split('|')[1]) {
+      // only the selection moved: re-highlight without redrawing the portraits
+      [...this.canSlots.children].forEach((el, i) => el.classList.toggle('next', i === sel && i < list.length));
+      this._canKey = key;
+      return;
+    }
     if (this._canKey === key) return;
     this._canKey = key;
     clear(this.canSlots);
     list.forEach((c, i) => {
       const cv = h('canvas', { class: 'can-face' });
-      this.canSlots.appendChild(h('div', { class: 'can-slot' + (i === list.length - 1 ? ' next' : '') },
+      this.canSlots.appendChild(h('div', { class: 'can-slot' + (i === sel ? ' next' : '') },
         h('div', { class: 'can-glass' }, cv), h('div', { class: 'can-name' }, (c.name || '?').split(' ')[0])));
       if (c.app) {
         // a still portrait: a few frames from the shared portrait renderer, then it lets go (the picture stays)
@@ -242,7 +272,11 @@ export class UI {
       }
     });
     for (let i = list.length; i < 6; i++) this.canSlots.appendChild(h('div', { class: 'can-slot empty' }, h('div', { class: 'can-glass' })));
-    this.canHint.textContent = !creative ? 'F4 for creative mode to use them' : (list.length ? 'J: catch someone / set the last one down where you look' : 'J: look at someone to catch them');
+    const keys = (this.game.settings.controls.keys || {});
+    const kn = (a, d) => keyName(((keys[a] || [])[0]) || d);
+    this.canHint.textContent = !creative ? kn('creative', 'F4') + ' for creative mode to use them'
+      : (list.length ? kn('capsule_prev', 'PageUp') + ' / ' + kn('capsule_next', 'PageDown') + ': choose. ' + kn('capsule', 'KeyJ') + ': set the chosen one down where you look (or catch someone)'
+        : kn('capsule', 'KeyJ') + ': look at someone to catch them');
   }
 
   updateHud(hud, clock, weather) {
@@ -354,16 +388,17 @@ export class UI {
       this.hideTip();
     });
     el.addEventListener('dblclick', () => { if (opts.ondbl && item) opts.ondbl(item); });
-    el.addEventListener('mouseenter', () => { if (item && !this.drag) this.showTip(item); });
+    el.addEventListener('mouseenter', () => { if (item && !this.drag) this.showTip(item, undefined, el); });
     el.addEventListener('mouseleave', () => this.hideTip());
     return el;
   }
 
-  showTip(item, extra) {
+  showTip(item, extra, src) {
     clear(this.tooltip).appendChild(tooltipContent(this.game, item, extra));
     this.tooltip.classList.remove('hidden');
+    this._tipSrc = src || (this.windows.length ? this.windows[this.windows.length - 1].el : null);
   }
-  hideTip() { this.tooltip.classList.add('hidden'); }
+  hideTip() { this.tooltip.classList.add('hidden'); this._tipSrc = null; }
 }
 
 export function itemName(game, it) {

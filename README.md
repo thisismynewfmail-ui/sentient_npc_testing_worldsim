@@ -35,6 +35,8 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Admin top-down view | F6 | Debug overlay | F7 |
 | Full NPC debug (anywhere) | F10 | Screenshot | F9 |
 | Creative mode | F4 | Capsule: catch / set down a person (creative) | J |
+| Choose a capsule (creative) | Page Up / Page Down | Lock / unlock a door | crouch + right mouse |
+| NPC Collar (hotbar 8): on / off | right mouse on a person | Yank the collar chain | left mouse (collar in hand) |
 | Map | M | Party & reputation | P |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
@@ -42,8 +44,23 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 
 **Creative mode (F4)** keeps your hunger, thirst, stamina, health and the rest full. In creative mode, look at
 someone and press **J** to draw them into a capsule - it goes into the canister on the right of the screen (up
-to six) - and press J again while looking at a spot to set the last one caught down there, like placing a block.
-They come out dazed, with no idea how they got there.
+to six) - choose one with **Page Up / Page Down** and press J again while looking at a spot to set them down
+there, like placing a block. They come out dazed, with no idea how they got there - and someone who finds
+themselves set down somewhere strange (more so among strangers dressed exactly like them, or shut in) starts
+to wonder whether they are being held.
+
+**Doors** lock: crouch and right-click one to lock it (or unlock it). A locked door won't open for you until you
+unlock it, and it is a wall to anyone without the key - people still let themselves into their own home or
+workplace and lock up behind them. Someone locked in a room works it out: they try the door, shout through it,
+call for help, and the brave or the desperate kick a wooden door in or break through a thin wall.
+
+**The NPC Collar** starts in hotbar slot 8. Right-click a grown-up with it to put a steel collar on them and take
+hold of its chain (it never goes on a child); right-click them again to take it off. On the chain they come along,
+plead, dig their heels in, panic or turn on you, each as they are; past the chain's length they are dragged
+after you (and you are slowed by how hard they pull back), and a left-click yanks the chain. The chain is
+simulated link by link: it sags, swings, drags along the ground, drapes over things and snaps taut. Take the
+collar off and they react in their own way - relief, flight, fury, cold contempt - then go back to what they
+were doing; witnesses and they themselves treat it as a kidnapping.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
@@ -92,6 +109,14 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   coming, and nobody is mortified and delighted at once. Modesty answers to anyone's eyes - other people
   looking count just like the player - and someone seen underdressed hides or covers up. Furniture is
   noticed live: move or break a bed and its owner knows (a sleeper wakes up), put one in and they take it.
+  People read their situation: a bounded flood fill finds when they are shut in (no way out, a locked
+  door, a pit), and that, with being set down somewhere by someone, a collar, the dark, the time it goes on
+  and strangers about them dressed exactly as they are, builds a belief that they are held - with fear,
+  nerves, sharper senses, hope that falls with every failed try, and life put on hold. They search the
+  walls, try the doors, call for help (others come to break them out), kick doors in, plead with their
+  captor, cower, despair, follow whoever finds the way out, and report it once free. The dead stay dead
+  and grey as they rot; God mode keeps an NPC on their feet, healing a point a second; pregnancy can be
+  set from F6.
   Body-shape genes (bust, hips, waist, thighs, shoulders) give women hourglass, pear, athletic, slender
   and other figures (stylized and clothed); feelings show in the body as well as the face - slumped
   and head-down in sadness, trembling in fear, fists in anger, jumping for joy, crying into their hands,
@@ -209,6 +234,43 @@ feelings, praise wears off but fear and loneliness don't), someone seen underdre
 the player far away - feels it and hides, a sleeper wakes when their bed is broken and takes a new bed put
 in its place, Pause meters holds hunger, thirst and tiredness without God mode or feelings, and Save & quit
 returns at once with the save on disk.
+
+```bash
+python tests/test_persistence.py
+```
+
+People keep their exact place and what they were doing through a save (asleep in bed, moved by a capsule,
+mid-errand), with money, feelings, memories, clothes and pockets; towns save with their projects.
+
+```bash
+python tests/test_npc_states.py
+```
+
+About 50 seconds: the dead fall, can't be talked to, grey and are gone after eight days (through a reload);
+God-mode NPCs take a beating without fainting or dropping below a point and heal a point a second; nobody
+sees through a wall or behind their back; pregnancy (never for a child) slows a woman down and ends in a
+birth; the no-hunger/thirst toggle holds only those two meters; someone in their underwear in the street
+feels it at once and the people around take it in.
+
+```bash
+python tests/test_captivity.py
+```
+
+About 50 seconds: crouch-use locks a door and the path planner respects it; someone locked in a room finds
+they are shut in, believes they are held (and by whom), grows afraid and watchful, is heard banging and
+calling, and kicks the door in and gets away, meaning to report it; someone set down in a sealed stone box
+searches, calls for help (heard outside), loses hope with each failure, keeps their belief through a
+reload, and gets out the moment a wall opens; strangers set down together all dressed alike catch on from
+each other and make off. Routine checks stay cheap.
+
+```bash
+python tests/test_collar.py
+```
+
+About 15 seconds: the collar starts in slot 8, never goes on a child, goes on a grown-up with the chain in
+hand, a yank jerks them toward you, walking away drags them (never further than the chain allows, round
+corners too), onlookers see a crime, it all survives a reload, and taking it off brings a reaction of
+their own, a memory and an intention to report it; a chain let go of can be picked up again.
 
 ```bash
 python tests/test_collision.py

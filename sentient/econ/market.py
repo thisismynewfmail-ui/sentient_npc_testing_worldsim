@@ -445,6 +445,8 @@ class Economy:
         st = self.store(key)
         if st is None or not st["inv"]:
             return False
+        if want == "clothes":
+            return self._npc_buy_clothes(npc, st)
         tid = st["tid"]
         best = None
         for i, inst in enumerate(st["inv"]):
@@ -485,6 +487,59 @@ class Economy:
         self._pay_owner(st, price * 0.35)
         self._flow(tid, part["k"], supply=-1, demand=1)
         return True
+
+    def _npc_buy_clothes(self, npc, st):
+        """Someone who needs something to wear buys what covers them: garments that fit (their sex, their age), for
+        slots they have nothing in, the most cover for the money first - and, if one piece isn't enough (a top and
+        no trousers), a second and a third in the same visit."""
+        tid = st["tid"]
+        sex = getattr(npc, "sex", "u")
+        age = getattr(npc, "age", 30.0)
+        wearing = dict(npc.outfit or {})
+        bought = 0
+        for _ in range(3):
+            have = C.modesty_state(wearing)
+            if bought and have <= 0.2:
+                break
+            best = None
+            for i, inst in enumerate(st["inv"]):
+                if not inst["k"].startswith("cloth:"):
+                    continue
+                t = C.template_of(inst)
+                tkey = inst["k"].split(":", 1)[1]
+                if not t or t["g"] not in ("u", sex) or t["slot"] in wearing or tkey not in C.CLOTHES or not C.age_ok(tkey, age):
+                    continue
+                price = self.price(tid, inst) * TIER_MARKUP[min(4, st["tier"])]
+                if price > npc.wallet:
+                    continue
+                trial = dict(wearing)
+                trial[t["slot"]] = inst
+                gain = have - C.modesty_state(trial)
+                if gain <= 0.005 and bought:
+                    continue
+                score = gain * 100.0 - price * 0.05 + (t.get("warmth", 0.2) * 2.0 if gain > 0.005 else 0.0)
+                if best is None or score > best[0]:
+                    best = (score, i, price, t["slot"])
+            if best is None:
+                break
+            _, i, price, slot = best
+            inst = st["inv"][i]
+            part = dict(inst)
+            part["n"] = 1
+            C.degrade_on_trade(part)
+            if npc.inv.add(part) is not None:
+                break
+            inst["n"] -= 1
+            if inst["n"] <= 0:
+                st["inv"].pop(i)
+            npc.wallet = npc.wallet - price
+            st["cash"] += price
+            st["sold"] += 1
+            self._pay_owner(st, price * 0.35)
+            self._flow(tid, part["k"], supply=-1, demand=1)
+            wearing[slot] = part
+            bought += 1
+        return bought > 0
 
     def npc_sell(self, npc, key, slot):
         st = self.store(key)

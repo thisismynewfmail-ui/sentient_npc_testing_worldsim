@@ -282,6 +282,12 @@ class Interact:
             return
         # a block-placing item in hand with sneak held places instead of using (handled by the client); here: use
         if sh == "door":
+            if msg.get("lock"):
+                return self._lock_door(conn, x, y, z, bid, meta)        # crouch + use: lock or unlock it
+            if meta & B.DOOR_LOCKED:
+                self._notify(conn, "info", "It's locked. (Crouch and use it to unlock.)")
+                self.s.npcs.hear_noise((x + 0.5, y + 0.5, z + 0.5), 0.2, "rattle", p.id)
+                return
             return self._toggle_door(x, y, z, bid, meta)
         if sh in ("gate", "floodgate"):
             w.set(x, y, z, bid, meta ^ 4, ("player", p.id))
@@ -368,7 +374,7 @@ class Interact:
             ob = w.get(ox, base_y, oz)
             if ob and SHAPE[ob] == "door":
                 om = w.get_meta(ox, base_y, oz)
-                if (om & 3) == f and bool(om & 4) != opened and not (om & 16):
+                if (om & 3) == f and bool(om & 4) != opened and not (om & 16) and not (om & B.DOOR_LOCKED):
                     w.set(ox, base_y, oz, ob, om ^ 4, ("player", p.id))
                     if w.get(ox, base_y + 1, oz) == ob:
                         w.set(ox, base_y + 1, oz, ob, (w.get_meta(ox, base_y + 1, oz) ^ 4) | 16, ("player", p.id))
@@ -377,6 +383,40 @@ class Interact:
             self.s.npcs.on_door(x, base_y, z, opened)
         except Exception:
             pass
+
+    def _lock_door(self, conn, x, y, z, bid, meta):
+        """Lock or unlock a door (both halves, and its partner in a double door).  Locking shuts it first.  A locked
+        door is a wall to anyone without the key: people inside notice, sooner or later, that they can't get out."""
+        w = self.s.world
+        p = self.s.player
+        base_y = y - 1 if meta & 16 else y
+        bm = w.get_meta(x, base_y, z)
+        lock = not (bm & B.DOOR_LOCKED)
+        if lock and (bm & 4):
+            if self.s.npcs.door_occupied(x, base_y, z, p):
+                self._notify(conn, "info", "Someone is standing in the doorway.")
+                return
+            self._toggle_door(x, base_y, z, bid, bm)          # shut it first
+            bm = w.get_meta(x, base_y, z)
+        f = bm & 3
+        cells = [(x, z)]
+        for side in ((f + 1) & 3, (f + 3) & 3):
+            dx, dz = DIRS[side]
+            ob = w.get(x + dx, base_y, z + dz)
+            if ob and SHAPE[ob] == "door" and (w.get_meta(x + dx, base_y, z + dz) & 3) == f:
+                cells.append((x + dx, z + dz))
+        for cx, cz in cells:
+            for yy in (base_y, base_y + 1):
+                ob = w.get(cx, yy, cz)
+                if ob and SHAPE[ob] == "door":
+                    om = w.get_meta(cx, yy, cz)
+                    w.set(cx, yy, cz, ob, (om | B.DOOR_LOCKED) if lock else (om & ~B.DOOR_LOCKED), ("player", p.id))
+        self._notify(conn, "info", "You lock the door." if lock else "You unlock the door.")
+        self.s.npcs.hear_noise((x + 0.5, base_y + 1, z + 0.5), 0.18, "lock", p.id)
+        try:
+            self.s.npcs.on_lock(x, base_y, z, lock, p.id)
+        except Exception as e:
+            print("on_lock error", e)
 
     # ------------------------------------------------------------------ containers
     def _loot(self, e, bid, tile, rng):

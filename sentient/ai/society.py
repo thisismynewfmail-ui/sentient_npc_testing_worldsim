@@ -416,7 +416,7 @@ def deliver_report(mgr, reporter, guard, it, now, by_phone=False):
     reporter.mind.intents.drop(it)
     reporter.mind.feel("contentment", 0.1, guard.id, "I told the guard", None, now)
     if culprit == mgr.s.player.id:
-        fine = {"theft": 25.0, "assault": 60.0, "murder": 400.0}.get(data.get("crime"), 30.0)
+        fine = {"theft": 25.0, "assault": 60.0, "murder": 400.0, "kidnapping": 150.0, "public indecency": 10.0}.get(data.get("crime"), 30.0)
         mgr.s.player.bounty = round(getattr(mgr.s.player, "bounty", 0.0) + fine * trust, 1)
         mgr.s.notify("law", "A guard has heard about your %s%s." % (data.get("crime", "crime"), " over the telephone" if by_phone else ""))
     mgr.say(guard, random.choice(["I'll look into it.", "Thank you. Leave it with me.", "Right. Where did they go?",

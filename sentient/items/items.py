@@ -161,6 +161,10 @@ for _m, _mn, _col, _tier, _dur, _spd in TOOL_MATS:
 item("fishing_rod", "Fishing Rod", "tool", stack=1, value=4.0, sprite=spr("rod", "#9a7a48", "#e0e0e0"), tags=["tool", "fishing"],
      tool={"kind": "fishing", "tier": 1, "speed": 1.0, "dur": 120})
 item("lockpick", "Lockpick", "tool", stack=8, value=6.0, sprite=spr("pick", "#a0a0a8"), tags=["tool", "crime", "sketchy"])
+# a steel collar on a length of chain: use it on a grown-up to collar them and lead them on the chain; use it on them
+# again to take it off (see NPCManager.collar_toggle)
+item("npc_collar", "NPC Collar", "tool", stack=1, value=12.0, weight=1.4, sprite=spr("collar", "#a4a9b2", "#5c616a"),
+     tags=["tool", "restraint", "metal"])
 item("lantern_item", "Hand Lantern", "tool", stack=1, value=6.0, sprite=spr("lantern", "#303030", "#f0c040"), tags=["light"],
      block=B.bid("lantern"))
 item("torch", "Torch", "tool", value=0.5, sprite=spr("torch", "#7a5a32", "#f0a020"), tags=["light", "fuel"], block=B.bid("torch"))

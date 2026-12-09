@@ -37,6 +37,13 @@ on the spot. Teleports (more than 4 m in one step) snap.
   hug self, wave...), then the emotional body-language layer (`_emotionLayer`), foot planting and pelvis
   height, smoothing, skirts, look-at with head and eye limits, the face, hair and cape sway.
 
+Extras on the model: `setRot(r)` greys a body as it rots (the `uRot` uniform mixes the skin toward grey; the
+dead get no pose and hold nothing), `setPregnancy(f)` grows the belly (a box textured from the body's front
+rows, base and over layers, on the spine joint; it shows from about f = 0.15 and grows to a full bump at
+term), and `setCollar(on)` puts a steel band with a ring at the front round the neck (on the head joint;
+`collarPoint(v)` gives the ring's world position for the chain). Poses for the chain: `dragged` (leaning
+back, hands on the chain) and `collar_tug` (hands at the throat).
+
 To add an animation: add a `case` in the activity switch in `update` (set joint angles on `p`; `swing(freq,
 amp)` helps), and have the server set `npc.anim` to that name. For a pose: a `case` in `_pose` and `npc.pose`.
 Check it with the portrait gallery (testing.md) from the front and the side.
@@ -61,15 +68,31 @@ nearby lamps (`setLight(brightness, torchShare)`). Both finish with the same sof
 * F6 - admin view: a free camera and the admin tools; click a person to inspect them (also F2). The NPC
   panel has God mode and **Pause meters** side by side.
 
+## The collar chain (`chain.js`, `Game._chains`)
+
+`Chain` is a Verlet rope of 34 rigid links between two pinned ends - the player's hand (in the viewmodel's place
+in first person) and the collar's ring - or with the hand end free when nobody holds it (it trails along the
+ground behind them). Each frame is split into substeps (stable at any frame rate): the free links move under
+gravity with drag, the link lengths are relaxed 14 times in alternating sweeps (one-sided: a chain bunches up
+and piles on the ground but never stretches), and every link is pushed out of the world's collision boxes
+(`physics.blockBoxes`) with friction where it rests. `tension` reports how far beyond its length the ends are
+pulled. It is drawn as one `InstancedMesh` of oval steel links, each a quarter turn from the last, and it
+clinks when it snaps taut and rattles as it swings (`Audio.chain`). Its length is the server's leash length
+less the hand's reach and the ring's offset, so it goes taut exactly when the person is being dragged.
+`Game.leashPull(pos)` holds the player back past the chain's length (the harder they pull back - the
+snapshot's `leash` value - the slower you go, and 1.3 m past it you stop); `{t: 'collar', id}` puts the collar
+on or takes it off, `{t: 'collar_tug'}` yanks it (`Chain.tug` sends a wave down the links), and `{t: 'leash'}`
+tells the client whose chain is in hand.
+
 ## Creative mode and capsules
 
 F4 toggles creative mode (`{t: 'creative'}`): the server holds the player's needs, stamina and health full
 (`Player.hold_full`), the HUD shows a CREATIVE badge and the capsule canister appears on the right
 (`UI.updateCanister`: up to six glass capsules, each with a still portrait drawn once by the shared portrait
-renderer; the last one caught - set down first - is highlighted). J (shared with the journal; in creative mode
-it is the capsule key) catches the person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if
-nobody is targeted, sets the last one down at the block face you look at (`op: 'release'`, like placing a
-block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
+renderer; the chosen one is highlighted). Page Up / Page Down (`capsule_prev` / `capsule_next`, rebindable)
+move the choice (`Game.capSel`); J (shared with the journal; in creative mode it is the capsule key) catches the
+person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if nobody is targeted, sets the chosen one
+down at the block face you look at (`op: 'release'` with their `id`, like placing a block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
 
 ## Labels and subtitles
 
@@ -81,6 +104,13 @@ Subtitles" in Settings > Gameplay > Display, `gameplay.subtitles`; every line go
 
 `npc_look` / `npc_app` messages carry a person's appearance; `Entities._setApp` rebuilds the model only when it
 really differs from the one already shown (a rebuild restarts their animation).
+
+## Nothing stays stuck on screen
+
+`UI.closeAll` closes every window on its own (one failing can't stop the rest), hides the tooltip and cancels a
+drag; `UI.tick` (every frame) hides a tooltip whose element has gone and drops a drag whose window closed; a
+conversation window closes itself when its person dies, vanishes or walks off; and leaving a world shuts the
+debug views down completely (`Debug.shutdown`: the F10 overlay, its labels and scan lines).
 
 ## Leaving a world
 

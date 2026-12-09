@@ -31,6 +31,11 @@ Food carries `nutrition` (and `hydration`, `alcohol`, `poison`); people only eat
 have `nutrition >= 1` (`npcs.is_meal`) and drink things with `hydration > 3` (`npcs.is_drink`). Weapons carry
 `weapon: {dmg, type, skill, reach, speed}`. Keys are saved in inventories - never rename a key, add a new one.
 
+An item that does something when used on a person needs a client hook (`player.js`: right-click on an entity
+with it in hand) and a server message - the NPC Collar (`npc_collar`, sprite kind `collar` in `sprites.js`)
+sends `{t: 'collar', id}` and `{t: 'collar_tug'}`; the player starts with it in hotbar slot 8
+(`Player.give_collar`, also given once to older saves via `kit`).
+
 ## Recipes - `sentient/items/crafting.py`
 
 ```python
@@ -59,6 +64,9 @@ R("honey_cake", "honey_cake", {"flour": 2, "honey": 1}, station="bakery_oven", t
   `sleeve`, `neck`, `length`, `fit`, `mat: "leather" | "metal"`, `buttons`, `hood`, `apron` are read by the
   painter; unknown options are ignored.
 * `ctx="sleep"` (or `"beach"`) keeps a garment out of everyday outfits; nightwear comes from `nightwear_set`.
+* Modesty (`modesty_state`) weighs what a public place expects covered; a region covered only by underwear
+  (an inner bottom, or a chest-only inner top such as a bra or wrap) counts as mostly bare
+  (`UNDERWEAR_BARE`). Inner tops that cover chest, belly and back (undershirts, camisoles) count as dressed.
 * Age rules: anything grown-up goes in `ADULT_ONLY`; children only get the inner tops in `CHILD_INNER_TOPS`.
   Keep everything non-explicit.
 * Check the result with a gallery render (testing.md) - garments are painted onto the 64x64-style skin plus

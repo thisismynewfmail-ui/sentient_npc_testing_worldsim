@@ -719,10 +719,18 @@ class TownRegistry:
         self.s.world.town_overrides[tid] = st["overrides"]
 
     def project_blueprint(self, proj):
-        bp = proj.get("_bp")
+        # cached beside the project, never inside it: the project is saved with the town, a Blueprint can't be
+        # (storing it there made every save of a town with a building under way fail)
+        proj.pop("_bp", None)
+        cache = self.__dict__.setdefault("_bp_cache", {})
+        key = (proj.get("key"), proj.get("kind"), (proj.get("plot") or {}).get("x0"), (proj.get("plot") or {}).get("z0"),
+               (proj.get("plot") or {}).get("rot"))
+        bp = cache.get(key)
         if bp is None:
             bp = plot_blueprint(proj["plot"])
-            proj["_bp"] = bp
+            cache[key] = bp
+            if len(cache) > 64:
+                cache.pop(next(iter(cache)))
         return bp
 
     def advance_project(self, tid, proj, n_blocks, place=True):
@@ -793,6 +801,7 @@ class TownRegistry:
                 self.s.notify("town", "Your new house in %s is finished! Your bed there is now your respawn point." % t["name"])
         st["history"].append({"t": self.s.clock.t, "text": "A new %s was completed" % (lot.get("label") or proj["kind"]).lower()})
         proj.pop("_bp", None)
+        self.__dict__.get("_bp_cache", {}).clear()
         if hasattr(self.s, "npcs"):
             self.s.npcs.on_building_complete(tid, lot)
         self.s.notify("town", "%s: a new %s stands complete." % (t["name"], (lot.get("label") or proj["kind"]).lower()))

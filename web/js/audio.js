@@ -68,9 +68,14 @@ export class Audio {
   }
 
   step(mat, loud = 1) { const m = MAT[mat] || MAT.stone; this._burst(m[0] * (0.8 + Math.random() * 0.4), m[1], m[2] * 0.35 * loud, 1.2); }
-  hit(mat) { const m = MAT[mat] || MAT.stone; this._burst(m[0], 0.06, m[2] * 0.4, 2); }
-  breakBlock(mat) { const m = MAT[mat] || MAT.stone; this._burst(m[0] * 0.7, 0.25, m[2] * 0.7, 0.8); this._burst(m[0] * 1.4, 0.15, m[2] * 0.3, 1, 'bandpass', 0.04); }
+  hit(mat, loud = 1) { const m = MAT[mat] || MAT.stone; this._burst(m[0], 0.06, m[2] * 0.4 * loud, 2); }
+  breakBlock(mat, loud = 1) { const m = MAT[mat] || MAT.stone; this._burst(m[0] * 0.7, 0.25, m[2] * 0.7 * loud, 0.8); this._burst(m[0] * 1.4, 0.15, m[2] * 0.3 * loud, 1, 'bandpass', 0.04); }
   place(mat) { const m = MAT[mat] || MAT.stone; this._burst(m[0] * 0.6, 0.09, m[2] * 0.6, 1.5); }
+  // the collar chain: a sharp clink as it snaps taut, a light rattle as it swings
+  chain(loud = 0.5, taut = false) {
+    if (taut) { this._burst(3400, 0.05, 0.32 * loud, 7); this._burst(2300, 0.07, 0.22 * loud, 5, 'bandpass', 0.03); this._tone(1650, 0.08, 0.05 * loud, 'triangle', 0.98, 0.01); }
+    else { this._burst(4200 + Math.random() * 1600, 0.03, 0.12 * loud, 8); this._burst(2800 + Math.random() * 900, 0.025, 0.08 * loud, 8, 'bandpass', 0.02 + Math.random() * 0.03); }
+  }
   swing(ranged) { if (ranged) return; this._burst(900, 0.12, 0.15, 0.6, 'highpass'); }
   impact(hit) { if (hit) { this._burst(300, 0.15, 0.6, 1); this._tone(90, 0.12, 0.3, 'sine', 0.5); } }
   gunshot(dist = 0) { const f = clamp(1 - dist / 120, 0.08, 1); this._burst(1200, 0.35, 0.9 * f, 0.5, 'lowpass'); this._tone(70, 0.3, 0.6 * f, 'sine', 0.4); this._burst(3000, 0.5, 0.15 * f, 0.4, 'bandpass', 0.05); }

@@ -38,19 +38,27 @@ export const PERSON_LIGHT = {
 };
 export function shadedMaterial(params) {
   const m = new THREE.MeshBasicMaterial(Object.assign({ alphaTest: 0.5 }, params));
-  const uLight = { value: 1 }, uTorch = { value: 0 };
+  const uLight = { value: 1 }, uTorch = { value: 0 }, uRot = { value: 0 };
   m.userData.uLight = uLight;
   m.userData.uTorch = uTorch;
+  m.userData.uRot = uRot;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uLight = uLight;
     sh.uniforms.uTorch = uTorch;
+    sh.uniforms.uRot = uRot;
     Object.assign(sh.uniforms, PERSON_LIGHT);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWN = normalize( mat3( modelMatrix ) * normal );\nvWP = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;\nuniform float uLight;\nuniform float uTorch;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform vec3 uAmbColor;\nuniform float uDirect;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;\nuniform float uLight;\nuniform float uTorch;\nuniform float uRot;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform vec3 uAmbColor;\nuniform float uDirect;')
       .replace('#include <map_fragment>', `#include <map_fragment>
+      {
+        // a body after death: the colour drains to a dull grey over the days (skin and clothes alike)
+        float grey = dot( diffuseColor.rgb, vec3( 0.3, 0.55, 0.15 ) );
+        vec3 dead = vec3( grey * 0.86, grey * 0.9, grey * 0.84 ) * ( 1.0 - 0.3 * uRot );
+        diffuseColor.rgb = mix( diffuseColor.rgb, dead, clamp( uRot, 0.0, 1.0 ) * 0.92 );
+      }
       {
         // soft, modern character light that matches the world: cool sky light from above, warm sun wrapping
         // gently round the form, and a faint rim of light on the silhouette
@@ -70,7 +78,7 @@ export function shadedMaterial(params) {
         diffuseColor.rgb = diffuseColor.rgb / ( 1.0 + 0.22 * max( diffuseColor.rgb - 0.62, 0.0 ) );
       }`);
   };
-  m.customProgramCacheKey = () => 'person-shaded-v2';
+  m.customProgramCacheKey = () => 'person-shaded-v3';
   return m;
 }
 export function setPersonOptions(o) { Object.assign(PERSON_OPTS, o || {}); }
@@ -450,6 +458,29 @@ export class HumanModel {
       j[joint].add(m);
       this.meshes[joint] = m;
     }
+    // pregnancy (adult women only): a rounded belly on the waist, textured from the belly rows of the body
+    // texture under and over the clothes - so whatever they wear covers it. Grown with setPregnancy (0..1).
+    this.belly = null;
+    if (B.adultF > 0.5 && (app.age ?? 30) >= 18) {
+      const bg = new Geo();
+      for (const [layer, ov] of [['base', 0], ['over', OV]]) {
+        const [u, v] = L.body[layer];
+        const fx = u + 4 + 1, fy = v + 4 + 5.5;
+        const F = { front: [fx, fy, 6, 4], top: [fx, fy, 6, 0.5], bottom: [fx, fy + 3.5, 6, 0.5], right: [fx, fy, 0.5, 4], left: [fx + 5.5, fy, 0.5, 4] };
+        const w = B.waistW - 0.6 + ov * 2, hgt = B.waistH + 2.6 + ov * 2, d = 2.6 + ov;
+        bg.box([0, 0, -d / 2], [w, hgt, d], F);              // its back face at z = 0: it grows out of the body
+      }
+      this.belly = new THREE.Mesh(bg.build(), mat);
+      this.belly.position.set(0, B.waistH / 2 - 0.9, -B.waistD / 2 + 0.25);
+      this.belly.scale.set(0.001, 0.001, 0.001);
+      this.belly.visible = false;
+      j.spine.add(this.belly);
+    }
+    this.pregF = 0;
+    // the NPC Collar, if they wear it (rebuilt with the body)
+    if (this.collar) this.collar.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+    this.collar = null;
+    if (this.collarOn) { this.collarOn = false; this.setCollar(true); }
     // glowing eyes for creatures of the night
     if (app.glow) {
       const gm = new THREE.MeshBasicMaterial({ color: app.glow });
@@ -484,6 +515,71 @@ export class HumanModel {
       m.userData.uLight.value = this.lightF;
       if (m.userData.uTorch) m.userData.uTorch.value = this.torchF || 0;
     }
+  }
+
+  // pregnancy 0..1: the belly shows from about the third month and grows to term
+  // the NPC Collar: a band of steel round the neck with a ring at the front for the chain
+  setCollar(on) {
+    on = !!on;
+    if (on === !!this.collarOn) return;
+    this.collarOn = on;
+    if (!on) {
+      if (this.collar) {
+        this.collar.parent && this.collar.parent.remove(this.collar);
+        this.collar.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+      }
+      this.collar = null;
+      return;
+    }
+    if (!this.j || !this.j.head) return;
+    const g = new THREE.Group();
+    const mat = new THREE.MeshPhongMaterial({ color: 0x8a8f98, specular: 0xf0f2f8, shininess: 80, emissive: 0x1a1c20 });
+    const W = 9.5, Hh = 1.25, T = 0.55, y = 0.55;
+    for (const [sx, sz, w, d] of [[0, -1, W, T], [0, 1, W, T], [-1, 0, T, W], [1, 0, T, W]]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, Hh, d), mat);
+      m.position.set(sx * (W / 2 - T / 2), y, sz * (W / 2 - T / 2));
+      g.add(m);
+    }
+    // the buckle behind, and the ring in front that the chain hangs from
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 0.4), mat);
+    buckle.position.set(0, y, W / 2 + 0.1);
+    g.add(buckle);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.2, 6, 14), mat);
+    ring.position.set(0, y - 0.85, -W / 2 - 0.15);
+    g.add(ring);
+    const anchor = new THREE.Object3D();
+    anchor.position.set(0, y - 1.55, -W / 2 - 0.15);
+    g.add(anchor);
+    g.name = 'collar';
+    this.collarAnchor = anchor;
+    this.j.head.add(g);
+    this.collar = g;
+  }
+
+  // where the chain is fixed: the bottom of the collar's ring, in world space
+  collarPoint(out) {
+    if (!this.collarAnchor) return null;
+    this.group.updateMatrixWorld(true);
+    return this.collarAnchor.getWorldPosition(out);
+  }
+
+  setPregnancy(f) {
+    f = Math.max(0, Math.min(1, f || 0));
+    if (!this.belly || Math.abs(f - this.pregF) < 0.005) return;
+    this.pregF = f;
+    // it shows from about the fourth month and grows steadily to a full, rounded bump at term
+    const g = Math.max(0, Math.min(1, (f - 0.15) / 0.75));
+    const e = Math.pow(g, 0.8);
+    this.belly.visible = e > 0.02;
+    this.belly.scale.set(0.72 + 0.3 * e, 0.75 + 0.27 * e, Math.max(0.001, e * 1.2));
+  }
+
+  // how far a dead body has decayed: 0 fresh .. 1 grey
+  setRot(r) {
+    r = Math.max(0, Math.min(1, r || 0));
+    if (Math.abs(r - (this.rotF || 0)) < 0.01) return;
+    this.rotF = r;
+    for (const m of this.materials) if (m.userData.uRot) m.userData.uRot.value = r;
   }
 
   // ------------------------------------------------------------------ animation
@@ -658,8 +754,9 @@ export class HumanModel {
       case 'crouch': case 'sneak': p.hipLX += 0.9; p.hipRX += 0.9; p.knL -= 1.5; p.knR -= 1.5; p.anL += 0.6; p.anR += 0.6; lean += 0.35; break;
       default: break;
     }
-    // ---- poses (server-chosen or idle)
-    this._pose(p, s.pose, B);
+    // ---- poses (server-chosen or idle) - never on the dead, who lie straight and still
+    if (!s.dead) this._pose(p, s.pose, B);
+    else { p.shLZ = -0.25; p.shRZ = 0.25; p.elL = 0.2; p.elR = 0.25; p.headZ = 0.25; p.knL = -0.1; p.knR = -0.05; }
     // ---- the body shows the feeling: posture, tension and tremble layered over whatever they are doing
     const busyAnim = ['cheer', 'giddy', 'cry', 'despair', 'rage', 'sulk', 'dance', 'sleep', 'down', 'dead', 'faint', 'unconscious', 'fight_stance'].includes(anim);
     if (!lieDown && !busyAnim) this._emotionLayer(p, s, B, moving, (o) => { if (o.lean) lean += o.lean; if (o.dy) hipsY += o.dy; });
@@ -669,7 +766,7 @@ export class HumanModel {
       if (fem > 0.5) { p.hipLZ = 0.06; p.hipRZ = -0.06; p.knL = -1.35; p.knR = -1.55; }
       if (anim === 'idle' || anim === 'sit') { p.shLX = 0.35; p.shRX = 0.35; p.elL = 0.75; p.elR = 0.75; if (fem > 0.5) { p.shLY = -0.35; p.shRY = 0.35; } }
     }
-    if (s.held && !['hammer', 'chop', 'mine', 'saw', 'build', 'eat', 'drink', 'play_music', 'dance'].includes(anim) && !s.pose) {
+    if (s.held && !s.dead && !['hammer', 'chop', 'mine', 'saw', 'build', 'eat', 'drink', 'play_music', 'dance'].includes(anim) && !s.pose) {
       p.elR = Math.max(p.elR, 0.7); p.shRX = Math.max(p.shRX, 0.25);
     }
     // ---- foot planting on steps and slabs (two-bone IK on each leg)
@@ -833,6 +930,7 @@ export class HumanModel {
     switch (pose) {
       case 'hands_on_hips': p.shLZ = -0.7; p.shRZ = 0.7; p.shLX = -0.2; p.shRX = -0.2; p.shLY = -1.45; p.shRY = 1.45; p.elL = 1.6; p.elR = 1.6; break;
       case 'hand_on_hip': p.shLZ = -0.7; p.shLX = -0.2; p.shLY = -1.45; p.elL = 1.6; p.pelvisZ = (p.pelvisZ || 0) + 0.06 * (1 + B.fem); p.headZ = 0.06; break;
+      case 'hand_on_belly': p.shRX = 0.55; p.shRY = 0.75; p.shRZ = 0.12; p.elR = 1.55; p.shLX = -0.3; p.shLY = 0.85; p.shLZ = -0.1; p.elL = 1.1; p.chestX = -0.06; break;
       case 'arms_crossed': p.shLX = 0.42; p.shRX = 0.42; p.shLY = -1.25; p.shRY = 1.25; p.shLZ = 0.0; p.shRZ = 0.0; p.elL = 1.95; p.elR = 1.85; break;
       case 'arms_behind_back': p.shLX = -0.35; p.shRX = -0.35; p.shLY = 0.9; p.shRY = -0.9; p.shLZ = -0.12; p.shRZ = 0.12; p.elL = 0.9; p.elR = 0.9; p.chestX = -0.05; break;
       case 'hands_clasped': p.shLX = 0.3; p.shRX = 0.3; p.shLY = -0.85; p.shRY = 0.85; p.shLZ = 0.05; p.shRZ = -0.05; p.elL = 0.8; p.elR = 0.8; p.headX = 0.12; p.knL = -0.2; p.hipLZ = 0.06; break;
@@ -841,6 +939,13 @@ export class HumanModel {
       case 'hair_tuck': p.shRX = 0.9; p.shRZ = 0.8; p.shRY = 0.6; p.elR = 2.4; p.headZ = -0.14; p.shLX = 0.2; p.elL = 0.4; break;
       case 'shy': p.shLX = 0.3; p.shRX = 0.3; p.shLY = -0.85; p.shRY = 0.85; p.elL = 0.8; p.elR = 0.8; p.headX = 0.28; p.headZ = 0.1; p.knR = -0.35; p.hipRZ = -0.08; p.anR = 0.25; break;
       case 'cover_body': p.shLX = 0.45; p.shLY = -1.25; p.shLZ = 0.05; p.elL = 1.95; p.shRX = 0.3; p.shRY = 1.1; p.shRZ = -0.05; p.elR = 1.2; p.headX = 0.35; p.knL = -0.25; p.knR = -0.25; p.hipLZ = 0.05; p.hipRZ = -0.05; break;
+      // pulled along on a chain and fighting it: leaning back, both hands on the chain in front, heels dug in
+      case 'dragged': p.shLX = 1.15; p.shRX = 1.15; p.shLY = -0.55; p.shRY = 0.55; p.shLZ = 0.05; p.shRZ = -0.05; p.elL = 0.9; p.elR = 0.9;
+        p.chestX = -0.26; p.headX = -0.12; p.knL -= 0.35; p.knR -= 0.2; p.hipLX += 0.25; p.hipRX += 0.1; break;
+      // both hands at the throat, pulling at the collar
+      case 'collar_tug': { const j = Math.sin(this.t * 7.5) * 0.07;
+        p.shLX = 1.05 + j; p.shRX = 1.05 - j; p.shLY = -1.05; p.shRY = 1.05; p.shLZ = 0.15; p.shRZ = -0.15; p.elL = 2.35; p.elR = 2.35;
+        p.headX = -0.18; p.headZ = j * 0.6; break; }
       case 'cower': p.shLX = 1.35; p.shRX = 1.35; p.shLY = -0.7; p.shRY = 0.7; p.shLZ = 0.1; p.shRZ = -0.1; p.elL = 2.1; p.elR = 2.1; p.knL -= 0.6; p.knR -= 0.6; p.hipLX += 0.4; p.hipRX += 0.4; p.headX = 0.4; break;
       case 'hands_on_counter': p.shLX = 0.65; p.shRX = 0.65; p.shLY = -0.3; p.shRY = 0.3; p.elL = 0.45; p.elR = 0.45; break;
       case 'wave': p.shRZ = 2.5; p.shRX = 0.2; p.elR = 0.5 + Math.sin(this.t * 9) * 0.45; p.headZ = 0.08; break;
