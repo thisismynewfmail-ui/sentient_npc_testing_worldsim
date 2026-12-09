@@ -189,6 +189,8 @@ export function visualBoxes(id, meta, nb) {
       return [[bx[0], sh === 'banner' ? 0 : 0.0, bx[2], bx[3], 1, bx[5]]];
     }
     case 'lily': return [[0, 0, 0, 1, 1 / 32, 1]];
+    // the thinnest snow (meta 0) has no collision but must still be seen: a dusting 1/16 high
+    case 'layer': { const hh = (meta & 7) / 8; return [[0, 0, 0, 1, hh > 0 ? hh : 1 / 16, 1]]; }
     case 'liquid': return null;
     case 'cross': case 'crop': return null;
     case 'none': return [];

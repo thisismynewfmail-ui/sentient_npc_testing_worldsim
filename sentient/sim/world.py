@@ -85,6 +85,8 @@ class World:
                         with open(path, "rb") as f:
                             c = Chunk.from_save(f.read())
                     c.touched = True
+                    if c.biomes is None:
+                        c.biomes = self.column_biomes(cx, cz)     # saved before chunks carried their climate
                     self.chunks[key] = c
                     self._notify_chunk(c)
                     return c
@@ -113,6 +115,18 @@ class World:
         fut.add_done_callback(lambda f, k=key: self._done(k, f))
         return None
 
+    def column_biomes(self, cx, cz):
+        """The biome of every column of a chunk, from the world map (index (lx << 4) | lz)."""
+        out = bytearray(CS * CS)
+        x0, z0 = cx * CS, cz * CS
+        for lx in range(CS):
+            for lz in range(CS):
+                try:
+                    out[(lx << 4) | lz] = self.wm.column(x0 + lx, z0 + lz)[1] & 255
+                except Exception:
+                    out[(lx << 4) | lz] = 4
+        return bytes(out)
+
     def _done(self, key, fut):
         try:
             data = fut.result()
@@ -123,6 +137,8 @@ class World:
                 self.pending.pop(key, None)
             return
         c = Chunk.from_worker(data)
+        if c.biomes is None:
+            c.biomes = self.column_biomes(c.cx, c.cz)    # (the version-1 generator does not record them)
         with self.lock:
             t0 = self.pending.pop(key, (None, time.time()))[1]
             if key not in self.chunks:

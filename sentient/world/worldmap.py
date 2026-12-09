@@ -17,7 +17,10 @@ WATER = 47           # top y of sea water blocks
 LATTICE = 8          # lattice spacing for slowly varying fields
 
 BIOMES = ["ocean", "deep_ocean", "beach", "river", "plains", "meadow", "forest", "birch_forest", "dark_forest",
-          "taiga", "tundra", "snowy_peaks", "mountains", "desert", "savanna", "jungle", "swamp", "wasteland"]
+          "taiga", "tundra", "snowy_peaks", "mountains", "desert", "savanna", "jungle", "swamp", "wasteland",
+          # generation 2 (appended: biome ids never move; version-1 worlds never produce these)
+          "autumn_forest", "cherry_grove", "snowy_taiga", "giant_taiga", "alpine_meadow", "badlands", "highlands",
+          "tropical_beach", "volcanic", "bamboo_forest"]
 BIOME_ID = {b: i for i, b in enumerate(BIOMES)}
 
 # base temperature (deg C, annual mean) and colours for map rendering
@@ -40,6 +43,16 @@ BIOME_INFO = {
     "jungle": {"temp": 27, "color": (40, 130, 40)},
     "swamp": {"temp": 18, "color": (76, 96, 60)},
     "wasteland": {"temp": 20, "color": (110, 96, 86)},
+    "autumn_forest": {"temp": 10, "color": (196, 112, 46)},
+    "cherry_grove": {"temp": 13, "color": (232, 166, 196)},
+    "snowy_taiga": {"temp": -4, "color": (196, 214, 210)},
+    "giant_taiga": {"temp": 5, "color": (58, 92, 64)},
+    "alpine_meadow": {"temp": 2, "color": (150, 176, 110)},
+    "badlands": {"temp": 28, "color": (196, 110, 60)},
+    "highlands": {"temp": 9, "color": (132, 150, 96)},
+    "tropical_beach": {"temp": 27, "color": (238, 222, 170)},
+    "volcanic": {"temp": 24, "color": (62, 52, 52)},
+    "bamboo_forest": {"temp": 24, "color": (96, 168, 64)},
 }
 
 

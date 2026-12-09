@@ -44,10 +44,17 @@ def create_world(seed, size=4096, progress=None, years=520, version=GEN_VERSION)
         for t in hist.towns:
             t["gen"] = version                # towns are planned and built by that generation's engines
     for t in hist.towns:
-        wm.set_site_radius(t["site"], t["r"], keep_water=False)
+        wm.set_site_radius(t["site"], t["r"], keep_water=bool(t.get("keep_water")))
     if progress:
         progress("Laying roads", 0.5)
-    wm.make_roads([t for t in hist.towns if not t["destroyed"]])
+    # hidden peoples (version 2) have no roads to the rest of the world: nobody knows the way
+    wm.make_roads([t for t in hist.towns if not t["destroyed"] and not t.get("hidden")])
+    if version >= 2:
+        if progress:
+            progress("Finding the sites of a lost age", 0.9)
+        wm.place_pois(hist.towns)
+        if hasattr(hist, "settle_pois"):
+            hist.settle_pois(wm.pois)
     if progress:
         progress("World ready", 1.0)
     return wm, hist, time.time() - t0
