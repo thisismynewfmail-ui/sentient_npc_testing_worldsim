@@ -4,7 +4,7 @@ import { PERSON_LIGHT } from './person.js';
 import * as THREE from 'three';
 import { clamp, lerp, rng } from './util.js';
 
-const SEASON_GRASS = { spring: [0.92, 1.08, 0.82], summer: [0.98, 1.0, 0.86], autumn: [1.25, 0.95, 0.58], winter: [0.9, 0.88, 0.8] };
+const SEASON_GRASS = { spring: [0.96, 1.04, 0.88], summer: [1.0, 1.0, 0.86], autumn: [1.2, 0.97, 0.62], winter: [0.92, 0.9, 0.84] };
 const SEASON_LEAF = { spring: [0.95, 1.1, 0.9], summer: [0.92, 1.0, 0.88], autumn: [1.55, 0.92, 0.42], winter: [0.82, 0.8, 0.74] };
 
 export class Environment {

@@ -254,25 +254,26 @@ export function drawSprite(sp) {
   return p.done();
 }
 
-// isometric cube from the block's own textures
+// isometric cube from the block's own textures (64 px: each 32 px face is drawn 1:1, no pixels dropped)
 export function blockIcon(bid) {
   const b = REG.blocks[bid];
   const c = document.createElement('canvas');
-  c.width = c.height = 32;
+  c.width = c.height = 64;
   const g = c.getContext('2d');
   g.imageSmoothingEnabled = false;
   if (!b || !TEX) return c;
   const t = b.tex || {};
   const L = (n) => (TEX.index.has(n) ? TEX.index.get(n) : 0);
-  const flat = ['cross', 'crop', 'torch', 'lantern', 'candle', 'ladder', 'potted', 'chain', 'sign', 'painting', 'banner', 'vine', 'lily', 'pane', 'door', 'brazier'];
+  const flat = ['cross', 'crop', 'torch', 'lantern', 'candle', 'ladder', 'potted', 'chain', 'sign', 'painting', 'banner', 'vine', 'lily', 'pane',
+    'door', 'brazier', 'hanging', 'cup', 'campfire', 'scaffold'];
   if (flat.includes(b.shape)) {
     if (b.shape === 'door') {
-      g.drawImage(textureCanvas(TEX, L(t.top || t.all)), 8, 0, 16, 16);
-      g.drawImage(textureCanvas(TEX, L(t.all)), 8, 16, 16, 16);
+      g.drawImage(textureCanvas(TEX, L(t.top || t.all)), 16, 0, 32, 32);
+      g.drawImage(textureCanvas(TEX, L(t.all)), 16, 32, 32, 32);
+    } else if (b.shape === 'campfire') {
+      g.drawImage(textureCanvas(TEX, L(t.top)), 0, 0, 64, 64);
     } else {
-      const img = textureCanvas(TEX, L(t.all || t.side || t.top));
-      g.drawImage(img, 0, 0, 32, 32);
-      if (b.name === 'flower') { g.globalCompositeOperation = 'source-atop'; }
+      g.drawImage(textureCanvas(TEX, L(t.all || t.side || t.top)), 0, 0, 64, 64);
     }
     return c;
   }
@@ -281,16 +282,16 @@ export function blockIcon(bid) {
   const right = textureCanvas(TEX, L(t.side || t.all || t.top));
   const hgt = b.shape === 'slab' ? 0.5 : b.shape === 'carpet' || b.shape === 'layer' ? 0.15 : 1;
   // top face
-  g.setTransform(1, 0.5, -1, 0.5, 16, 2 + (1 - hgt) * 14);
-  g.drawImage(top, 0, 0, 16, 16);
+  g.setTransform(1, 0.5, -1, 0.5, 32, 4 + (1 - hgt) * 28);
+  g.drawImage(top, 0, 0, 32, 32);
   // left face
-  g.setTransform(1, 0.5, 0, 1 * hgt, 0, 10 + (1 - hgt) * 14);
-  g.drawImage(left, 0, 0, 16, 16);
-  g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, 0, 16, 16);
+  g.setTransform(1, 0.5, 0, 1 * hgt, 0, 20 + (1 - hgt) * 28);
+  g.drawImage(left, 0, 0, 32, 32);
+  g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, 0, 32, 32);
   // right face
-  g.setTransform(1, -0.5, 0, 1 * hgt, 16, 18 + (1 - hgt) * 14);
-  g.drawImage(right, 0, 0, 16, 16);
-  g.fillStyle = 'rgba(0,0,0,0.42)'; g.fillRect(0, 0, 16, 16);
+  g.setTransform(1, -0.5, 0, 1 * hgt, 32, 36 + (1 - hgt) * 28);
+  g.drawImage(right, 0, 0, 32, 32);
+  g.fillStyle = 'rgba(0,0,0,0.42)'; g.fillRect(0, 0, 32, 32);
   g.setTransform(1, 0, 0, 1, 0, 0);
   return c;
 }

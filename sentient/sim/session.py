@@ -895,6 +895,15 @@ class Session:
                     return r
         if path == "perf":
             return 200, self.perf_info(), "json"
+        if path == "debug/column":
+            # terrain at a column, from the world map (no chunk needed): height, biome and what is there
+            try:
+                x, z = int(float(q.get("x", 0))), int(float(q.get("z", 0)))
+            except (TypeError, ValueError):
+                return 400, {"error": "x and z"}, "json"
+            h, biome, info = self.wm.column(x, z)
+            return 200, {"x": x, "z": z, "h": h, "biome": BIOMES[biome] if 0 <= biome < len(BIOMES) else biome,
+                         "water": info.get("water"), "site": info.get("site"), "road": info.get("road")}, "json"
         if path == "nn":
             return 200, self.nn_info(q.get("id")), "json"
         return None
@@ -948,7 +957,7 @@ class Session:
                 "rivers": [{"pts": r["pts"], "w": r["w"]} for r in self.wm.rivers],
                 "civs": [{"id": c["id"], "name": c["name"], "color": c["color"], "culture": c["culture"], "fallen": c.get("fallen")}
                          for c in self.hist.civs],
-                "player": self.player.pos}
+                "player": self.player.pos, "spawn": self.player.spawn}
 
     def npc_detail(self, nid):
         return self.npcs.detail(nid) if hasattr(self, "npcs") else {"error": "no npcs"}
