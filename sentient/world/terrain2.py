@@ -139,6 +139,23 @@ FAUNA = {
 BI = {name: i for i, name in enumerate(BIOMES)}
 
 
+def _noise_quantiles():
+    """Where a patch threshold must lie for a patch noise to cover a given share of the ground."""
+    p = Perlin(12345)
+    r = random.Random(7)
+    v = sorted(p.noise2(r.random() * 300.0, r.random() * 300.0) for _ in range(6000))
+    return v
+
+
+_Q = _noise_quantiles()
+
+
+def patch_thr(frac):
+    """Threshold t such that noise2 > t on about `frac` of the land."""
+    frac = clamp(frac, 0.0, 1.0)
+    return _Q[min(len(_Q) - 1, max(0, int((1.0 - frac) * len(_Q))))]
+
+
 class GenContext(T1.GenContext):
     """Per-process generator state for version-2 worlds."""
     version = 2
@@ -150,6 +167,8 @@ class GenContext(T1.GenContext):
         self.n_dens = Perlin(hash64(seed, "v2density"))
         self.n_strata = Perlin(hash64(seed, "v2strata"))
         self.n_lava = Perlin(hash64(seed, "v2lava"))
+        self.n_patch = Perlin(hash64(seed, "v2patch"))
+        self.n_patch2 = Perlin(hash64(seed, "v2patch2"))
         self.poi_by_region = None
 
 
@@ -423,32 +442,33 @@ def generate(ctx, cx, cz):
             if bname in ("volcanic", "wasteland") and g > 0.15:
                 rock = BASALT
             banded = False
-            # surface variety
-            hv = hash01(seed, x, z, "srf")
-            if bname in ("dark_forest", "autumn_forest", "bamboo_forest") and hv < 0.3:
+            # surface variety, in patches (two noise fields with a little grain at the edges): never salt-and-pepper
+            pa = ctx.n_patch.noise2(x / 11.0, z / 11.0) + (hash01(seed, x, z, "srf") - 0.5) * 0.12
+            pb = ctx.n_patch2.noise2(x / 7.0 + 40.0, z / 7.0 - 70.0) + (hash01(seed, x, z, "srf2") - 0.5) * 0.12
+            if bname in ("dark_forest", "autumn_forest", "bamboo_forest") and pa > patch_thr(0.3):
                 surf = PODZOL
-            elif bname == "taiga" and hv < 0.45:
+            elif bname == "taiga" and pa > patch_thr(0.45):
                 surf = GRASS
             elif bname == "giant_taiga":
-                surf = COARSE if hv < 0.2 else (MOSS if hv < 0.32 else PODZOL)
+                surf = COARSE if pa > patch_thr(0.2) else (MOSS if pb > patch_thr(0.15) else PODZOL)
             elif bname == "savanna":
-                surf = DRY_GRASS if hv < 0.45 else (COARSE if hv < 0.55 else GRASS)
-            elif bname == "highlands" and hv < 0.15:
+                surf = DRY_GRASS if pa > patch_thr(0.45) else (COARSE if pb > patch_thr(0.12) else GRASS)
+            elif bname == "highlands" and pa > patch_thr(0.15):
                 surf = COARSE
-            elif bname == "alpine_meadow" and hv < 0.08:
+            elif bname == "alpine_meadow" and pb > patch_thr(0.08):
                 surf = STONE
-            elif bname == "swamp" and hv < 0.25:
+            elif bname == "swamp" and pa > patch_thr(0.25):
                 surf = MUD
-            elif bname == "wasteland" and hv < 0.4:
+            elif bname == "wasteland" and pa > patch_thr(0.4):
                 surf = CRACKED
             elif bname == "volcanic":
-                surf = ASH if hv < 0.35 else (OBSIDIAN if hv < 0.4 else BASALT)
+                surf = ASH if pa > patch_thr(0.35) else (OBSIDIAN if pb > patch_thr(0.06) else BASALT)
             elif bname == "badlands":
-                surf = RED_SAND if hv < 0.7 else (COARSE if hv < 0.8 else DRY_GRASS)
+                surf = COARSE if pa > patch_thr(0.15) else (DRY_GRASS if pb > patch_thr(0.15) else RED_SAND)
                 banded = True
             elif bname == "mountains":
                 if h > 92:
-                    surf = GRAVEL if hv < 0.3 else STONE
+                    surf = GRAVEL if pb > patch_thr(0.3) else STONE
                 elif h < 78:
                     surf, sub, depth = GRASS, DIRT, 2
             # steep ground: the soil slips off and rock shows (grass stays on the rim of gentler drops)

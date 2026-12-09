@@ -297,7 +297,7 @@ class WorldMap2(WorldMap):
             for i in range(len(pts) - 1):
                 self._index_segment("road", (ri, i), pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], rd["w"] + 6)
         for si, st in enumerate(self.sites):
-            pad = st["r"] * 1.35 + 4
+            pad = st["r"] * 1.65 + 4
             self._index_segment("site", si, st["x"], st["z"], st["x"], st["z"], pad)
 
     def _rebuild_lakes(self):
@@ -431,8 +431,12 @@ class WorldMap2(WorldMap):
                 st = self.sites[ref]
                 d = math.hypot(x - st["x"], z - st["z"])
                 R = st["r"]
-                if d < R * 1.35:
-                    k = smoothstep(R * 0.9, R * 1.35, d)
+                if d < R * 1.35 + R * 0.3:
+                    # the levelled ground meets the land along an irregular edge, never in neat rings
+                    reach = R * (1.35 + 0.3 * (self.n_misc.noise2(x / 37.0 + 11.0, z / 37.0 - 7.0) * 0.5 + 0.5))
+                    if d >= reach:
+                        continue
+                    k = smoothstep(R * 0.9, reach, d)
                     base = st["h"]
                     nh = base + (h - base) * k
                     if water_level is not None and d < R * 0.95:

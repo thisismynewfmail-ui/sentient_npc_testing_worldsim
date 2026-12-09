@@ -332,6 +332,10 @@ item("seed_flower", "Flower Seeds", "seed", value=1.0, sprite=spr("seeds", "#a08
 for _t in ("oak", "birch", "pine", "jungle", "acacia", "dark"):
     item("sapling_" + _t, _t.capitalize() + " Sapling", "seed", value=1.0, sprite=spr("sapling", "#40802a", "#7a5a32"),
          tags=["seed", "tree", "genetic"], seed={"plant": "tree", "tree": _t, "block": B.bid("sapling")})
+for _t, _c in (("maple", "#b0402a"), ("cherry", "#e8a0c0"), ("spruce", "#2f5a44"), ("palm", "#4a8a30"), ("willow", "#6a9a3c"),
+               ("redwood", "#336230")):
+    item("sapling_" + _t, _t.capitalize() + " Sapling", "seed", value=1.5, sprite=spr("sapling", _c, "#7a5a32"),
+         tags=["seed", "tree", "genetic"], seed={"plant": "tree", "tree": _t, "block": B.bid("sapling")})
 item("flower_item", "Flower", "material", value=1.0, sprite=spr("flower", "#e070a0", "#40802a"), tags=["flower", "genetic", "gift"])
 item("bouquet", "Bouquet", "goods", stack=1, value=8.0, sprite=spr("bouquet", "#e070a0", "#40802a"), tags=["flower", "gift", "romance"])
 item("wreath", "Flower Wreath", "goods", stack=1, value=10.0, sprite=spr("wreath", "#e0a0c0", "#40802a"), tags=["flower", "gift"])

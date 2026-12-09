@@ -721,7 +721,7 @@ P.log_side = (t, p) => {
 P.log_top = (t, p) => { const w = WOOD[p] || WOOD.oak; return logEnd(t, rampOf(w[0], 6, 0.4, 10), rampOf(w[1], 4, 0.4, 8)); };
 const LEAF = {
   oak: '#3f7a2a', birch: '#5e8e34', pine: '#2f5e38', jungle: '#2f8a22', acacia: '#6c8c26', dark: '#264e1a', blossom: '#efa8c6',
-  autumn: '#d06a24', maple: '#b8321e', golden: '#dca42e', spruce: '#2b5644', willow: '#6a9a3c', redwood: '#336230', palm: '#3e8a2c',
+  autumn: '#c2642a', maple: '#a3362a', golden: '#c08a2e', spruce: '#2b5644', willow: '#6a9a3c', redwood: '#336230', palm: '#3e8a2c',
 };
 P.leaves = (t, p) => {
   const base = LEAF[p] || LEAF.oak;

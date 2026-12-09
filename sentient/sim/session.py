@@ -1003,7 +1003,9 @@ def block_drops(bid, meta, tile, tool, rng):
         r = rng.random()
         if r < 0.08:
             kind = name.split("_", 1)[1]
-            sap = "sapling_" + (kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark") else "oak")
+            kind = {"golden": "maple", "blossom": "cherry", "autumn": "oak"}.get(kind, kind)
+            sap = "sapling_" + (kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark", "maple", "cherry", "spruce", "palm",
+                                                 "willow", "redwood") else "oak")
             out.append(I.make(sap, 1, g=None))
         elif r < 0.25:
             out.append(I.make("stick", 1))

@@ -713,6 +713,20 @@ class HallBuilder(MegaBase):
         # carpet runner
         for z in range(1, zb - 1):
             bp.set(aisle, 1, z, B.CARPET["red"])
+        # the chamber doors are decided first and the hall floor in front of each is kept clear (a desk or a
+        # guard post set against the back wall must never stand in front of a bedroom door)
+        n = 2 if w >= 15 else 1
+        cw = (w - 2 - (n - 1)) // n
+        chambers = []
+        x0 = 1
+        for i in range(n):
+            cx0, cx1 = x0, x0 + cw - 1 if i < n - 1 else w - 2
+            dx = (cx0 + cx1) // 2
+            if dx == aisle:
+                dx += 1 if dx + 1 <= cx1 else -1
+            chambers.append((cx0, cx1, dx))
+            plan.mark(dx, zb - 1, "res")
+            x0 = cx1 + 2
         # throne on a dais at the back of the hall
         tz = zb - 2
         plan.mark(aisle, tz, "free")
@@ -737,19 +751,12 @@ class HallBuilder(MegaBase):
         self.stations_into(plan, 1, 1, w - 2, zb - 1, 0, guard)
         for x in range(2, w - 2, 4):
             bp.set(x, top, (zb) // 2, b("lamp_block") if self.tech > 0.7 else b("lantern"))
-        # chambers: two doors from the hall into bedrooms
-        n = 2 if w >= 15 else 1
-        cw = (w - 2 - (n - 1)) // n
-        x0 = 1
-        for i in range(n):
-            cx0, cx1 = x0, x0 + cw - 1 if i < n - 1 else w - 2
+        # chambers: doors from the hall into bedrooms
+        for i, (cx0, cx1, dx) in enumerate(chambers):
             if i < n - 1:
                 for z in range(zb + 1, d - 1):
                     for yy in range(1, top):
                         bp.set(cx1 + 1, yy, z, wall)
-            dx = (cx0 + cx1) // 2
-            if dx == aisle:
-                dx += 1 if dx + 1 <= cx1 else -1
             self.door(dx, 1, zb, N_, door=B.DOOR["dark"])
             cplan = self.plan_for(cx0, zb + 1, cx1, d - 2, [(dx, zb + 1)])
             self._place_bed(cplan, cx0, zb + 1, cx1, d - 2, 0, "bedroom", owner_slot=i, bed=B.BED["purple"])
@@ -758,7 +765,6 @@ class HallBuilder(MegaBase):
             self._place_item(cplan, cx0, zb + 1, cx1, d - 2, 0, b("painting"), kind="decor", need_stand=False)
             bp.room("bedroom", cx0, zb + 1, cx1, d - 2, 1, "private", floor=0)
             bp.set((cx0 + cx1) // 2, 3, (zb + 1 + d - 2) // 2, b("lantern"))
-            x0 = cx1 + 2
         bp.room("hall", 1, 1, w - 2, zb - 1, 1, "public", floor=0)
         self.sign(self.door_x + 2 if self.door_x + 2 < w - 1 else self.door_x - 2, 3, -1, self.spec.get("name") or "Palace")
         return self.finish(floors=1, top=top, door=(self.door_x, 1, 0), storey_h=8)

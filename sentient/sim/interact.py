@@ -1305,16 +1305,24 @@ class Interact:
         return None
 
     def _grow_tree(self, x, y, z, kind):
-        from ..world.terrain import _tree_blocks
         w = self.s.world
         rng = random.Random(hash64(self.s.seed, x, y, z, "sapling"))
-        blocks = _tree_blocks(kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark") else "oak", rng, 0)
+        if getattr(self.s.wm, "version", 1) >= 2:
+            # a world of generation 2 grows the trees of its own forests
+            from ..world import flora
+            fk = {"oak": "oak_big" if rng.random() < 0.25 else "oak", "birch": "birch", "pine": "spruce", "jungle": "jungle",
+                  "acacia": "acacia", "dark": "dark", "maple": "maple_red", "cherry": "cherry", "palm": "palm", "spruce": "spruce",
+                  "willow": "willow", "redwood": "redwood"}.get(kind, "oak")
+            blocks = flora.tree(fk, rng, max_t=max(8, min(flora.TALLEST.get(fk, 20), 120 - y)))
+        else:
+            from ..world.terrain import _tree_blocks
+            blocks = _tree_blocks(kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark") else "oak", rng, 0)
         for dx, dy, dz, blk, meta in blocks:
             cur = w.get(x + dx, y + dy, z + dz)
             if cur is None:
                 return False
             if (dx, dy, dz) != (0, 0, 0) and cur != 0 and not B.REPLACEABLE[cur] and not B.IS_LEAVES[cur]:
-                if dx == 0 and dz == 0:
+                if blk in B.LOG.values() and abs(dx) <= 1 and abs(dz) <= 1:
                     return False  # trunk blocked
         for dx, dy, dz, blk, meta in blocks:
             cur = w.get(x + dx, y + dy, z + dz)
