@@ -635,7 +635,7 @@ class Session:
                 meta |= 4
         elif shape == "slab":
             meta = 1 if (hit and hit[1] - y > 0.5 and face != 1) or face == 0 else 0
-        elif shape != "bed" and (shape in ("chair", "pew", "sofa", "station", "bench") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None):
+        elif shape != "bed" and (shape in ("chair", "pew", "sofa", "station", "bench", "signal") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None):
             meta = (f + 2) & 3                      # (beds are furniture too, but two blocks long: handled below)
         elif shape in ("torch", "ladder", "sign", "painting", "banner"):
             # face: 0 bottom,1 top,2 north,3 south,4 west,5 east (three.js-free convention used by the client)

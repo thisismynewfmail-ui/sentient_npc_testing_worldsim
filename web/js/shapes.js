@@ -118,8 +118,8 @@ function computeBoxes(id, sh, meta) {
     case 'toilet': return [[3 / 16, 0, 3 / 16, 13 / 16, 12 / 16, 13 / 16]];
     case 'bathtub': return [[0, 0, 0, 1, 10 / 16, 1]];
     case 'cactus': return [[1 / 16, 0, 1 / 16, 15 / 16, 1, 15 / 16]];
-    case 'lamp_post': return [[6 / 16, 0, 6 / 16, 10 / 16, 1, 10 / 16]];
-    case 'brazier': return [[2 / 16, 0, 2 / 16, 14 / 16, 12 / 16, 14 / 16]];
+    case 'lamp_post': case 'pole': case 'signal': return [[6 / 16, 0, 6 / 16, 10 / 16, 1, 10 / 16]];
+    case 'brazier': case 'campfire': return [[2 / 16, 0, 2 / 16, 14 / 16, 12 / 16, 14 / 16]];
     case 'potted': return [[5 / 16, 0, 5 / 16, 11 / 16, 7 / 16, 11 / 16]];
     case 'gravestone': {
       const f = meta & 3;
@@ -165,6 +165,17 @@ export function visualBoxes(id, meta, nb) {
       return null; // drawn tilted by the mesher
     }
     case 'lantern': return [[5 / 16, 0, 5 / 16, 11 / 16, 8 / 16, 11 / 16], [7 / 16, 8 / 16, 7 / 16, 9 / 16, 1, 9 / 16]];
+    // hangs from the ceiling: a chain or cord from the top of the cell down to the lamp
+    case 'hanging': return T.name[id] === 'paper_lantern'
+      ? [[7.5 / 16, 13 / 16, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16], [4 / 16, 3 / 16, 4 / 16, 12 / 16, 13 / 16, 12 / 16], [6 / 16, 2 / 16, 6 / 16, 10 / 16, 3 / 16, 10 / 16]]
+      : [[7.5 / 16, 10 / 16, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16], [5 / 16, 2 / 16, 5 / 16, 11 / 16, 10 / 16, 11 / 16], [6 / 16, 1 / 16, 6 / 16, 10 / 16, 2 / 16, 10 / 16]];
+    case 'cup': return [[6 / 16, 0, 6 / 16, 10 / 16, 5 / 16, 10 / 16], [10 / 16, 1 / 16, 7.5 / 16, 11.5 / 16, 4 / 16, 8.5 / 16]];
+    // builders' scaffolding: four corner poles and a rail round the top (people climb up inside it)
+    case 'scaffold': return [[0, 0, 0, 2 / 16, 1, 2 / 16], [14 / 16, 0, 0, 1, 1, 2 / 16], [0, 0, 14 / 16, 2 / 16, 1, 1], [14 / 16, 0, 14 / 16, 1, 1, 1],
+      [2 / 16, 14 / 16, 0, 14 / 16, 1, 2 / 16], [2 / 16, 14 / 16, 14 / 16, 14 / 16, 1, 1], [0, 14 / 16, 2 / 16, 2 / 16, 1, 14 / 16], [14 / 16, 14 / 16, 2 / 16, 1, 1, 14 / 16]];
+    case 'pole': return [[6 / 16, 0, 6 / 16, 10 / 16, 1, 10 / 16]];
+    case 'campfire': return null;  // logs and flames drawn by the mesher
+    case 'signal': return null;    // post and signal head drawn by the mesher
     case 'candle': return [[7 / 16, 0, 7 / 16, 9 / 16, 6 / 16, 9 / 16]];
     case 'chain': return [[7.5 / 16, 0, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16]];
     case 'sign': {

@@ -10,7 +10,7 @@ from ..items import clothing as C
 REP_TAGS = ["hero", "friend", "soldier", "enemy", "thug", "musician", "merchant", "thief", "murderer", "healer", "lover",
             "benefactor", "outsider", "noble_ally", "traitor", "builder", "farmer", "scholar"]
 SKILLS = ["melee", "knife", "firearm", "bow", "unarmed", "stealth", "speech", "trade", "crafting", "smithing", "cooking", "farming",
-          "medicine", "music", "building", "mining", "woodcutting", "fishing", "alchemy", "animal_handling"]
+          "medicine", "music", "building", "mining", "woodcutting", "fishing", "alchemy", "animal_handling", "survival"]
 
 
 class Player:
@@ -173,6 +173,8 @@ class Player:
                   "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules", "leash", "kit", "waypoint"):
             if k in d:
                 setattr(p, k, d[k])
+        for s in SKILLS:
+            p.skills.setdefault(s, 0.15)     # skills added since the save was made
         if getattr(p, "kit", 1) < 2:
             p.give_collar()                  # a world from before the collar: it turns up in slot 8 (or the first free one)
         if getattr(p, "kit", 1) < 3 and p.waypoint is None:

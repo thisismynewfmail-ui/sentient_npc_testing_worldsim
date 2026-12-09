@@ -368,6 +368,24 @@ item("stock_certificate", "Stock Certificate", "book", stack=64, value=0, sprite
 item("deed", "Property Deed", "book", stack=1, value=0, sprite=spr("scroll", "#f0e8d0", "#a02020"), tags=["finance", "property"])
 item("coin_purse", "Coin Purse", "valuable", stack=1, value=0, sprite=spr("pouch", "#7a4a28", "#f0d040"), tags=["money"])
 
+# ---------------------------------------------------------------------------
+# generation 2: the café, the noodle bar and the konbini, arcades, museums, the lost civilisation, explorers' kit
+food("espresso", "Espresso", 0, 6, value=2.5, sprite=spr("cup", "#2a1408", "#f0f0f0"), tags=["drink", "stimulant", "cafe"], stimulant=0.5)
+food("latte", "Latte", 2, 12, value=3.5, sprite=spr("cup", "#c69a6a", "#f4f0e8"), tags=["drink", "stimulant", "cafe"], stimulant=0.3)
+food("hot_cocoa", "Hot Cocoa", 3, 12, value=3, sprite=spr("cup", "#6a3a20", "#f0e0d0"), tags=["drink", "cafe", "comfort"], calm=0.15)
+food("croissant", "Croissant", 6, value=3, sprite=spr("bun", "#e0a850", "#a06a20"), tags=["baked", "cafe"])
+food("muffin", "Blueberry Muffin", 6, value=2.5, sprite=spr("bun", "#c09060", "#4a3a8a"), tags=["baked", "cafe"])
+food("ramen", "Bowl of Ramen", 11, 6, value=6, sprite=spr("bowl", "#f0d080", "#c03020"), tags=["cooked", "neo", "hot"])
+food("onigiri", "Onigiri", 6, value=2, sprite=spr("lump", "#f4f4f0", "#1a2a1a"), tags=["neo", "cheap"])
+food("instant_noodles", "Instant Noodles", 7, 4, value=2, sprite=spr("can", "#f0e0a0", "#d03030"), tags=["modern", "preserved", "cheap", "neo"])
+food("bottled_tea", "Bottled Green Tea", 0, 16, value=1.5, sprite=spr("bottle", "#9ad080", "#c0c0c0"), tags=["drink", "modern"])
+item("arcade_token", "Arcade Token", "valuable", stack=64, value=1.0, sprite=spr("ring", "#e0c040", "#a08020"), tags=["leisure", "modern"])
+item("museum_ticket", "Museum Ticket", "book", stack=16, value=2.0, sprite=spr("sheet", "#f0e8d0", "#3a6a8a"), tags=["leisure"])
+item("ancient_relic", "Ancient Relic", "valuable", stack=4, value=120, sprite=spr("gem", "#a0e8ff", "#c0a050"), tags=["relic", "ancient", "luxury"])
+item("glyph_tablet", "Glyph Tablet", "book", stack=4, value=60, sprite=spr("sheet", "#9a9a90", "#d0b050"), tags=["relic", "ancient", "history"])
+item("field_journal", "Field Journal", "book", stack=1, value=4, sprite=spr("book", "#6a4a2a", "#d8c8a0"), tags=["explorer"])
+item("expedition_pack", "Expedition Pack", "goods", stack=1, value=18, sprite=spr("sack", "#6a5a3a", "#3a4a2a"), tags=["explorer", "camp"])
+
 
 def get(key):
     return ITEMS.get(key)

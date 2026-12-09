@@ -1064,9 +1064,12 @@ class Work(AtAnchor):
                     "loom": "weave", "sewing_table": "sew", "printing_press": "press", "scribe_desk": "write",
                     "library_desk": "write", "school_desk": "lecture", "holy_altar": "preach", "music_stand": "play_music",
                     "tavern_bar": "serve", "medical_station": "examine", "guard_post": "stand_guard",
-                    "exchange_terminal": "type", "ceo_desk": "type", "teller_counter": "serve"}.get(st, "work")
+                    "exchange_terminal": "type", "ceo_desk": "type", "teller_counter": "serve", "espresso_machine": "serve",
+                    "noodle_counter": "serve", "konbini_counter": "serve", "arcade_cabinet": "type", "curator_desk": "write",
+                    "cartographer_table": "write"}.get(st, "work")
         npc.held = {"smithing_anvil": "iron_hammer", "carpentry_bench": "iron_saw", "butcher_block": "iron_knife",
-                    "scribe_desk": "quill", "library_desk": "quill", "music_stand": "lute"}.get(st)
+                    "scribe_desk": "quill", "library_desk": "quill", "music_stand": "lute", "curator_desk": "quill",
+                    "cartographer_table": "quill", "espresso_machine": "coffee"}.get(st)
         if ctx.wants_work_outfit(npc):
             ctx.change_outfit(npc, "work")
 

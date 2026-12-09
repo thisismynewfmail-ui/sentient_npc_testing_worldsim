@@ -38,6 +38,8 @@ PROF_SKILL = {
     "fletcher": "crafting", "farmer": "farming", "lumberjack": "woodcutting", "miner": "mining", "guard": "melee", "noble": "speech",
     "musician": "music", "teacher": "speech", "florist": "farming", "executive": "trade", "builder": "building", "fisher": "fishing",
     "hunter": "bow", "shepherd": "animal_handling", "clerk": "speech", "laborer": "building", "soldier": "melee",
+    "barista": "cooking", "explorer": "survival", "noodle_chef": "cooking", "arcade_keeper": "trade", "curator": "speech",
+    "cashier": "trade",
 }
 
 
@@ -243,6 +245,8 @@ def skills_for(rng, profession, age, temper):
         sk["bow"] = max(sk["bow"], 0.3)
     if profession in ("musician",):
         sk["music"] = max(sk["music"], 0.6)
+    if profession in ("explorer", "hunter", "fisher"):
+        sk["survival"] = max(sk.get("survival", 0.0), 0.45 + min(0.35, yrs * 0.02))
     sk["speech"] = round(clamp(sk["speech"] + temper["extraversion"] * 0.3), 3)
     sk["stealth"] = round(clamp(sk["stealth"] + (1 - temper["extraversion"]) * 0.2 + temper["impulsivity"] * 0.1), 3)
     return sk

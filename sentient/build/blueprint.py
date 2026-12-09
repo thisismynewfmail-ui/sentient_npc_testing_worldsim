@@ -16,7 +16,7 @@ PH_CLEAR, PH_FOUND, PH_FLOOR, PH_WALL, PH_UPPER, PH_ROOF, PH_OPEN, PH_INTERIOR, 
 
 # Oriented shapes whose meta low bits hold a facing that must rotate
 _FACING_SHAPES = {"stairs", "door", "bed", "chair", "pew", "sofa", "station", "ladder", "torch", "gravestone", "sign",
-                  "painting", "banner", "bench"}
+                  "painting", "banner", "bench", "signal"}
 _AXIS_SHAPES = {"pipe"}
 
 

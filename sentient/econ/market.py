@@ -90,6 +90,15 @@ STORE_GOODS = {
     "bank": [], "exchange": ["stock_certificate"], "guardhouse": [], "school": ["book", "paper", "quill"],
     "market_hall": ["bread", "apple", "carrot", "potato", "cheddar", "raw_beef", "raw_trout", "flower_item", "honey_jar", "egg", "milk_bottle"],
     "bank_hq": [], "manor_office": [],
+    # generation 2
+    "coffee_shop": ["coffee", "espresso", "latte", "hot_cocoa", "tea", "croissant", "muffin", "juice", "b:coffee_cup"],
+    "noodle_bar": ["ramen", "onigiri", "tea", "bottled_tea", "beer"],
+    "convenience_store": ["instant_noodles", "onigiri", "bottled_tea", "canned_beans", "bread", "water_flask", "candle", "soap",
+                          "bandage", "cigarettes", "newspaper", "cards", "juice"],
+    "arcade": ["arcade_token", "juice", "bottled_tea", "cards", "dice"],
+    "museum": ["museum_ticket", "book", "map_scroll", "glyph_tablet"],
+    "explorers_lodge": ["map_scroll", "compass", "spyglass", "field_journal", "expedition_pack", "b:bedroll", "rope", "torch",
+                        "water_flask", "ration", "bandage", "b:campfire"],
 }
 STALL_GOODS = {"grocer_stall": "greengrocer", "butcher_block": "butchery", "fishmonger_table": "fish_market", "florist_bench": "florist",
                "cheese_press": "creamery", "bakery_oven": "bakery", "general_counter": "general_store", "pawn_counter": "pawnshop",
@@ -101,7 +110,9 @@ SECTOR = {"bakery": "food", "butchery": "food", "greengrocer": "food", "fish_mar
           "brewery": "drink", "tavern": "drink", "smithy": "metal", "gunsmith": "arms", "armory": "arms", "machine_shop": "industry",
           "glassworks": "industry", "jeweler": "luxury", "boutique": "luxury", "clothier": "textile", "weavery": "textile",
           "bank": "finance", "bank_hq": "finance", "exchange": "finance", "market_hall": "trade", "general_store": "trade",
-          "factory": "industry", "print_shop": "media", "builders_guild": "construction", "masonry": "construction"}
+          "factory": "industry", "print_shop": "media", "builders_guild": "construction", "masonry": "construction",
+          "coffee_shop": "food", "noodle_bar": "food", "convenience_store": "trade", "arcade": "leisure", "museum": "media",
+          "explorers_lodge": "trade"}
 TIER_MARKUP = [0.8, 0.92, 1.0, 1.25, 1.55]
 
 
