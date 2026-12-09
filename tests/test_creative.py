@@ -140,6 +140,28 @@ def main():
             check(br.current is None or br.current.name != "disoriented", "and then they get on with things (%s)"
                   % (br.current.name if br.current else "deciding"))
 
+        # ---- someone passed out: caught all the same, and they come out awake (dazed), never inside someone else
+        ko = next((o for o in sorted(mgr.active.values(), key=lambda o: math.dist(o.pos, p.pos)) if o.alive and not o.d.get("party")), None)
+        if ko is not None:
+            ko.body.consciousness = 0.1
+            ko.body.unconscious = True
+            ticks(s, 10)
+            c = nav.nearest_standable(w, int(ko.pos[0]) + 1, int(ko.pos[1]), int(ko.pos[2]), 2)
+            p.pos = [c[0] + 0.5, c[1], c[2] + 0.5]
+            kid_ = ko.id
+            s._handle(conn, {"t": "capsule", "op": "capture", "id": kid_})
+            check(kid_ not in mgr.active and any(x["id"] == kid_ for x in p.capsules), "someone passed out is caught all the same")
+            other = next((o for o in mgr.active.values() if o.alive and not o.d.get("party")), None)
+            at = (int(math.floor(other.pos[0])), int(math.floor(other.pos[1] + 0.05)), int(math.floor(other.pos[2]))) if other else cell
+            p.pos = [at[0] + 2.5, at[1], at[2] + 0.5]
+            s._handle(conn, {"t": "capsule", "op": "release", "x": at[0], "y": at[1], "z": at[2], "id": kid_})
+            ko2 = mgr.active.get(kid_)
+            check(ko2 is not None and not ko2.body.unconscious, "they come out awake, dazed but on their feet")
+            if ko2 is not None and other is not None:
+                check(math.hypot(ko2.pos[0] - other.pos[0], ko2.pos[2] - other.pos[2]) > 0.7,
+                      "set down beside %s, not inside them (%.1f m apart)" % (other.name, math.hypot(ko2.pos[0] - other.pos[0], ko2.pos[2] - other.pos[2])))
+            ticks(s, 300)
+
         # ---- the canister holds six
         caught = 0
         for o in list(mgr.active.values()):

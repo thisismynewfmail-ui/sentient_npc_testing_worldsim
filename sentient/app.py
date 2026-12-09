@@ -13,7 +13,7 @@ from .persist import writer
 DEFAULT_KEYS = {
     "forward": ["KeyW", "ArrowUp"], "back": ["KeyS", "ArrowDown"], "left": ["KeyA", "ArrowLeft"], "right": ["KeyD", "ArrowRight"],
     "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["KeyC", "AltLeft"], "interact": ["KeyE", "Mouse2"],
-    "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
+    "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "waypoint_show": ["KeyO", ""], "waypoint_tp": ["KeyL", ""], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
     "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""], "npc_debug": ["F10", ""], "creative": ["F4", ""], "capsule": ["KeyJ", ""],
     "capsule_prev": ["PageUp", ""], "capsule_next": ["PageDown", ""],
     "party": ["KeyP", ""], "journal": ["KeyJ", ""], "market": ["KeyK", ""], "thoughts": ["KeyR", ""], "pause": ["Escape", ""],
@@ -30,7 +30,7 @@ DEFAULT_SETTINGS = {
                  "npc_detail": "high", "max_fps": 0, "pixel_ratio": 1.0, "fog": True},
     "gameplay": {"aging": True, "bright_night": False, "time_scale": 1.0, "season_lock": None, "season": None,
                  "difficulty": "normal", "autosave_minutes": 5, "show_thoughts": True, "subtitles": True, "gore": True,
-                 "romance": True, "show_names": True, "skinny": False,
+                 "romance": True, "show_names": True, "skinny": False, "grave_zombies": False,
                  "appearance": {"sex": "m", "skin": "#e6bc98", "hair": "#3a2a1a", "style": "crew", "eye": "#4a6a8a", "facial": "none", "form": None}},
     "audio": {"master": 0.8, "music": 0.5, "effects": 0.8, "voices": 0.8},
     "llm": {"enabled": True, "endpoint": "http://10.0.0.125:5080/v1", "api_key": "", "model": "", "context": 8192,

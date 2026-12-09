@@ -2068,6 +2068,9 @@ class Escape(Action):
                 npc.vel[0] = npc.vel[2] = 0.0
             elif r == "stuck":
                 if self.mode == "away":
+                    if (npc.d.get("collar") or {}).get("hook"):
+                        ctx.captive_try(npc, "chain")             # the chain holds
+                        ctx.say(npc, random.choice(["It won't reach...", "Let me GO!", "Come on, come on...", "It's no use..."]))
                     return "fail"
                 return "run" if self._next(npc, ctx) else "done"
             return "run" if self.t < 240.0 else "done"

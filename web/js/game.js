@@ -97,7 +97,8 @@ export class Game extends Emitter {
       () => this.ui.show(false),
       () => this.link.close(),
       () => this.entities.clear(),
-      () => { for (const c of (this.chains || new Map()).values()) c.dispose(); this.chains = new Map(); this.leash = null; },
+      () => { for (const c of (this.chains || new Map()).values()) c.dispose(); this.chains = new Map(); this.leash = null; for (const id of [...(this.hooks || new Map()).keys()]) this._hookMesh(id, null); },
+      () => { if (this._wpm) { this.scene.remove(this._wpm.grp); this._wpm.label.remove(); this._wpm.tex.dispose(); this._wpm = null; } this.waypoint = null; },
       () => this.world.dispose(),
       () => this.debug.shutdown(),
       () => this.admin.disable(true),
@@ -142,6 +143,8 @@ export class Game extends Emitter {
       this.player.setOutfitColor(this.inv.outfit);
       for (const k of ['inventory', 'container', 'station', 'shop']) { const w = this.ui.find(k); if (w && w.obj) w.obj.refresh(); }
     });
+    // the waypoint: where it stands (null: none set) - its marker is drawn through the world while shown (O)
+    on('waypoint', (m) => { this.waypoint = m.pos || null; });
     // the NPC Collar: whose chain is in your hand (null: none)
     on('leash', (m) => { this.leash = m.id ? { id: m.id, len: m.len || 4.2 } : null; });
     on('capsules', (m) => {
@@ -160,7 +163,12 @@ export class Game extends Emitter {
     on('hud', (m) => {
       const prev = this.hud;
       this.hud = m.hud;
-      if (!!m.hud.creative !== !!this.creative) { this.creative = !!m.hud.creative; this.ui.updateCanister(this.capsules || [], this.creative, this.capSel); }
+      if (!!m.hud.creative !== !!this.creative) {
+        this.creative = !!m.hud.creative;
+        this.ui.updateCanister(this.capsules || [], this.creative, this.capSel);
+        const iw = this.ui.find('inventory');
+        if (iw && iw.obj) iw.obj.render();             // the palette comes and goes with creative mode
+      }
       this.env.setClock(m.clock);
       this.env.setWeather(m.weather);
       this.ui.updateHud(m.hud, m.clock, m.weather);
@@ -241,6 +249,11 @@ export class Game extends Emitter {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const hit = this.world.raycast(origin, dir, 14);
     if (!hit) { this.ui.notify('system', 'Look at the ground where they should go.'); return; }
+    // aiming at the ground right beside someone (lying there, say): it's them you mean - catch them, don't set
+    // someone else down on top of them
+    const near = [...this.entities.map.values()].find((e) => e.last && e.last.type === 'npc' && !e.last.dead && e.pos &&
+      Math.hypot(e.pos[0] - (hit.x + 0.5), e.pos[2] - (hit.z + 0.5)) < 1.4 && Math.abs(e.pos[1] - (hit.y + 1)) < 2);
+    if (near) { this.link.send({ t: 'capsule', op: 'capture', id: near.id }); return; }
     const off = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][hit.face] || [0, 1, 0];
     const sel = this.capsules[this.capSel ?? this.capsules.length - 1];
     this.link.send({ t: 'capsule', op: 'release', x: hit.x + off[0], y: hit.y + off[1], z: hit.z + off[2], id: sel ? sel.id : null });
@@ -293,6 +306,12 @@ export class Game extends Emitter {
         const loud = Math.max(0.08, 1 - d / 48) * (m.kind === 'block_hit' ? 1.6 : 1.2);
         if (m.kind === 'block_hit') this.audio.hit(m.mat, loud); else this.audio.breakBlock(m.mat, loud);
       }
+    } else if (m.kind === 'waypoint_tp') {
+      this.audio.open && this.audio.open();
+      this.ui.notify('system', 'Back at your waypoint.');
+    } else if (m.kind === 'collar_hook' || m.kind === 'collar_unhook') {
+      this.audio.chain(1.0, true);
+      setTimeout(() => this.audio.chain(0.5, false), 120);
     } else if (m.kind === 'collar_tug') {
       const c = this.chains && this.chains.get(m.id);
       if (c && c.tug && !(this.leash && this.leash.id === m.id)) c.tug();     // (your own yank already moved it)
@@ -381,6 +400,14 @@ export class Game extends Emitter {
           if (this.creative && e && (this.settings.controls.keys.capsule || []).includes(e.code)) break;
           toggle('journal', () => this.openJournal()); break;
         case 'creative': this.link.send({ t: 'creative', on: !this.creative }); break;
+        case 'waypoint_show':
+          if (open) break;
+          if (!this.waypoint) { this.ui.notify('system', 'No waypoint yet: set one down first (it\'s in your pack).'); break; }
+          this.waypointShow = !this.waypointShow;
+          try { localStorage.setItem('waypoint_show', this.waypointShow ? '1' : '0'); } catch (e2) { /* private mode */ }
+          this.ui.notify('system', this.waypointShow ? 'Waypoint marker shown.' : 'Waypoint marker hidden.');
+          break;
+        case 'waypoint_tp': if (!open) this.link.send({ t: 'waypoint', op: 'tp' }); break;
         case 'capsule': if (this.creative && !open) this._capsule(); break;
         case 'capsule_prev': case 'capsule_next':
           if (this.creative && this.capsules && this.capsules.length) {
@@ -435,11 +462,14 @@ export class Game extends Emitter {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
     for (const e of this.entities.map.values()) {
       if (!e.pos || e.last.type !== 'npc') continue;
-      const v = new THREE.Vector3(e.pos[0] - cam.position.x, e.pos[1] + 1.4 - cam.position.y, e.pos[2] - cam.position.z);
+      const s = e.last;
+      const lying = !!(s.dead || s.uncon || s.sleep || s.anim === 'faint' || s.anim === 'unconscious');
+      // aim at the chest - or, for someone lying down, at the body on the ground (a wider cone: it is longer)
+      const v = new THREE.Vector3(e.pos[0] - cam.position.x, e.pos[1] + (lying ? 0.3 : 1.4) - cam.position.y, e.pos[2] - cam.position.z);
       const d = v.length();
       if (d > 8) continue;
       const a = v.normalize().dot(dir);
-      if (a > 0.93 && (!best || a > best[0])) best = [a, e];
+      if (a > (lying ? 0.86 : 0.93) && (!best || a > best[0])) best = [a, e];
     }
     return best ? best[1] : null;
   }
@@ -469,6 +499,7 @@ export class Game extends Emitter {
     this.env.update(dt, (this.admin.active ? this.admin.camera : this.camera).position);
     this.entities.update(dt, this.admin.active ? this.admin.camera : this.camera);
     this._chains(dt);
+    this._waypointMarker();
     this.debug.update(dt);
     this.ui.tick();
     this._closeGoneNpcMenu();
@@ -489,7 +520,7 @@ export class Game extends Emitter {
     for (const e of this.entities.map.values()) {
       if (e.last && e.last.collar && e.model && e.model.collarPoint && !(e.dist > 48)) want.set(e.id, e);
     }
-    for (const [id, c] of this.chains) if (!want.has(id)) { c.dispose(); this.chains.delete(id); }
+    for (const [id, c] of this.chains) if (!want.has(id)) { c.dispose(); this.chains.delete(id); this._hookMesh(id, null); }
     const b = this._chainB || (this._chainB = new THREE.Vector3());
     const a = this._chainA || (this._chainA = new THREE.Vector3());
     for (const [id, e] of want) {
@@ -498,7 +529,14 @@ export class Game extends Emitter {
       // ring at the front of the collar - so it is that much shorter, and goes taut just as the leash does
       if (!c) { c = new Chain(this.scene, this.world, Math.max(1.5, ((this.leash && this.leash.len) || 4.2) - 0.75), 34, this.audio); this.chains.set(id, c); }
       if (!e.model.collarPoint(b)) continue;
-      if (this.leash && this.leash.id === id && !this.player.dead) {
+      const hk = e.last.hook;
+      this._hookMesh(id, hk);
+      const full = (this.leash && this.leash.len) || 4.2;
+      c.setLength(Math.max(1.5, hk ? full - 0.25 : full - 0.75));
+      if (hk) {
+        a.set(hk[0], hk[1], hk[2]);              // fixed to its hook on the wall
+        c.update(dt, a, b);
+      } else if (this.leash && this.leash.id === id && !this.player.dead) {
         if (this.admin.active) {
           const p = this.player;
           a.set(p.pos[0] - Math.sin(p.yaw) * 0.35 + Math.cos(p.yaw) * 0.25, p.pos[1] + 1.05, p.pos[2] - Math.cos(p.yaw) * 0.35 - Math.sin(p.yaw) * 0.25);
@@ -510,6 +548,98 @@ export class Game extends Emitter {
         c.update(dt, a, b);
       } else c.update(dt, null, b);
     }
+  }
+
+  // the waypoint's marker: a pillar of light from the stone up into the sky and a glowing diamond over it with the
+  // distance, both drawn through everything in between so it can always be found (O shows or hides it)
+  _waypointMarker() {
+    if (this.waypointShow === undefined) {
+      try { this.waypointShow = localStorage.getItem('waypoint_show') !== '0'; } catch (e) { this.waypointShow = true; }
+    }
+    const wp = this.waypoint;
+    const on = !!(wp && this.waypointShow && !this.admin.active);
+    if (!this._wpm) {
+      if (!on) return;
+      const grp = new THREE.Group();
+      const beamMat = new THREE.MeshBasicMaterial({ color: 0x6ab8ff, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 80, 8, 1, true), beamMat);
+      beam.position.y = 40.5;
+      beam.renderOrder = 998;
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const x = c.getContext('2d');
+      x.translate(32, 32); x.rotate(Math.PI / 4);
+      x.fillStyle = 'rgba(120,200,255,0.95)'; x.fillRect(-16, -16, 32, 32);
+      x.strokeStyle = 'rgba(255,255,255,0.95)'; x.lineWidth = 4; x.strokeRect(-16, -16, 32, 32);
+      const tex = new THREE.CanvasTexture(c);
+      const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, transparent: true }));
+      icon.renderOrder = 999;
+      grp.add(beam, icon);
+      this.scene.add(grp);
+      const label = h('div', { class: 'wp-label', style: { position: 'fixed', pointerEvents: 'none', color: '#bfe4ff', font: '600 12px sans-serif',
+        textShadow: '0 1px 3px #000', transform: 'translate(-50%, -100%)', whiteSpace: 'nowrap', zIndex: 5 } });
+      document.body.appendChild(label);
+      this._wpm = { grp, beam, icon, label, tex };
+    }
+    const m = this._wpm;
+    m.grp.visible = on;
+    m.label.style.display = 'none';
+    if (!on) return;
+    const cam = this.camera;
+    m.grp.position.set(wp[0] + 0.5, wp[1] + 1, wp[2] + 0.5);
+    const d = Math.hypot(wp[0] + 0.5 - cam.position.x, wp[1] + 1 - cam.position.y, wp[2] + 0.5 - cam.position.z);
+    const hy = 1.2 + Math.min(6, d * 0.04);
+    m.icon.position.y = hy;
+    const sc = Math.max(0.5, d * 0.045);                     // about the same size on screen, near or far
+    m.icon.scale.set(sc, sc, 1);
+    m.beam.material.opacity = Math.min(0.32, 0.08 + d * 0.004);
+    const v = new THREE.Vector3(wp[0] + 0.5, wp[1] + 1 + hy, wp[2] + 0.5).project(cam);
+    if (v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05) {
+      m.label.style.display = '';
+      m.label.style.left = ((v.x + 1) / 2 * window.innerWidth) + 'px';
+      m.label.style.top = ((1 - v.y) / 2 * window.innerHeight - 14) + 'px';
+      m.label.textContent = 'Waypoint ' + Math.round(d) + ' m';
+    }
+  }
+
+  // the hook a chain is fixed to: a steel plate on the block's face with a ring standing out from it
+  _hookMesh(id, hk) {
+    this.hooks = this.hooks || new Map();
+    const cur = this.hooks.get(id);
+    const key = hk ? hk.join(',') : null;
+    if (cur && cur.key === key) return;
+    if (cur) { this.scene.remove(cur.grp); cur.grp.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); this.hooks.delete(id); }
+    if (!hk) return;
+    const N = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][hk[3]] || [0, 0, -1];
+    const n = new THREE.Vector3(N[0], N[1], N[2]);
+    const mat = new THREE.MeshPhongMaterial({ color: 0x7b8088, specular: 0xe6e9f0, shininess: 70, emissive: 0x16181c });
+    const grp = new THREE.Group();
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.05), mat);
+    plate.position.z = 0.025;
+    const boss = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.08), mat);
+    boss.position.z = 0.07;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.016, 6, 14), mat);
+    ring.rotation.y = Math.PI / 2;              // the ring stands out from the wall
+    ring.position.z = 0.12;
+    for (const bolt of [[-0.08, -0.08], [0.08, -0.08], [-0.08, 0.08], [0.08, 0.08]]) {
+      const bm = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.02), mat);
+      bm.position.set(bolt[0], bolt[1], 0.055);
+      grp.add(bm);
+    }
+    grp.add(plate, boss, ring);
+    // on the block's face: the group's +z points out of the block
+    grp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    grp.position.set(hk[4] + 0.5 + N[0] * 0.5, hk[5] + 0.5 + N[1] * 0.5, hk[6] + 0.5 + N[2] * 0.5);
+    this.scene.add(grp);
+    this.hooks.set(id, { grp, key });
+  }
+
+  // which person's chain is hooked to the block at (x, y, z), if any
+  hookOn(x, y, z) {
+    for (const e of this.entities.map.values()) {
+      const hk = e.last && e.last.hook;
+      if (hk && hk[4] === x && hk[5] === y && hk[6] === z) return e.id;
+    }
+    return null;
   }
 
   // the collar chain at its end: walking on away from them means dragging them - slower the harder they pull back -

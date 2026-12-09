@@ -520,6 +520,12 @@ for _k, _label, _prof, _store, _col, _motif in STATION_DEFS:
                         container=27, tags=["station", "work"])
     PROFESSION_TO_STATION.setdefault(_prof, _k)
 
+# (new blocks only ever go on the end: chunks on disk store ids)
+# A waypoint: a glowing marker stone.  The one the player last set down is where they respawn; its marker shows
+# through the world (O), and L takes them back to it.
+WAYPOINT = _add("waypoint", "Waypoint", tex={"top": "waypoint_top", "side": "waypoint_side", "bottom": "waypoint_bottom"}, hardness=1.2,
+                mat="stone", light=10, color=(90, 150, 230), tags=["waypoint", "light"], value=8)
+
 NUM_BLOCKS = len(BLOCKS)
 assert NUM_BLOCKS < 65535
 

@@ -316,7 +316,9 @@ export class Entities {
       const s = e.last;
       const hgt = s.type === 'npc' ? (this.apps.get(e.id)?.h || 1.7) : s.type === 'creature' ? (s.h || 1) * (s.size || 1) : 0.4;
       const rad = s.type === 'npc' ? 0.38 : s.type === 'creature' ? Math.max(0.25, (s.w || 0.4) * (s.size || 1)) : 0.3;
-      const t = rayCapsule(origin, dir, e.pos, hgt, rad, s.dead);
+      // anyone lying down (dead, passed out, asleep, sunk to the floor) is picked as a low, wide shape on the ground
+      const lying = !!(s.dead || s.uncon || s.sleep || s.anim === 'faint' || s.anim === 'unconscious');
+      const t = rayCapsule(origin, dir, e.pos, hgt, rad, lying);
       if (t !== null && t <= maxDist && (!best || t < best.t)) best = { e, t };
     }
     return best;

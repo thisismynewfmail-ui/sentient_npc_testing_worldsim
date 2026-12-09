@@ -34,6 +34,34 @@ function iconBox(game, it, size = 30) {
   return h('div', { class: 'ic', style: { width: size + 'px', height: size + 'px' } }, h('div', { class: 'icon', style: { inset: '0', backgroundImage: `url(${itemIcon(it)})` } }));
 }
 
+// the creative palette's groups: [name, [item keys]] - every placeable block and useful item, each in one group
+let CREATIVE = null;
+function creativeGroups(g) {
+  if (CREATIVE) return CREATIVE;
+  const R = g.reg, B = R.blocks;
+  const groups = [['Building', []], ['Glass & light', []], ['Doors & furniture', []], ['Workstations', []], ['Nature', []],
+    ['Tools & gear', []], ['Food & goods', []]];
+  const put = (i, k) => groups[i][1].push(k);
+  const skip = new Set(['air', 'bedrock', 'water', 'lava']);
+  for (const [k, d] of Object.entries(R.items)) {
+    if (k.startsWith('cloth:')) continue;
+    const b = d.block ? B[d.block] : null;
+    if (b) {
+      if (skip.has(b.name) || b.hardness < 0) continue;
+      const sh = b.shape, mat = b.mat;
+      if (sh === 'station') put(3, k);
+      else if (mat === 'glass' || (b.light || 0) > 0 || ['torch', 'lantern', 'candle', 'lamp_post', 'brazier'].includes(sh)) put(1, k);
+      else if (['door', 'fence', 'gate', 'pane', 'ladder', 'chain', 'sign', 'bed', 'chair', 'table', 'stool', 'bench', 'pew', 'sofa', 'chest',
+        'toilet', 'bathtub', 'painting', 'banner', 'carpet', 'gravestone', 'floodgate', 'pipe'].includes(sh) || b.furniture || b.container) put(2, k);
+      else if (['plant', 'leaves'].includes(mat) || ['cross', 'cactus', 'lily', 'vine', 'potted'].includes(sh)) put(4, k);
+      else put(0, k);
+    } else if (['tool', 'weapon', 'ammo', 'medical', 'key', 'instrument'].includes(d.cat)) put(5, k);
+    else put(6, k);
+  }
+  CREATIVE = groups.filter(([, items]) => items.length);
+  return CREATIVE;
+}
+
 // =========================================================================== inventory
 export class InventoryWindow {
   constructor(game) {
@@ -78,15 +106,66 @@ export class InventoryWindow {
         h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'inv', op: 'sort' }) }, 'Sort')),
       main, hot,
       h('div', { class: 'muted', style: { fontSize: '11px' } }, 'Shift-click: quick move • Right-drag: half stack • Drop outside: throw • Double-click: wear / read / use'));
-    // ---- right: tabs
-    const tabs = h('div', { class: 'tabs' }, [['recipes', 'Recipes'], ['skills', 'Skills'], ['body', 'Body']].map(([k, l]) =>
-      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l)));
-    const tb = h('div', { class: 'scroll', style: { height: '420px', paddingTop: '6px' } });
-    if (this.tab === 'recipes') this.recipesTab(tb);
-    else if (this.tab === 'skills') this.skillsTab(tb);
-    else this.bodyTab(tb);
-    const right = h('div', { style: { width: '290px' } }, tabs, tb);
+    // ---- right: tabs - or, in creative mode (F4), the palette of things to take
+    let right;
+    if (g.creative) {
+      const tb = h('div', { style: { paddingTop: '2px' } });
+      this.creativeTab(tb);
+      right = h('div', { style: { width: '290px' } }, h('div', { class: 'tabs' }, h('div', { class: 'tab active' }, 'Creative')), tb);
+    } else {
+      const tabs = h('div', { class: 'tabs' }, [['recipes', 'Recipes'], ['skills', 'Skills'], ['body', 'Body']].map(([k, l]) =>
+        h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l)));
+      const tb = h('div', { class: 'scroll', style: { height: '420px', paddingTop: '6px' } });
+      if (this.tab === 'recipes') this.recipesTab(tb);
+      else if (this.tab === 'skills') this.skillsTab(tb);
+      else this.bodyTab(tb);
+      right = h('div', { style: { width: '290px' } }, tabs, tb);
+    }
     b.appendChild(h('div', { class: 'invwrap' }, left, mid, right));
+  }
+  // creative mode: everything you might want to build with or use, by group, searchable; click takes a stack, right-click
+  // takes one (into the hotbar first, then the pack)
+  creativeTab(el) {
+    const g = this.game;
+    const groups = creativeGroups(g);
+    this.cgroup = this.cgroup || groups[0][0];
+    this.cfilter = this.cfilter || '';
+    const search = h('input', { type: 'text', placeholder: 'Search everything...', value: this.cfilter, style: { width: '100%', marginBottom: '6px' } });
+    search.addEventListener('keydown', (e) => e.stopPropagation());
+    const chips = h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '3px', marginBottom: '6px' } });
+    const grid = h('div', { class: 'scroll creative-grid', style: { height: '330px', display: 'grid', gridTemplateColumns: 'repeat(5, 48px)', gap: '4px', alignContent: 'start' } });
+    const fill = () => {
+      clear(grid);
+      const f = this.cfilter.trim().toLowerCase();
+      const list = f ? groups.flatMap(([, items]) => items).filter((k) => itemName(g, { k }).toLowerCase().includes(f))
+        : (groups.find(([n]) => n === this.cgroup) || groups[0])[1];
+      for (const k of list.slice(0, 300)) {
+        const d = g.reg.items[k];
+        const tile = h('div', { class: 'slot', style: { width: '46px', height: '46px', cursor: 'pointer' }, title: '' }, iconBox(g, { k, n: 1 }, 34));
+        tile.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const n = e.button === 2 ? 1 : (d && d.stack) || 1;
+          g.link.send({ t: 'creative_give', k, n });
+          g.audio && g.audio.pickup && g.audio.pickup();
+        });
+        tile.addEventListener('mouseenter', () => g.ui.showTip({ k, n: 1 }, 'Click: a stack • Right-click: one', tile));
+        tile.addEventListener('mouseleave', () => g.ui.hideTip());
+        grid.appendChild(tile);
+      }
+      if (!list.length) grid.appendChild(h('div', { class: 'muted', style: { gridColumn: '1 / -1' } }, 'Nothing by that name.'));
+      for (const c of chips.children) c.classList.toggle('primary', !f && c.dataset.g === this.cgroup);
+    };
+    for (const [name] of groups) {
+      const b = h('button', { class: 'btn small', onclick: () => { this.cgroup = name; this.cfilter = ''; search.value = ''; fill(); } }, name);
+      b.dataset.g = name;
+      chips.appendChild(b);
+    }
+    search.addEventListener('input', () => { this.cfilter = search.value; fill(); });
+    el.appendChild(search);
+    el.appendChild(chips);
+    el.appendChild(grid);
+    el.appendChild(h('div', { class: 'muted', style: { fontSize: '11px', marginTop: '4px' } }, 'Creative mode: take anything. Click for a stack, right-click for one.'));
+    fill();
   }
   dbl(it, i) {
     const g = this.game;

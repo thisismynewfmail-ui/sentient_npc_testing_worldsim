@@ -107,8 +107,10 @@ export class UI {
   isOpen() { return this.windows.length > 0 || !this.chatIn.classList.contains('hidden'); }
 
   open(el, opts = {}) {
-    // one modal at a time unless stacked explicitly
-    if (!opts.stack) this.closeAll(true);
+    // one modal at a time unless stacked explicitly (swapping one window for another never hands the mouse back to
+    // the game in between - that would lock the pointer just as the new window opens)
+    this.game.input.uiMode = true;
+    if (!opts.stack) { this._swapping = true; try { this.closeAll(true); } finally { this._swapping = false; } }
     const dim = opts.dim === false ? null : h('div', { class: 'dimmer', onmousedown: () => { if (!opts.sticky) this.close(win); } });
     const win = { el, dim, onclose: opts.onclose, kind: opts.kind };
     el.classList.add('win');
@@ -131,7 +133,7 @@ export class UI {
     if (win.dim) win.dim.remove();
     this.hideTip();
     if (win.onclose) win.onclose();
-    if (!this.windows.length) this.game.onUIClosed();
+    if (!this.windows.length && !this._swapping) this.game.onUIClosed();
   }
 
   closeAll(silent) {

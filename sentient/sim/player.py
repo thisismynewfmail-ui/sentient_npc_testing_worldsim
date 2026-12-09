@@ -56,7 +56,8 @@ class Player:
         self.bounty = 0.0         # unpaid fines for crimes witnessed by guards
         self.ammo_loaded = {}     # weapon key -> rounds in the magazine
         self.leash = None         # id of the person whose collar chain the player is holding
-        self.kit = 1              # starter-kit version (2: the NPC Collar)
+        self.waypoint = None      # [x, y, z] of the waypoint block set down last: respawn there, L to go back
+        self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint)
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -75,6 +76,7 @@ class Player:
         add(I.make("b:door_wood", 2))
         add(I.make("map_scroll", 1))
         self.give_collar()
+        self.give_waypoint()
         tags = {"practical": 0.8, "outdoorsy": 0.7, "casual": 0.4}
         self.outfit = C.make_outfit(rng, rng.choice("mf"), tags, None, culture, 2, "spring", False, quality_bias=-0.8)
 
@@ -90,6 +92,12 @@ class Player:
                     self.inv.slots[i] = cur
                     break
         self.kit = max(getattr(self, "kit", 1), 2)
+
+    def give_waypoint(self):
+        """A Waypoint to set down wherever home is (in the hotbar if there's room, else the pack)."""
+        if not any(it and it.get("k") == "b:waypoint" for it in self.inv.slots):
+            self.inv.add(I.make("b:waypoint", 1))
+        self.kit = max(getattr(self, "kit", 1), 3)
 
     # -- reputation --------------------------------------------------------
     def rep_entry(self, key):
@@ -148,7 +156,8 @@ class Player:
                 "rep": self.rep, "tags": self.tags, "intimacy": self.intimacy, "party": self.party, "pets": self.pets,
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
-                "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit}
+                "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit,
+                "waypoint": self.waypoint}
 
     @classmethod
     def from_json(cls, d):
@@ -161,11 +170,13 @@ class Player:
         if "inv" in d:
             p.inv = Inventory.from_json(d["inv"])
         for k in ("hotbar", "outfit", "wallet", "skills", "rep", "tags", "intimacy", "party", "pets", "home", "favorite_npc",
-                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules", "leash", "kit"):
+                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules", "leash", "kit", "waypoint"):
             if k in d:
                 setattr(p, k, d[k])
         if getattr(p, "kit", 1) < 2:
             p.give_collar()                  # a world from before the collar: it turns up in slot 8 (or the first free one)
+        if getattr(p, "kit", 1) < 3 and p.waypoint is None:
+            p.give_waypoint()                # ... and from before waypoints: one of those too
         return p
 
     def hud(self):

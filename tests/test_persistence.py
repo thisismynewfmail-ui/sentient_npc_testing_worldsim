@@ -226,8 +226,8 @@ def main():
               "feelings and memories kept (joy %.2f/%.2f, memories %s/%s)" % (rs.get("joy", -1), k["joy"], rs.get("mem"), k["mem"]))
         check(rc is not None and sorted((a, b.get("name")) for a, b in rc.outfit.items()) == k["outfit"] and
               sorted(str(x["k"]) for x in rc.inv.slots if x) == k["inv"], "clothes and pockets kept")
-        needs_off = [n.name for nid, n in back.items() if n is not None and (abs(n.body.hunger - keep[nid]["hunger"]) > 0.02 or
-                                                                          abs(n.body.thirst - keep[nid]["thirst"]) > 0.02)]
+        needs_off = [n.name for nid, n in back.items() if n is not None and nid in spawned_snap and
+                     (abs(spawned_snap[nid]["hunger"] - keep[nid]["hunger"]) > 0.02 or abs(spawned_snap[nid]["thirst"] - keep[nid]["thirst"]) > 0.02)]
         check(not needs_off, "hunger and thirst kept for everyone%s" % ((" (off: %s)" % needs_off[:4]) if needs_off else ""))
 
         # ---- in play: someone sent to the background and woken again keeps their record
@@ -240,6 +240,98 @@ def main():
             y = mgr.activate(x.id)
             check(y is not None and abs(y.wallet - w0) < 0.01 and math.dist(y.pos, pos0) < 0.75,
                   "sent to the background and woken again: same place, same money")
+
+        # ---- people away from their own town (set down out in the wilds) come back too, exactly where they were
+        s._handle(conn, {"t": "creative", "on": True})
+        p = s.player
+        w = s.world
+        t = s.townreg.town_at(p.pos[0], p.pos[2]) or min(s.towns, key=lambda t: math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]))
+        caught = []
+        for o in sorted(mgr.active.values(), key=lambda o: math.dist(o.pos, p.pos)):
+            if o.alive and not o.d.get("party") and o.age >= 18 and len(caught) < 3:
+                c = nav.nearest_standable(w, int(o.pos[0]) + 1, int(o.pos[1]), int(o.pos[2]), 2)
+                p.pos = [c[0] + 0.5, c[1], c[2] + 0.5]
+                s._handle(conn, {"t": "capsule", "op": "capture", "id": o.id})
+                if o.id not in mgr.active:
+                    caught.append(o.id)
+        spot = None
+        for ang in range(0, 360, 20):
+            x = t["x"] + math.cos(math.radians(ang)) * (t["r"] * 1.3 + 100)
+            z = t["z"] + math.sin(math.radians(ang)) * (t["r"] * 1.3 + 100)
+            cx, cz = int(x) >> 4, int(z) >> 4
+            for dx in range(-2, 3):
+                for dz in range(-2, 3):
+                    w.request(cx + dx, cz + dz)
+            for dx in range(-2, 3):
+                for dz in range(-2, 3):
+                    w.wait_chunk(cx + dx, cz + dz, 30)
+            sy = w.surface_y(int(x), int(z))
+            c = nav.nearest_standable(w, int(x), sy + 1, int(z), 3) if sy and sy > 48 else None
+            if c and not s.townreg.town_at(c[0], c[2]):
+                spot = c
+                break
+        check(spot is not None, "somewhere out in the wilds, %.0f m from %s" % (math.hypot(spot[0] - t["x"], spot[2] - t["z"]) if spot else -1, t["name"]))
+        p.pos = [spot[0] + 0.5, spot[1], spot[2] - 5.5]
+        for k, nid in enumerate(caught):
+            s._handle(conn, {"t": "capsule", "op": "release", "x": spot[0] + k * 2, "y": spot[1], "z": spot[2], "id": nid})
+        ticks(s, 300)                          # dazed, then about their business - away from home, out here
+        for _ in range(20):                    # time for the background simulation of their town to come and go
+            time.sleep(0.15)
+            ticks(s, 15)
+        wild = {nid: list(mgr.active[nid].pos) for nid in caught if nid in mgr.active}
+        check(len(wild) == len(caught), "%d people set down out here (%s)" % (len(wild), [mgr.index[x]["name"] for x in caught]))
+        app.unload()
+        app.load_world("Keep")
+        while not (app.job.get("done") or app.job.get("error")):
+            time.sleep(0.2)
+        s, conn = join(app)
+        mgr = s.npcs
+        spawned = {}
+        orig_activate = mgr.activate
+
+        def activate2(nid, at=None):
+            n = orig_activate(nid, at)
+            if n is not None:
+                spawned[nid] = list(n.pos)
+            return n
+        mgr.activate = activate2
+        for _ in range(40):
+            ticks(s, 20)
+            time.sleep(0.05)                   # (background jobs get their chance to interfere)
+            if all(nid in spawned for nid in wild):
+                break
+        lost = [mgr.index[nid]["name"] for nid in wild if nid not in spawned]
+        check(not lost, "after a reload everyone out here is back, though their town is far away%s" % ((" (missing: %s)" % lost) if lost else ""))
+        off = [(mgr.index[nid]["name"], round(math.dist(spawned[nid], wild[nid]), 1)) for nid in wild if nid in spawned
+               and math.dist(spawned[nid], wild[nid]) > 0.75]
+        check(not off, "exactly where they were%s" % ((" (off: %s)" % off) if off else ""))
+
+        # ---- someone held (on the collar) stays put while the player is away, whatever the background does
+        mgr.activate = orig_activate
+        p = s.player
+        held_id = next((nid for nid in wild if nid in mgr.active), None)
+        if held_id:
+            h = mgr.active[held_id]
+            p.hotbar = 7
+            c = nav.nearest_standable(s.world, int(h.pos[0]) + 1, int(h.pos[1]), int(h.pos[2]), 2)
+            p.pos = [c[0] + 0.5, c[1], c[2] + 0.5]
+            s._handle(conn, {"t": "collar", "id": held_id})
+            check(bool(h.d.get("collar")), "%s is collared" % h.name)
+            ticks(s, 20)
+            hpos = list(h.pos)
+            p.pos = [p.pos[0] + 400, p.pos[1] + 40, p.pos[2]]       # far away: the chain drops, they go to the background
+            for _ in range(60):
+                ticks(s, 20)
+                time.sleep(0.05)
+            check(held_id not in mgr.active and mgr.index[held_id].get("pinned"), "out of reach they wait in the background, held")
+            p.pos = [hpos[0] + 2.0, hpos[1], hpos[2]]
+            for _ in range(20):
+                ticks(s, 20)
+                if held_id in mgr.active:
+                    break
+            h2 = mgr.active.get(held_id)
+            check(h2 is not None and math.dist(h2.pos, hpos) < 1.5 and h2.d.get("collar"),
+                  "back again, they are still there, still collared (%s)" % ([round(v, 1) for v in h2.pos] if h2 else None))
     finally:
         try:
             app.unload()
