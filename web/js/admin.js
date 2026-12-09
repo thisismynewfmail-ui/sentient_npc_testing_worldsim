@@ -208,9 +208,26 @@ export class Admin {
     // healing, and the person feels nothing about it.
     const pause = h('input', { type: 'checkbox', checked: !!d.paused });
     pause.addEventListener('change', () => send('pause_meters', { on: pause.checked }));
+    // only the food and water meters: they never get hungry or thirsty (everything else runs as normal)
+    const nofood = h('input', { type: 'checkbox', checked: !!d.no_food });
+    nofood.addEventListener('change', () => send('no_food', { on: nofood.checked }));
     b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, h('label', {}, 'Age'), age, h('button', { class: 'btn small primary', onclick: () => send('set_age', { age: +age.value }) }, 'Apply'),
       h('label', { style: { marginLeft: '10px' } }, god, ' God mode'),
-      h('label', { style: { marginLeft: '10px' }, title: 'Freeze hunger, thirst, tiredness and other needs where they are (they can still get better). Not God mode.' }, pause, ' Pause meters')));
+      h('label', { style: { marginLeft: '10px' }, title: 'Freeze hunger, thirst, tiredness and other needs where they are (they can still get better). Not God mode.' }, pause, ' Pause meters'),
+      h('label', { style: { marginLeft: '10px' }, title: 'Switch off only their food and water meters: they never get hungry or thirsty. Everything else runs as normal.' }, nofood, ' No hunger/thirst')));
+    if (d.sex === 'f' && (d.age ?? 0) >= 18 && d.alive !== false) {
+      // pregnancy (adult women): on/off and how far along; the belly, gait and the birth at term all follow
+      const month = (f) => (f === null || f === undefined ? '' : 'month ' + Math.min(9, Math.floor(f * 9) + 1) + ' of 9');
+      const preg = h('input', { type: 'checkbox', checked: d.preg !== null && d.preg !== undefined });
+      const stage = stop(h('input', { type: 'range', min: 0, max: 99, value: Math.round((d.preg || 0) * 100), style: { width: '150px', verticalAlign: 'middle' } }));
+      const lbl = h('span', { class: 'muted', style: { marginLeft: '6px' } }, month(d.preg));
+      const apply = () => { send('pregnancy', { on: preg.checked, stage: +stage.value / 100 }); lbl.textContent = preg.checked ? month(+stage.value / 100) : ''; };
+      preg.addEventListener('change', apply);
+      stage.addEventListener('input', () => { lbl.textContent = month(+stage.value / 100); });
+      stage.addEventListener('change', () => { if (preg.checked) apply(); });
+      b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '6px', alignItems: 'center' } },
+        h('label', {}, preg, ' Pregnant'), h('span', { style: { marginLeft: '12px' } }, 'Stage '), stage, lbl));
+    }
     b.appendChild(h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '6px' } },
       h('button', { class: 'btn small', onclick: () => send('heal') }, 'Heal'), h('button', { class: 'btn small', onclick: () => send('teleport_player') }, 'Bring to me'),
       h('button', { class: 'btn small', onclick: () => { const e = g.entities.map.get(d.id); if (e && e.pos) this.focus.set(e.pos[0], e.pos[1] + 1, e.pos[2]); } }, 'Focus'),
@@ -244,7 +261,7 @@ export class Admin {
     const inv = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(7, 46px)' } });
     ((d.inv && d.inv.slots) || []).forEach((it, i) => {
       const el = h('div', { class: 'slot' + (it ? '' : ' empty-slot'), title: it ? 'Click to remove' : '' });
-      if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.addEventListener('click', () => send('remove_item', { slot: i })); el.onmouseenter = () => g.ui.showTip(it); el.onmouseleave = () => g.ui.hideTip(); }
+      if (it) { for (const c of slotContent(g, it)) el.appendChild(c); el.addEventListener('click', () => send('remove_item', { slot: i })); el.onmouseenter = () => g.ui.showTip(it, undefined, el); el.onmouseleave = () => g.ui.hideTip(); }
       inv.appendChild(el);
     });
     b.appendChild(inv);

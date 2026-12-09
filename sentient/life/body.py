@@ -91,6 +91,9 @@ class Body:
         self.dehyd = 0.0               # damage from going without water at full thirst (1 = fatal, ~2 days)
         self.starve = 0.0              # damage from going without food at full hunger (1 = fatal, ~8 days)
         self.collapsed = False         # passed out from exhaustion (sleeps where they fell)
+        # an NPC in God mode: hurt like anyone, but heals 1 point (1 % of full health) a second, never drops below 1
+        # point, never faints or dies.  (`god` is different: the player's invulnerability - hits don't land at all.)
+        self.immortal = False
         self.bladder = 0.1
         self.hygiene = 0.9
         self.wet = 0.0
@@ -208,16 +211,49 @@ class Body:
         p["pain"] = min(1.0, p["pain"] + dmg / p["max"] * 0.9 + (0.3 if p["frac"] else 0))
         self.adrenaline = min(1.0, self.adrenaline + 0.25)
         self.sense(part, "pain", min(1.0, dmg / 20.0), source, {"dtype": dtype})
-        if part == "head" and dmg > 12 and rng.random() < 0.45:
+        if part == "head" and dmg > 12 and rng.random() < 0.45 and not self.immortal:
             self.consciousness = min(self.consciousness, 0.25)
             ev.append("knockout")
+        if self.immortal:
+            self._immortal_floor()
         self._check_death()
         if not self.alive:
             ev.append("death")
         return ev
 
+    def _immortal_floor(self):
+        """Hurt, but never below 1 point and never out cold: no part or organ is destroyed, blood never runs low
+        enough to black out."""
+        for p in self.parts.values():
+            p["hp"] = max(p["hp"], min(1.0, p["max"]))            # never below 1 point
+        for o in self.organs:
+            self.organs[o] = max(self.organs[o], 0.05)
+        self.blood = max(self.blood, self.blood_max * 0.72)
+        self.spo2 = max(self.spo2, 90.0)
+        self.temp = min(max(self.temp, 34.5), 40.0)
+        self.consciousness = max(self.consciousness, 0.6)
+        self.unconscious = False
+        self.collapsed = False
+        self.dehyd = min(self.dehyd, 0.3)
+        self.starve = min(self.starve, 0.5)
+
+    def _immortal_tick(self, dt):
+        """Regenerate 1 point a second (every wound, as the F6 inspector counts them): wounds close, blood and organs
+        recover at a matching pace."""
+        k = 0.01 * dt
+        for p in self.parts.values():
+            p["hp"] = min(p["max"], p["hp"] + 1.0 * dt)
+            p["bleed"] = max(0.0, p["bleed"] * (1.0 - min(1.0, k * 20.0)) - k * 2.0)
+            p["pain"] = max(0.0, p["pain"] - k * 2.0)
+            if p["frac"] and p["hp"] >= p["max"] * 0.8:
+                p["frac"] = False
+        for o in self.organs:
+            self.organs[o] = min(1.0, self.organs[o] + k)
+        self.blood = min(self.blood_max, self.blood + self.blood_max * k)
+        self._immortal_floor()
+
     def _check_death(self):
-        if self.god or not self.alive:
+        if self.god or self.immortal or not self.alive:
             return
         cause = None
         if self.parts["head"]["hp"] <= 0 or self.organs["brain"] <= 0.05:
@@ -504,6 +540,8 @@ class Body:
             self.consciousness = c
         else:
             self.consciousness = min(c, self.consciousness + dt * 0.05)
+        if self.immortal:
+            self._immortal_tick(dt)
         was = self.unconscious
         self.unconscious = self.consciousness < 0.25
         if self.unconscious and not was:
@@ -541,7 +579,7 @@ class Body:
                                            "spo2", "temp", "consciousness", "pain", "nausea", "bac", "toxin", "toxin_kind", "sedation",
                                            "stimulant", "adrenaline", "stamina", "energy", "hunger", "thirst", "bladder", "hygiene",
                                            "wet", "alive", "cause_of_death", "pregnant", "effects", "immune", "god", "breath",
-                                           "dehyd", "starve", "collapsed")}
+                                           "dehyd", "starve", "collapsed", "immortal")}
         d["parts"] = self.parts
         d["organs"] = self.organs
         return d

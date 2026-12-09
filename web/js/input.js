@@ -6,6 +6,7 @@ export const ACTION_LABELS = {
   crouch: 'Crouch / sneak', interact: 'Interact (talk, open, use)', attack: 'Attack / break', use: 'Use item / place', inventory: 'Inventory',
   drop: 'Drop item', map: 'World map', chat: 'Chat / speak', inspect_npc: 'Inspect NPC (F2)', admin: 'Admin view (F6)', debug: 'Debug overlay (F7)', npc_debug: 'Full NPC debug (F10)',
   creative: 'Creative mode (F4)', capsule: 'Capsule: catch / set down a person (creative)',
+  capsule_prev: 'Capsules: select the one above (creative)', capsule_next: 'Capsules: select the one below (creative)',
   party: 'Party & reputation', journal: 'Journal & news', market: 'Stock market', thoughts: 'Read thoughts', pause: 'Pause menu',
   screenshot: 'Screenshot', hotbar1: 'Hotbar 1', hotbar2: 'Hotbar 2', hotbar3: 'Hotbar 3', hotbar4: 'Hotbar 4', hotbar5: 'Hotbar 5',
   hotbar6: 'Hotbar 6', hotbar7: 'Hotbar 7', hotbar8: 'Hotbar 8', hotbar9: 'Hotbar 9', zoom: 'Zoom', walk_toggle: 'Walk toggle',
@@ -13,7 +14,7 @@ export const ACTION_LABELS = {
 };
 
 // browser shortcuts we never want while playing
-const BLOCK_DEFAULT = new Set(['Tab', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'Space', 'ArrowUp', 'ArrowDown',
+const BLOCK_DEFAULT = new Set(['Tab', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'Space', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown',
   'ArrowLeft', 'ArrowRight', 'AltLeft', 'AltRight', 'Quote', 'Slash', 'Backspace', 'ContextMenu']);
 
 export function keyName(code) {
@@ -22,7 +23,7 @@ export function keyName(code) {
   if (code.startsWith('Digit')) return code.slice(5);
   const m = { Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'Mouse 4', Mouse4: 'Mouse 5', ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift',
     ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl', AltLeft: 'L-Alt', AltRight: 'R-Alt', Space: 'Space', Escape: 'Esc', ArrowUp: '↑',
-    ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', CapsLock: 'Caps', Enter: 'Enter', Backquote: '`', WheelUp: 'Wheel ↑', WheelDown: 'Wheel ↓' };
+    ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', CapsLock: 'Caps', PageUp: 'Page Up', PageDown: 'Page Down', Enter: 'Enter', Backquote: '`', WheelUp: 'Wheel ↑', WheelDown: 'Wheel ↓' };
   return m[code] || code;
 }
 

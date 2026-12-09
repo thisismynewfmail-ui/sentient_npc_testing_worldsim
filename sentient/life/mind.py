@@ -409,6 +409,48 @@ def appraise_touch(npc, ev, toucher, privacy, now):
     return "uncomfortable", -welcome
 
 
+def appraise_exposed(npc, s, ex, now):
+    """Seeing someone without their clothes on is a strong thing to see, and people take it very differently:
+    the modest are mortified, the prudish and devout disgusted, the kind worried for them, the cheeky amused,
+    the curious can't look away.  What they feel drives what they do (look away, scold, offer a coat, laugh,
+    gossip, fetch a guard) - see Brain.candidates."""
+    m = npc.mind
+    tid, name = s["id"], s.get("name") or "someone"
+    public = bool(s.get("public"))
+    k = min(1.0, ex * (1.0 if public else 0.6) * 1.4)
+    tg, vl = npc.tags, npc.values
+    prude = vl.get("modesty", 0.5)
+    pious = tg.get("pious", 0.0)
+    kind = max(tg.get("kind", 0.0), tg.get("agreeable", 0.0))
+    cheeky = max(tg.get("impulsive", 0.0), tg.get("rebellious", 0.0), tg.get("rude", 0.0)) + (0.3 if npc.age < 18 else 0.0)
+    r = m.rel.get(tid) or {}
+    close = bool(r.get("kin")) or r.get("like", 0.0) > 0.35 or r.get("romance", 0.0) > 0.4
+    first = now - (m.__dict__.setdefault("exposed_t", {}).get(tid, -1e9)) > 120.0
+    m.exposed_t[tid] = now
+    if first:
+        m.feel("surprise", 0.25 + 0.35 * k, tid, "%s is going about with hardly anything on" % name, None, now)
+    m.feel("embarrassment", 0.10 * k * (0.4 + prude * 1.2 + tg.get("shy", 0.0) * 0.6), tid, "I can see %s like that" % name, None, now)
+    if prude > 0.55 or pious > 0.3:
+        m.feel("disgust", 0.07 * k * (prude + pious), tid, "such shamelessness from %s" % name, None, now)
+        if public:
+            m.feel("anger", 0.03 * k * (prude + pious + tg.get("lawful", 0.0)), tid, "%s has no decency" % name, None, now)
+    if kind > 0.3 or close:
+        m.feel("anxiety", 0.04 * k * (kind + (0.5 if close else 0.0)), tid, "is %s all right?" % name, None, now)
+    if cheeky > 0.4:
+        m.feel("joy", 0.03 * k * cheeky, tid, "the sight of %s half-dressed" % name, None, now)
+    m.feel("curiosity", 0.05 * k * (0.5 + tg.get("curious", 0.0)), tid, "what happened to %s's clothes?" % name, None, now)
+    if npc.age >= 18 and s.get("age", 30) >= 18 and r.get("attraction", 0.0) > 0.3:
+        m.feel("attraction", 0.02 * k, tid, "seeing %s" % name, None, now)          # adults only, and nothing more
+    npc.d.setdefault("exposed_seen", {})[tid] = [round(now, 1), round(ex, 2), bool(public)]
+    # a story worth telling (once a day per person): it goes round town as gossip
+    told = npc.d.setdefault("exposed_told", {})
+    if now - told.get(tid, -1e9) > GAME_DAY and npc.age >= 10:
+        told[tid] = now
+        m.remember(now, "scandal", "I saw %s %s" % (name, "wandering about practically naked" if ex > 0.6 else "out in public half-dressed"),
+                   tid, [round(v) for v in s.get("pos", [0, 0, 0])], -0.2 if prude > 0.5 else 0.1, 0.55 + 0.3 * k,
+                   tags=["scandal", "gossip", "exposed"])
+
+
 def appraise_sight(npc, seen, now):
     """React emotionally to what is in view.  seen: list of percept dicts."""
     m = npc.mind
@@ -442,13 +484,9 @@ def appraise_sight(npc, seen, now):
                     m.feel("joy", 0.015, s["id"], "a friend is nearby", None, now)
                 if r.get("fear", 0) > 0.4:
                     m.feel("fear", 0.05, s["id"], "%s frightens me" % s.get("name"), None, now)
-            if s.get("immodest", 0) > 0.45 and s.get("public"):
-                prude = npc.values.get("modesty", 0.5)
-                if prude > 0.5:
-                    m.feel("embarrassment", 0.05 * prude, s["id"], "%s is barely dressed in public" % s.get("name"), None, now)
-                    m.feel("disgust", 0.03 * prude, s["id"], "such shamelessness", None, now)
-                else:
-                    m.feel("surprise", 0.05, s["id"], "%s is going about undressed" % s.get("name"), None, now)
+            ex = s.get("immodest", 0)
+            if ex > 0.3:
+                appraise_exposed(npc, s, ex, now)
             if s.get("armed") and s.get("hostile_rep"):
                 m.feel("fear", 0.08, s["id"], "%s is armed and has a bad name" % s.get("name"), None, now)
         elif k == "fire":

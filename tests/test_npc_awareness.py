@@ -345,7 +345,12 @@ def main():
                 y_ = k * math.pi / 2
                 if B.DIRS[facing_from_yaw(y_)] == want:
                     yaw = y_
-            ok = yaw is not None and s.place_block(foot[0], foot[1], foot[2], B.bid("bed_blue"), None, yaw, 1, actor=("player", p.id))
+            ok = False
+            for _ in range(200):                   # (a bed can't go down on top of someone: wait for the spot to clear)
+                ok = yaw is not None and s.place_block(foot[0], foot[1], foot[2], B.bid("bed_blue"), None, yaw, 1, actor=("player", p.id))
+                if ok:
+                    break
+                s._tick(0.05)
             check(bool(ok), "a new bed was put in")
             placed = [a for a in reg.anchors(e, "bed") if a.get("placed")]
             check(bool(placed) and list(placed[0]["p"]) == head and list(placed[0].get("ft") or []) == foot,

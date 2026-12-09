@@ -31,9 +31,24 @@ _busy = 0             # writes in progress (taken from the queue, not yet replac
 _thread = None
 
 
+_warned = set()
+
+
+def _fallback(o):
+    """A value JSON can't hold (a runtime object that slipped into saved state): leave it out - with a warning,
+    once per kind - rather than lose the whole file."""
+    kind = type(o).__name__
+    if kind not in _warned:
+        _warned.add(kind)
+        print("save: left out a %s that can't be saved (a runtime object in saved data)" % kind)
+    if isinstance(o, (set, frozenset, tuple)):
+        return list(o)
+    return None
+
+
 def dumps(obj):
     """Compact JSON text with the C encoder (json.dump to a file uses the slow Python one)."""
-    return json.dumps(obj, separators=(",", ":"))
+    return json.dumps(obj, separators=(",", ":"), default=_fallback)
 
 
 def write_bytes(path, data, sync=False):

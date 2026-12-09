@@ -514,12 +514,33 @@ def outfit_formality(outfit):
     return sum(vals) / len(vals) if vals else 0.0
 
 
+# underwear is not being dressed: the private parts covered by nothing but underwear count as mostly bare (briefs
+# alone, or a bra or a chest wrap with nothing over it - a plain undershirt over trousers is ordinary dress)
+UNDERWEAR_BARE = {"pelvis": 0.6, "buttocks": 0.6, "chest": 0.5}
+
+
 def modesty_state(outfit):
-    """0 = fully dressed .. 1 = nothing on.  Weighted by what a public setting expects to be covered."""
-    cov = coverage(outfit)
+    """0 = fully dressed .. 1 = nothing on.  Weighted by what a public setting expects to be covered; standing about in
+    nothing but underwear counts for a good deal more than an inch of bare skin."""
     weights = {"chest": 0.22, "pelvis": 0.3, "buttocks": 0.18, "abdomen": 0.06, "thighs": 0.08, "back": 0.04, "feet": 0.04,
                "upper_arms": 0.02, "shins": 0.03, "neck": 0.01, "forearms": 0.02}
-    exposed = sum(w for r, w in weights.items() if r not in cov)
+    outer, inner = set(), set()
+    for slot, inst in (outfit or {}).items():
+        t = template_of(inst)
+        if not t:
+            continue
+        if t["slot"] in ("inner_top", "inner_bottom"):
+            if t["slot"] == "inner_top" and len(t["cover"]) > 1:
+                outer.update(t["cover"])          # an undershirt, a camisole or a chemise is something to be seen in
+            else:
+                inner.update(t["cover"])
+        else:
+            outer.update(t["cover"])
+    exposed = 0.0
+    for r, w in weights.items():
+        if r in outer:
+            continue
+        exposed += w * (UNDERWEAR_BARE.get(r, 0.0) if r in inner else 1.0)
     return round(clamp(exposed / sum(weights.values())), 3)
 
 

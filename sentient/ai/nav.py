@@ -202,6 +202,17 @@ def embedded(world, pos, w=W_HALF, h=STAND_H):
 
 # set by the NPC manager: door_occupied(x, y, z, who) -> True while someone (else) stands in or right by a doorway
 door_occupied = None
+# set by the NPC manager: door_key(x, y, z, who) -> True if who holds the key to this locked door (their own home or
+# workplace); door_rattled(x, y, z, who) is told when someone without one tries the handle
+door_key = None
+door_rattled = None
+LOCKED = B.DOOR_LOCKED
+
+
+def door_locked(world, x, y, z):
+    """Is the door in this cell locked (either half)?"""
+    bid = world.get(x, y, z)
+    return bool(bid) and B.SHAPE[bid] == "door" and bool(world.get_meta(x, y, z) & LOCKED)
 
 
 def _door_at(world, x, y, z):
@@ -275,6 +286,8 @@ class PathSearch:
     def __init__(self, world, start, goal, max_nodes=3000, cost_fn=None, near=0.0, allow_swim=True, can_open_doors=True):
         self.world, self.goal, self.max_nodes, self.cost_fn = world, tuple(goal), max_nodes, cost_fn
         self.near, self.allow_swim, self.can_open_doors = near, allow_swim, can_open_doors
+        # locked doors are walls unless the walker has the key: the cost function may carry who that is (.keys)
+        self.keys = getattr(cost_fn, "keys", None)
         self.done = False
         self.result = None
         self.failed = False
@@ -395,6 +408,8 @@ class PathSearch:
                     if b_feet and B.SHAPE[b_feet] == "door":
                         if not self.can_open_doors:
                             continue
+                        if world.get_meta(nx, ny, nz) & LOCKED and not (self.keys and self.keys(nx, ny, nz)):
+                            continue
                         cost += 1.5
                         flag = (flag + " door").strip()
                     below = world.get(nx, ny - 1, nz)
@@ -488,6 +503,8 @@ class Mover:
         self.i = 1 if path and len(path) > 1 else 0
         self.speed = speed
         self.opened = []
+        self.relock = set()          # locked doors they let themselves through with their key: locked again behind them
+        self.locked = None           # a locked door that stopped them (they have no key)
         self.progress_t = 0.0
         self.last_d = None
         self.done = not path
@@ -513,11 +530,22 @@ class Mover:
         for k in range(max(0, self.i - 1), min(len(self.path), self.i + 2)):
             px, py, pz, ps, pf = self.path[k]
             if "door" in pf or (k == max(0, self.i - 1) and _door_at(world, px, py, pz)):
+                if door_locked(world, px, py, pz) and not (world.get_meta(px, py, pz) & 4):
+                    # locked since the way was planned: through only with the key - else they try the handle and stop
+                    if not (door_key and door_key(px, py, pz, ent)):
+                        if self.locked != (px, py, pz) and door_rattled:
+                            door_rattled(px, py, pz, ent)
+                        self.locked = (px, py, pz)
+                        ent.vel[0] = ent.vel[2] = 0.0
+                        return "stuck"
                 for yy in (py, py + 1):
                     bid = world.get(px, yy, pz)
                     if bid and B.SHAPE[bid] == "door":
                         m = world.get_meta(px, yy, pz)
                         if not (m & 4):
+                            if m & LOCKED:
+                                m &= ~LOCKED
+                                self.relock.add((px, yy, pz))
                             world.set(px, yy, pz, bid, m | 4, ("npc", getattr(ent, "id", None)))
                             if (px, yy, pz) not in self.opened:
                                 self.opened.append((px, yy, pz))
@@ -531,9 +559,10 @@ class Mover:
                 if bid and B.SHAPE[bid] == "door":
                     m = world.get_meta(*d)
                     if m & 4:
-                        world.set(d[0], d[1], d[2], bid, m & ~4, ("npc", getattr(ent, "id", None)))
+                        world.set(d[0], d[1], d[2], bid, (m & ~4) | (LOCKED if d in self.relock else 0), ("npc", getattr(ent, "id", None)))
                         if on_door:
                             on_door(d[0], d[1], d[2], False)
+                self.relock.discard(d)
                 self.opened.remove(d)
         if "door" in flag:
             # an open door's panel stands along one side of its doorway: walk through the free part, not into it
@@ -592,5 +621,6 @@ class Mover:
             if bid and B.SHAPE[bid] == "door":
                 m = world.get_meta(*d)
                 if m & 4:
-                    world.set(d[0], d[1], d[2], bid, m & ~4, ("npc", getattr(ent, "id", None)))
+                    world.set(d[0], d[1], d[2], bid, (m & ~4) | (LOCKED if d in self.relock else 0), ("npc", getattr(ent, "id", None)))
         self.opened = []
+        self.relock = set()

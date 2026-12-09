@@ -86,6 +86,13 @@ D.gem = (p, a) => { for (let y = 4; y < 13; y++) { const w = y < 8 ? (y - 3) : (
 D.dust = (p, a) => { p.ellipse(8, 11, 5, 2.5, a); for (let k = 0; k < 6; k++) p.px(5 + k, 8 + (k % 2), shade(a, 1.2)); };
 D.sheet = (p, a, b) => { p.rect(4, 2, 12, 14, a); for (let y = 4; y < 13; y += 2) p.line(5, y, 11, y, b || [70, 70, 70]); };
 D.bolt = (p, a, b) => { p.rect(3, 5, 13, 11, a); p.rect(3, 5, 4, 11, shade(a, 0.7)); for (let x = 5; x < 13; x += 2) p.line(x, 5, x, 11, shade(a, 0.9)); if (b) p.rect(8, 5, 9, 11, b); };
+// a steel collar with its ring, and a few links of chain trailing away
+D.collar = (p, a, b) => {
+  p.circle(6.5, 6.5, 4.6, a, false); p.circle(6.5, 6.5, 3.6, shade(a, 0.75), false);
+  p.px(6, 2, [235, 238, 245]); p.px(4, 3, [235, 238, 245]);
+  p.rect(6, 10, 7, 12, b || shade(a, 0.6));
+  for (let k = 0; k < 3; k++) { const x = 8 + k * 2, y = 12 + (k % 2); p.px(x, y, a); p.px(x + 1, y, shade(a, 0.7)); p.px(x, y + 1, shade(a, 0.8)); }
+};
 D.rope = (p, a) => { p.circle(8, 8, 5, a, false); p.circle(8, 8, 3.5, shade(a, 0.8), false); p.line(11, 11, 14, 14, a); };
 D.spool = (p, a, b) => { p.rect(5, 3, 11, 4, WOOD); p.rect(5, 12, 11, 13, WOOD); p.rect(6, 5, 10, 11, a); };
 D.fiber = (p, a) => { for (let k = 0; k < 4; k++) p.line(4 + k * 2, 13, 6 + k * 2, 3, shade(a, 0.85 + k * 0.08)); };

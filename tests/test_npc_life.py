@@ -105,8 +105,10 @@ def main():
                 for v in people:
                     if v.profession in ("guard", "soldier"):
                         continue
+                    # bystanders who can see it: in their line of sight and in front of them (nobody sees behind their back)
                     vis = [o for o in people if o is not v and o.profession not in ("guard", "soldier") and math.dist(o.pos, v.pos) < 18
-                           and P.raycast_visibility(w, (o.pos[0], o.pos[1] + 1.6, o.pos[2]), (v.pos[0], v.pos[1] + 1.2, v.pos[2])) > 0.3]
+                           and P.view_check(w, (o.pos[0], o.pos[1] + 1.6, o.pos[2]), s.npcs._view_yaw(o), (v.pos[0], v.pos[1] + 1.6, v.pos[2]),
+                                            (v.pos[0], v.pos[1] + 1.1, v.pos[2]), 150.0, 40.0, 1.0)[0] > 0.3]
                     if len(vis) >= 2:
                         thief, witnesses = vis[0], vis[1:]
                         s.npcs.witness(v.pos, "theft", thief.id, v.id)

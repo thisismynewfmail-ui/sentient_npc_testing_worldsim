@@ -179,6 +179,13 @@ export class Player {
         if (!hasGround(world, this.pos[0] + nx * dt * 1.5, this.pos[1], this.pos[2])) nx = 0;
         if (!hasGround(world, this.pos[0], this.pos[1], this.pos[2] + nz * dt * 1.5)) nz = 0;
       }
+      // on the collar chain: past its length every step away drags the person on the other end - slower the harder
+      // they pull back - and at the end of the slack the chain holds
+      const lk = g.leashPull && g.leashPull(this.pos);
+      if (lk) {
+        const out = nx * lk.ux + nz * lk.uz;
+        if (out > 0) { nx -= lk.ux * out * lk.k; nz -= lk.uz * out * lk.k; this.vel[0] = nx; this.vel[2] = nz; }
+      }
       // sub-steps keep fast movement from tunnelling
       const steps = Math.max(1, Math.ceil(Math.hypot(nx, this.vel[1], nz) * dt / 0.3));
       let res = null;
@@ -307,6 +314,13 @@ export class Player {
       const onlyInteract = pressedInteract && !pressedUse;
       if (this.targetEnt) {
         const e = this.targetEnt;
+        if (e.last.type === 'npc' && pressedUse && !onlyInteract && held && held.k === 'npc_collar') {
+          // the NPC Collar: on them (and the chain in your hand), or off again
+          if (Math.hypot(e.pos[0] - this.pos[0], e.pos[2] - this.pos[2]) < 3.6) g.link.send({ t: 'collar', id: e.id });
+          else g.ui.notify('info', 'Get closer.');
+          this.swing = 0.5;
+          return;
+        }
         if (e.last.type === 'npc' && e.t !== undefined ? true : e.last.type === 'npc') {
           if (Math.hypot(e.pos[0] - this.pos[0], e.pos[2] - this.pos[2]) < 5.5) g.link.send({ t: 'npc_interact', id: e.id });
         } else if (e.last.type === 'creature') {
@@ -318,6 +332,15 @@ export class Player {
       }
       const t = this.target;
       const sneaking = this.crouch;
+      if (t && sneaking && pressedUse && !onlyInteract && !(hd && hd.block)) {
+        // crouch + use on a door: lock or unlock it (a locked door is a wall to anyone without the key)
+        const tb = g.reg.blocks[t.id];
+        if (tb && tb.shape === 'door') {
+          g.link.send({ t: 'use_block', x: t.x, y: t.y, z: t.z, face: t.face, lock: true });
+          this.swing = 0.4;
+          return;
+        }
+      }
       if (t && (!sneaking || onlyInteract) && this._interactive(t)) {
         g.link.send({ t: 'use_block', x: t.x, y: t.y, z: t.z, face: t.face, hit: t.point });
         this.swing = 0.5;

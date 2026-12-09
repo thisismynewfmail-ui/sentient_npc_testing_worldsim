@@ -103,6 +103,20 @@ export class Debug {
     this.scan = this.labels = null;
   }
 
+  // leaving the game: everything goes, the F10 overlay included (disable() alone kept it when only F10 was on,
+  // and the scanlines and floating labels stayed stuck on the menu and on the next game)
+  shutdown() {
+    this.enabled = false;
+    clearInterval(this.fetchT);
+    if (this.el) this.el.remove();
+    this.el = null;
+    this.npcDebug = false;
+    for (const it of this.items.values()) this._dispose(it);
+    this.items.clear();
+    this._dropOverlay();
+    for (const el of document.querySelectorAll('#debugscan, .ss2label')) el.remove();
+  }
+
   setNpcDebug(on) {
     this.npcDebug = on;
     this.game.link.send({ t: 'npc_debug_all', on });
@@ -251,7 +265,10 @@ export class Debug {
         const em = (d.em || []).map((x) => `${x[0]} ${Math.round(x[1] * 100)}`).join(' ');
         const lowNeed = Object.entries(d.needs || {}).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([k, x]) => `${k} ${Math.round(x * 100)}`).join(' ');
         const wb = (d.wb || []).map((x) => x[0]).join(', ');
-        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0].join('|');
+        const hv = d.held;
+        const held = hv ? `HELD ${Math.round(hv.b * 100)}%  FRANTIC ${Math.round(hv.fr * 100)}%  HOPE ${Math.round(hv.hope * 100)}%` +
+          (hv.encl ? `  SHUT IN ${hv.encl}${hv.locked ? ' LOCKED' : ''}` : '') + (hv.fel ? `  ALIKE ${hv.fel}` : '') + (hv.cor ? '  CORNERED' : '') : '';
+        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0, held].join('|');
         if (it.key !== key) {
           it.key = key;
           clear(it.label);
@@ -265,6 +282,8 @@ export class Debug {
           if (lowNeed) it.label.appendChild(h('div', {}, 'NEED ' + lowNeed));
           it.label.appendChild(h('div', {}, `LUX ${d.light ?? '?'}  STRESS ${d.stress ?? '?'}  MOOD ${d.mood ? d.mood[0] : '?'}`));
           if (d.paused) it.label.appendChild(h('div', {}, 'METERS PAUSED'));
+          // what they make of their situation: held captive (and by how sure), shut in, among others dressed alike
+          if (held) it.label.appendChild(h('div', { class: hv.b > 0.35 ? 'aw' : '' }, held));
           if (d.touch) it.label.appendChild(h('div', { class: 'aw' }, `TOUCH ${d.touch.part} ${d.touch.kind} -> ${d.touch.reaction || ''}`));
         }
         it.label.style.left = (v.x * w2 + w2) + 'px';

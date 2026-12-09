@@ -5,7 +5,8 @@ byte whose meaning depends on the block shape:
 
   stairs  : bits0-1 facing (0=N,1=E,2=S,3=W, the side the stairs ascend to),
             bit2 upside-down
-  door    : bits0-1 facing, bit2 open, bit3 hinge-right, bit4 upper half
+  door    : bits0-1 facing, bit2 open, bit3 hinge-right, bit4 upper half,
+            bit5 locked (crouch + use; on both halves - see DOOR_LOCKED)
   bed     : bits0-1 facing (towards head), bit2 head part
   slab    : bit0 top half
   log     : bits0-1 axis (0=y,1=x,2=z)
@@ -29,6 +30,7 @@ BY_NAME = {}
 
 N, E, S, W = 0, 1, 2, 3
 DIRS = [(0, -1), (1, 0), (0, 1), (-1, 0)]  # dx, dz per facing
+DOOR_LOCKED = 32                             # door meta bit: locked shut (nobody without the key gets through)
 
 
 def _add(name, label, **kw):

@@ -22,10 +22,13 @@ from ..items import items as I
 from ..items import clothing as C
 from . import actions as A
 from . import society as SOC2
+from . import situation as SIT
 
 GROUPS = ["sleep", "eat", "drink", "hygiene", "work", "shop", "social", "leisure", "dress", "safety", "curiosity", "chores",
           "travel", "worship"]
 GI = {g: i for i, g in enumerate(GROUPS)}
+# what is pushed aside while someone believes they are held captive (see ai/situation.py: life_on_hold)
+LIFE_GROUPS = {"work", "shop", "social", "leisure", "travel", "curiosity", "chores", "worship", "dress"}
 N_FEAT = 16
 
 THOUGHTS = {
@@ -148,8 +151,25 @@ class Brain:
             if w > 0:
                 add(1.2 + w, A.Fight, "%s has pushed me too far" % ctx.name_of(foe), target=foe)
         shame_need = ctx.shame_pressure(n)
-        if n.modesty_exposure() > 0.2 and ctx.pocket_clothes(n):
+        bare = n.modesty_exposure()
+        if bare > 0.2 and ctx.pocket_clothes(n):
             add(2.6 + shame_need, A.PutOn, "I've got clothes right here")       # first things first
+        elif bare > 0.25:
+            # nothing to hand: get something to wear from wherever they know of - lying about, a friend right here, a
+            # clothier they can afford, or home.  Being cold makes it all the more pressing (clothes are warmth too)
+            src = ctx.clothes_source(n)
+            if src:
+                kind, data = src
+                minds = 0.35 + n.values.get("modesty", 0.5) * 0.9
+                want = 1.2 + (shame_need * 0.8 + bare * 0.8) * minds + getattr(b, "cold_stress", 0.0) * 0.7
+                if kind == "ground":
+                    add(want, A.PickUp, "There's something there I can put on", item=data["item"])
+                elif kind == "friend":
+                    add(want * 0.97, A.AskClothes, "%s can lend me something" % ctx.name_of(data["other"]), other=data["other"])
+                elif kind == "shop":
+                    add(want * 0.93, A.BuyAt, "I'll buy something to wear", anchor=data["anchor"], building=data["building"], want="clothes")
+                elif kind == "home":
+                    add(want * 0.95, A.Hide, "Home to get dressed", reason="shame")
         if shame_need > 0.25 and not A.Hide.pressing(n, "shame", entering=True):
             # the colder, thirstier or hungrier they are, the less hiding matters next to seeing to that
             needy = max(0.0, getattr(b, "cold_stress", 0.0) - 0.45, b.thirst - 0.7, b.hunger - 0.8, (36.4 - b.temp) * 0.6)
@@ -162,7 +182,7 @@ class Brain:
         # underdressed and minding it: they keep away from people (no company, chats, visits, outings or curiosity)
         exposed = n.modesty_exposure() > 0.25 and n.values.get("modesty", 0.5) > 0.25
         noise = None if exposed else ctx.recent_noise(n)
-        if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "fight", "gunshot", "shout") and fear < 0.8:
+        if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "help", "fight", "gunshot", "shout", "bang") and fear < 0.8:
             add(1.45, A.Investigate, "Trouble - %s" % noise[2], pos=noise[0])      # guards run toward screams
         elif noise and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) and fear < 0.5:
             add(0.6 + noise[1] * 0.5 + n.tags.get("curious", 0) * 0.2, A.Investigate, "What was that %s?" % noise[2], pos=noise[0])
@@ -250,6 +270,31 @@ class Brain:
                 line=random.choice(["Argh!", "Unbelievable!", "I've had it!", None]))
         if emo.get("boredom", 0) > 0.75 and n.age < 25:
             add((emo["boredom"] - 0.6) * 0.8, A.Emote, "Ugh, so boring", kind="sulk")
+        # --- someone underdressed in sight: look away or stare, a remark, a coat offered, a guard fetched ---------------
+        seen_x = n.d.get("exposed_seen")
+        if seen_x and bare < 0.25 and n.age >= 6 and fear < 0.6:
+            now = ctx.now()
+            cd = n.d.setdefault("exposed_react", {})
+            for tid in list(seen_x):
+                t0, ex, pub = seen_x[tid]
+                if now - t0 > 30.0:
+                    seen_x.pop(tid, None)
+                    continue
+                if now - t0 > 5.0 or not ctx.known_pos(n, tid, 6.0):
+                    continue
+                r = m.rel.get(tid) or {}
+                close = bool(r.get("kin")) or r.get("like", 0) > 0.35 or r.get("romance", 0) > 0.4
+                kindness = max(n.tags.get("kind", 0), n.tags.get("agreeable", 0))
+                if (kindness > 0.35 or close) and n.age >= 12 and ctx.can_spare(n, tid):
+                    add(0.75 + kindness * 0.5 + (0.45 if close else 0.0) + ex * 0.35, A.OfferClothes,
+                        "%s needs something to wear" % ctx.name_of(tid), target=tid)
+                if now - cd.get(tid, -1e9) > 90.0:
+                    away = n.values.get("modesty", 0.5) > 0.6 or n.tags.get("shy", 0) > 0.5 or n.age < 13
+                    add(0.55 + ex * 0.55, A.ReactTo, "Oh!", target=tid, away=away, line=ctx.exposed_lines(n, tid, ex))
+                if pub and ex > 0.6 and (n.tags.get("lawful", 0) > 0.5 or n.tags.get("pious", 0) > 0.5) \
+                        and not (n.d.get("indecency_reported") or {}).get(tid):
+                    n.d.setdefault("indecency_reported", {})[tid] = now
+                    ctx.report_indecency(n, tid)
         # --- company: had enough of people / missing them ---------------------------
         crowd = SOC2.crowded(n)
         if crowd > 0.25 and getattr(n, "near_people", 0) > 1.0 and not sch["night"]:
@@ -332,7 +377,102 @@ class Brain:
             add(trip[0], A.Travel, trip[1], dest=trip[2], dest_town=trip[3])
         add(0.12, A.Wander, "Let's stretch my legs")
         add(0.08, A.Idle, "Just a moment")
+        # --- on a chain: nothing else happens while someone holds it ---------------------------------------------
+        holder = ctx.leash_holder(n) if hasattr(ctx, "leash_holder") else None
+        if holder and not n.body.unconscious:
+            add(6.0, A.Leashed, "I'm on a chain", holder=holder)
+        # --- held against their will, shut in, cornered - or someone else is, and calling for help ------------
+        if hasattr(ctx, "situation"):
+            sit = ctx.situation(n)
+            hold = SIT.life_on_hold(n)
+            if hold > 0:
+                for c in out:
+                    if c[1].group in LIFE_GROUPS or c[1] in (A.Wander, A.Idle):
+                        c[0] *= 1.0 - hold                 # life is on hold: work, errands, visits, idle strolls
+            self._captive(ctx, n, sit, add, fear)
+            if sit.get("b", 0.0) < 0.2 and getattr(ctx, "captives", None):
+                self._rescue(ctx, n, add)
         return out
+
+    def _captive(self, ctx, n, sit, add, fear):
+        """What someone does who believes they are held (or is cornered): see ai/situation.py for the belief."""
+        b_ = sit.get("b", 0.0)
+        fr = sit.get("frantic", 0.0)
+        hope = sit.get("hope", 1.0)
+        reg = sit.get("encl")
+        tags = n.tags
+        courage = n.stats.get("courage", 0.5)
+        did = sit.setdefault("did", {})
+        now = ctx.now()
+        cur = type(self.current) if self.current is not None else None
+        add0 = add
+
+        def add(score, cls, why, **kw):
+            # what they just tried counts for less for a while (they try something else: shout, search, plead...)
+            t = did.get(cls.name)
+            if t is not None and cls is not cur:
+                score -= 0.45 * max(0.0, 1.0 - (now - t) / 35.0)
+            add0(score, cls, why, **kw)
+        # cornered: danger close and nowhere to run - the brave turn and fight, the rest make themselves small
+        cor = sit.get("cornered")
+        if cor:
+            if courage + tags.get("aggressive", 0) * 0.5 > 0.75 and n.age >= 14 and n.body.health() > 0.35:
+                add(1.9 + fear * 0.3, A.Fight, "I'm cornered - I'll fight!", target=cor)
+            else:
+                add(1.75 + fear * 0.4, A.Cower, "There's nowhere to run", threat=cor)
+        if b_ < 0.3:
+            return
+        cap = n.d.get("captive") or {}
+        cp = sit.get("captor")                   # (id, distance) while they can see whoever holds them
+        lead = ctx.escape_leader(n) if hasattr(ctx, "escape_leader") else None
+        if reg is not None:
+            br = SIT.best_breach(n, reg)
+            brave = courage + tags.get("aggressive", 0) * 0.4 + tags.get("rebellious", 0) * 0.3
+            if cp and cp[1] < 6.0 and fear > 0.45 and courage < 0.55:
+                add(1.3 + fear * 0.6, A.Cower, "Stay away from me!", threat=cp[0])
+            if cp and cp[1] < 12.0 and n.age >= 6:
+                add(1.05 + b_ * 0.5 + (0.25 if hope < 0.6 else 0.0), A.Plead, "Maybe they'll listen", captor=cp[0])
+            if br is not None and n.age >= 10 and (brave > 0.55 or fr > 0.45 or cap.get("tries", 0) >= 2):
+                add(1.1 + b_ * 0.7 + fr * 0.45 - (0.35 if cp and cp[1] < 5.0 else 0.0), A.BreakOut,
+                    "I'll kick the door in" if br["kind"] == "door" else "I'll break my way out", breach=br)
+            if hope > 0.25:
+                add(0.95 + b_ * 0.6 + fr * 0.3, A.Escape, "There must be a way out", mode="search")
+            add(0.75 + b_ * 0.45 + fr * 0.45 + (0.2 if n.age < 13 else 0.0), A.CallForHelp, "Somebody has to hear me")
+            if lead:
+                lid, lbr = lead
+                if lbr is not None and n.age >= 10:
+                    add(1.2 + b_ * 0.6, A.BreakOut, "I'll help %s" % ctx.name_of(lid), breach=lbr)
+                else:
+                    add(0.9 + b_ * 0.5, A.Follow, "Stay with %s" % ctx.name_of(lid), target=lid, until=40.0)
+            if hope < 0.35 and fr < 0.5:
+                add(0.8 + (0.35 - hope) * 1.5, A.Emote, "Nobody's coming", kind="despair",
+                    line=random.choice(["Nobody's coming...", "I'm never getting out of here.", None]))
+                add(0.7 + (0.35 - hope), A.Cower, "I just want to go home", threat=None)
+        else:
+            # out in the open, but held all the same (set down here by someone, herded with others dressed alike, a
+            # collar): get away - home, or anywhere away from them - together if others are going
+            if cp and cp[1] < 5.0 and fear > 0.55 and courage < 0.45:
+                add(1.2 + fear * 0.5, A.Cower, "Don't hurt me...", threat=cp[0])
+            if lead and lead[1] is None and courage < 0.6:
+                add(1.05 + b_ * 0.6, A.Follow, "Stay with %s" % ctx.name_of(lead[0]), target=lead[0], until=30.0)
+            add(0.95 + b_ * 0.8 + fr * 0.4, A.Escape, "I have to get away from here", mode="away")
+            if cp and cp[1] < 10.0 and b_ > 0.5:
+                add(0.85 + b_ * 0.4, A.Plead, "Let me go", captor=cp[0])
+
+    def _rescue(self, ctx, n, add):
+        """Someone is shut in and calling for help (or can be seen): the dutiful, the kind and the brave go and
+        break them out."""
+        if n.age < 16 or n.body.health() < 0.4:
+            return
+        res = ctx.rescue_target(n)
+        if not res:
+            return
+        cid, br, stand = res
+        r = n.mind.rel.get(cid) or {}
+        duty = (0.6 if n.profession in ("guard", "soldier") else 0.0) + n.tags.get("kind", 0) * 0.4 + n.stats.get("courage", 0.5) * 0.4 \
+            + max(0.0, r.get("like", 0.0)) * 0.5 + (0.4 if r.get("kin") else 0.0)
+        if duty > 0.45:
+            add(0.9 + duty * 0.6, A.BreakOut, "%s needs help!" % ctx.name_of(cid), breach=br, stand=stand, rescue=cid)
 
     # ------------------------------------------------------------------
     def moral(self, kind, other, drive, brake, ctx):
@@ -414,6 +554,9 @@ class Brain:
             return False
         self.current = act
         self.current_group = act.group
+        st = getattr(n, "situ", None)
+        if st is not None:
+            st.setdefault("did", {})[act.name] = ctx.now()
         self.cur_score0 = 1.0                  # chosen outside decide (a request, an order): firmly meant
         self.started_t = ctx.now()
         self.start_state = self.snapshot_state()

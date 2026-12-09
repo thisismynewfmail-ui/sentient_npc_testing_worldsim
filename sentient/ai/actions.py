@@ -203,6 +203,7 @@ class Action:
         npc.held = None
         npc.sitting = None
         npc.sleeping = False
+        npc.look = None                # whoever they were looking at for this, they stop (no gaze left following anyone)
 
     def describe(self):
         return self.label
@@ -479,9 +480,9 @@ class Pursue(Action):
     def step(self, npc, ctx, dt):
         self.t += dt
         tid = self.it.get("target")
-        tp = ctx.entity_pos(tid)
+        tp = ctx.known_pos(npc, tid, 45.0) if hasattr(ctx, "known_pos") else ctx.entity_pos(tid)
         if tp is None or not ctx.entity_alive(tid) or self.t > 150:
-            npc.mind.intents.drop(self.it)
+            npc.mind.intents.drop(self.it)        # lost them (they never tracked anyone through walls)
             return "done"
         d = math.hypot(tp[0] - npc.pos[0], tp[2] - npc.pos[2])
         npc.look = ("ent", tid)
@@ -1249,9 +1250,10 @@ class Socialize(Action):
 
     def start(self, npc, ctx):
         self.other = self.kw.get("other")
-        if not self.other or not ctx.entity_pos(self.other):
+        kp = getattr(ctx, "known_pos", None)
+        p = (kp(npc, self.other, 10.0) if kp else ctx.entity_pos(self.other)) if self.other else None
+        if not p:
             return False
-        p = ctx.entity_pos(self.other)
         self.lines = 0
         return self.go(npc, ctx, (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))), near=1.8, max_nodes=2000)
 
@@ -1405,7 +1407,138 @@ class Disoriented(Action):
         else:
             npc.vel[0] = npc.vel[2] = 0.0
             npc.anim = "look_around"
+            npc.look = ("yaw", npc.yaw + math.sin(self.t * 0.8) * 1.25)     # really looking about: the eyes sweep
         return "run"
+
+
+@register
+class AskClothes(Action):
+    """Underdressed: go to someone close (family, a friend, a partner) and ask to borrow something to wear."""
+    name = "ask_clothes"
+    label = "asking for something to wear"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        self.other = self.kw.get("other")
+        p = ctx.known_pos(npc, self.other, 10.0) if self.other else None
+        if not p:
+            return False
+        self.asked = False
+        npc.pose = "cover_body"
+        return self.go(npc, ctx, (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))), near=1.8, run=True, max_nodes=2500)
+
+    def step(self, npc, ctx, dt):
+        p = ctx.known_pos(npc, self.other, 10.0)
+        if p is None or npc.modesty_exposure() < 0.2:
+            return "done" if npc.modesty_exposure() < 0.2 else "fail"
+        npc.pose = "cover_body"
+        d = math.hypot(p[0] - npc.pos[0], p[2] - npc.pos[2])
+        if d > 2.4:
+            self.repath = getattr(self, "repath", 0.0) - dt
+            if self.mover is None and self.search is None or self.repath <= 0:
+                self.repath = 1.5
+                if not self.go(npc, ctx, (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))), near=1.8, run=True, max_nodes=2500):
+                    return "fail"
+            r = self.move(npc, ctx, dt)
+            return "fail" if r == "stuck" else "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.look = ("ent", self.other)
+        self.t += dt
+        if not self.asked:
+            self.asked = True
+            ctx.say(npc, random.choice(["Please - could you lend me something to wear?", "I've nothing on... have you anything I could borrow?",
+                                        "Help me, please - I need something to put on!"]))
+            return "run"
+        if self.t > 1.6:
+            giver = ctx.npc(self.other)
+            g = ctx.give_clothes(giver, npc.id) if giver is not None and giver.alive else None
+            if giver is not None:
+                if g is not None:
+                    ctx.say(giver, random.choice(["Here, take this.", "Of course - here.", "Put this on, quickly."]))
+                else:
+                    ctx.say(giver, random.choice(["Sorry, I've nothing to spare.", "I haven't anything for you, I'm afraid."]))
+            if g is not None:
+                ctx.cover_up(npc)                  # on with it at once
+                return "done"
+            npc.mind.feel("sadness", 0.15, self.other, "they had nothing to lend me", None, ctx.now())
+            return "fail"
+        return "run"
+
+
+@register
+class OfferClothes(Action):
+    """Seeing someone with nothing on (a friend, family, or just a kind soul): bring them something to wear."""
+    name = "offer_clothes"
+    label = "offering something to wear"
+    group = "social"
+
+    def start(self, npc, ctx):
+        self.target = self.kw.get("target")
+        p = ctx.known_pos(npc, self.target, 10.0) if self.target else None
+        if not p:
+            return False
+        self.spoke = False
+        return self.go(npc, ctx, (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))), near=1.8, max_nodes=2500)
+
+    def step(self, npc, ctx, dt):
+        p = ctx.known_pos(npc, self.target, 10.0)
+        if p is None:
+            return "fail"
+        d = math.hypot(p[0] - npc.pos[0], p[2] - npc.pos[2])
+        if d > 2.4:
+            self.repath = getattr(self, "repath", 0.0) - dt
+            if self.mover is None and self.search is None or self.repath <= 0:
+                self.repath = 1.5
+                if not self.go(npc, ctx, (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))), near=1.8, max_nodes=2500):
+                    return "fail"
+            r = self.move(npc, ctx, dt)
+            return "fail" if r == "stuck" else "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.look = ("ent", self.target)
+        self.t += dt
+        if not self.spoke:
+            self.spoke = True
+            ctx.say(npc, random.choice(["Here - put this on.", "Take this, you'll catch your death.", "Here, cover yourself with this."]))
+            return "run"
+        if self.t > 1.2:
+            g = ctx.give_clothes(npc, self.target)
+            return "done" if g is not None else "fail"
+        return "run"
+
+
+@register
+class ReactTo(Action):
+    """A moment's reaction to someone half-dressed: a look (or a quick look away), a remark."""
+    name = "react"
+    label = "reacting"
+    group = "social"
+
+    def start(self, npc, ctx):
+        self.target = self.kw.get("target")
+        self.away = bool(self.kw.get("away"))
+        self.d = random.uniform(2.0, 3.5)
+        npc.d.setdefault("exposed_react", {})[self.target] = ctx.now()
+        line = self.kw.get("line")
+        if line:
+            ctx.say(npc, line)
+        npc.vel[0] = npc.vel[2] = 0.0
+        return bool(self.target)
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        npc.vel[0] = npc.vel[2] = 0.0
+        p = ctx.known_pos(npc, self.target, 6.0)
+        if p is not None:
+            dx, dz = p[0] - npc.pos[0], p[2] - npc.pos[2]
+            face = math.atan2(-dx, -dz)
+            if self.away:                          # turn away and look down
+                npc.yaw = face + math.pi * 0.8
+                npc.look = None
+                npc.anim = "look_down"
+            else:
+                npc.look = ("ent", self.target)
+                npc.anim = "idle"
+        return "done" if self.t >= self.d else "run"
 
 
 @register
@@ -1550,7 +1683,8 @@ class Flee(Action):
 
     def start(self, npc, ctx):
         self.threat = self.kw.get("threat")
-        tp = ctx.entity_pos(self.threat) if self.threat else self.kw.get("pos")
+        kp = getattr(ctx, "known_pos", None)
+        tp = ((kp(npc, self.threat, 30.0) if kp else None) or ctx.entity_pos(self.threat)) if self.threat else self.kw.get("pos")
         if tp is None:
             return False
         c = feet_cell(npc)
@@ -1563,13 +1697,18 @@ class Flee(Action):
         if goal is None:
             goal = nav.nearest_standable(ctx.world, int(c[0] + dx / d * 18), c[1], int(c[2] + dz / d * 18), 4)
         ctx.shout(npc, random.choice(["Help!", "Stay away from me!", "Guards!", "Somebody help!"]), "scream")
-        return bool(goal) and self.go(npc, ctx, goal, near=1.5, run=True, max_nodes=2500)
+        ok = bool(goal) and self.go(npc, ctx, goal, near=1.5, run=True, max_nodes=2500)
+        if not ok:
+            npc.d["flee_fail"] = ctx.now()          # nowhere to run: cornered (see ai/situation.py)
+        return ok
 
     def step(self, npc, ctx, dt):
         r = self.move(npc, ctx, dt)
         npc.anim = "run"
         npc.expression = ("scared", 0.9)
         if r in ("arrived", "stuck"):
+            if r == "stuck":
+                npc.d["flee_fail"] = ctx.now()
             return "done"
         return "run"
 
@@ -1590,9 +1729,9 @@ class Fight(Action):
         return bool(self.target)
 
     def step(self, npc, ctx, dt):
-        tp = ctx.entity_pos(self.target)
+        tp = ctx.known_pos(npc, self.target, 12.0) if hasattr(ctx, "known_pos") else ctx.entity_pos(self.target)
         if tp is None or not ctx.entity_alive(self.target):
-            return "done"
+            return "done"                          # out of sight long enough: lost them
         d = math.hypot(tp[0] - npc.pos[0], tp[2] - npc.pos[2])
         reach = ctx.weapon_reach(npc)
         npc.look = ("ent", self.target)
@@ -1849,4 +1988,535 @@ class Travel(Action):
         if r in ("arrived", "stuck"):
             ctx.begin_journey(npc, self.kw.get("dest_town"))
             return "done"
+        return "run"
+
+
+# ---------------------------------------------------------------------------
+# Held against their will, or shut in: getting out.  (How they come to believe it - the enclosure, the cues, the
+# belief, how frantic they are - is ai/situation.py; which of these they pick, and when, is Brain._captive.)
+def _face(npc, c):
+    npc.yaw = math.atan2(-(c[0] + 0.5 - npc.pos[0]), -(c[2] + 0.5 - npc.pos[2]))
+
+
+@register
+class Escape(Action):
+    """'search': shut in - go round the space: try every locked door (rattling it, pounding on it, shouting through
+    it), look out of the windows, feel along the far walls; and the moment a way opens (a door unlocked, a wall
+    broken), take it.  'away': out in the open - or just out - get well away: home if it's near and their captor
+    isn't there, else anywhere far from whoever brought them."""
+    name = "escape"
+    label = "looking for a way out"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        st = ctx.situation(npc)
+        self.mode = self.kw.get("mode") or ("search" if st.get("encl") is not None else "away")
+        self.run = st.get("frantic", 0.0) > 0.45
+        self.dur = random.uniform(24.0, 42.0)
+        self.cur = None
+        self.said = False
+        if self.mode == "search":
+            if st.get("encl") is None:
+                return self._away(npc, ctx)
+            self.spots = ctx.escape_spots(npc)
+            return self._next(npc, ctx)
+        return self._away(npc, ctx)
+
+    def _away(self, npc, ctx):
+        goal = ctx.escape_goal(npc)
+        if not goal:
+            return False
+        self.mode = "away"
+        self.label = "getting away"
+        self.run = True
+        self.phase = "go"
+        self.cur = None
+        self.mover = self.search = None
+        return self.go(npc, ctx, goal, near=2.0, run=True, max_nodes=6000)
+
+    def _next(self, npc, ctx):
+        while self.spots:
+            cell, kind, extra = self.spots.pop(0)
+            if self.go(npc, ctx, cell, near=0.9, run=self.run, max_nodes=1800):
+                self.cur = (cell, kind, extra)
+                self.phase = "go"
+                self.ct = 0.0
+                self.said = False
+                return True
+        if self.cur is not None and self.mode == "search":
+            ctx.captive_try(npc, "search")          # all the way round, and no way out
+            ctx.say(npc, random.choice(["There's no way out...", "Nothing. Nothing!", "It's no use..."]))
+        return False
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        st = ctx.situation(npc)
+        if self.mode == "search" and st.get("encl") is None:
+            # a way has opened: out, now
+            if not self._away(npc, ctx):
+                return "done"
+            ctx.say(npc, random.choice(["It's open!", "Now - go, go!", "Out - quick!", "A way out!"]))
+            return "run"
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = ("run" if self.run else "walk") if self.mover is not None else "idle"
+            if r == "arrived":
+                if self.mode == "away":
+                    return "done"
+                self.phase = "check"
+                self.ct = 0.0
+                npc.vel[0] = npc.vel[2] = 0.0
+            elif r == "stuck":
+                if self.mode == "away":
+                    return "fail"
+                return "run" if self._next(npc, ctx) else "done"
+            return "run" if self.t < 240.0 else "done"
+        # looking a spot over
+        self.ct += dt
+        npc.vel[0] = npc.vel[2] = 0.0
+        cell, kind, extra = self.cur
+        fr = st.get("frantic", 0.0)
+        if kind == "door":
+            _face(npc, extra)
+            npc.look = ("pos", (extra[0] + 0.5, extra[1] + 1.4, extra[2] + 0.5))
+            npc.anim = "hammer"
+            if int(self.ct / 0.8) != int((self.ct - dt) / 0.8):
+                ctx.pound(npc, extra[0], extra[1], extra[2], 1.0 + fr * 0.6)
+            if not self.said and self.ct > 0.4:
+                self.said = True
+                ctx.shout(npc, random.choice(["Open the door!", "Let me out! Please!", "Hey! HEY! Open up!", "Somebody open this door!"]),
+                          "help")
+            if self.ct > 3.0 + fr * 2.0:
+                ctx.captive_try(npc, "door")
+                return "run" if self._next(npc, ctx) else "done"
+        elif kind == "window":
+            _face(npc, extra)
+            npc.look = ("pos", (extra[0] + 0.5 + (extra[0] - cell[0]) * 6, extra[1] + 1.4, extra[2] + 0.5 + (extra[2] - cell[2]) * 6))
+            npc.anim = "idle"
+            npc.pose = "hands_on_counter"
+            if not self.said and self.ct > 1.0:
+                self.said = True
+                ctx.say(npc, random.choice(["I can see outside...", "Is anyone out there?", "So close..."]))
+            if self.ct > 3.0:
+                npc.pose = None
+                return "run" if self._next(npc, ctx) else "done"
+        else:
+            npc.anim = "look_around"
+            if self.ct > 1.6 + random.random():
+                return "run" if self._next(npc, ctx) else "done"
+        return "run" if self.t < self.dur + 30.0 else "done"
+
+
+@register
+class BreakOut(Action):
+    """Break through: kick a locked door in, smash a window, pound and claw through a thin wall of wood or earth -
+    from the inside to get out, or from the outside to get somebody else out.  Several people at the same spot work
+    on it together.  Every blow is heard; it tires them; glass cuts bare hands; and a wall that won't give, given
+    long enough, takes their hope with it."""
+    name = "break_out"
+    label = "trying to break out"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        br = self.kw.get("breach")
+        if not br:
+            return False
+        self.kind = br.get("kind", "wall")
+        blocks = [tuple(c) for c in br["blocks"]]
+        self.blocks = blocks[:1] if self.kind == "door" else sorted(blocks, key=lambda c: -c[1])   # a door goes as a whole
+        self.stand = tuple(self.kw.get("stand") or br["from"])
+        self.rescue = self.kw.get("rescue")
+        self.label = "breaking someone out" if self.rescue else {"door": "kicking at the door", "window": "smashing the window"}.get(
+            self.kind, "breaking through the wall")
+        st = ctx.situation(npc)
+        self.run = st.get("frantic", 0.0) > 0.4 or bool(self.rescue)
+        self.blow = 0.0
+        self.worked = 0.0
+        self.said = False
+        if self.rescue:
+            ctx.shout(npc, random.choice(["Hold on! I'm coming!", "Stand back - I'll get you out!", "I hear you! Hang on!"]), "shout")
+        return self.go(npc, ctx, self.stand, near=0.75, run=self.run, max_nodes=2500)
+
+    def _target(self, ctx):
+        for c in self.blocks:
+            if ctx.world.get(*c):
+                return c
+        return None
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = ("run" if self.run else "walk") if self.mover is not None else "idle"
+            if r == "arrived":
+                self.phase = "break"
+            elif r == "stuck":
+                return "fail"
+            return "run" if self.t < 120.0 else "fail"
+        c = self._target(ctx)
+        if c is None:
+            ctx.shout(npc, random.choice(["Come on - out!", "It's open! Go!", "I'm through!"]) if not self.rescue
+                      else random.choice(["You're free - go!", "Out you come!"]), "shout")
+            return "done"
+        need = ctx.break_time(npc, ctx.world.get(*c))
+        if need is None:
+            ctx.captive_try(npc, "wall")
+            return "fail"
+        npc.vel[0] = npc.vel[2] = 0.0
+        _face(npc, c)
+        npc.look = ("pos", (c[0] + 0.5, c[1] + 0.5, c[2] + 0.5))
+        npc.anim = "hammer"
+        self.blow -= dt
+        if self.blow <= 0:
+            self.blow = random.uniform(0.55, 0.9)
+            ctx.pound(npc, c[0], c[1], c[2], 1.2)
+            if not self.said or random.random() < 0.08:
+                self.said = True
+                ctx.say(npc, random.choice(["Come on...!", "Break, damn you!", "Nngh!", "Almost...", "Give, give!"]))
+        done = ctx.block_damage(c, dt)
+        npc.body.energy = max(0.0, npc.body.energy - dt * 0.0015)
+        self.worked += dt
+        if done >= need:
+            ctx.npc_break(npc, *c)
+            return "run"
+        if self.worked > max(90.0, need * 2.5) or npc.body.energy < 0.05:
+            ctx.captive_try(npc, "wall")
+            ctx.say(npc, random.choice(["It won't give...", "I can't... it's no use.", "My hands..."]))
+            return "fail"
+        return "run"
+
+
+@register
+class CallForHelp(Action):
+    """Shut in or held: shout for help - through the door or out of a window if there is one near, else up out of
+    the pit, or wherever they are - over and over, and listen.  It carries a long way: guards come running, and the
+    kind and the brave may come and break them out."""
+    name = "call_help"
+    label = "calling for help"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        st = ctx.situation(npc)
+        reg = st.get("encl")
+        self.spot = None
+        if reg is not None:
+            opts = [(inside, door, "door") for door, inside in reg.locked] + \
+                   [(b_["from"], b_["pos"], "window") for b_ in reg.breaches if b_["kind"] == "window"]
+            opts = [o for o in opts if math.dist(o[0], npc.pos) < 9.0]
+            if opts:
+                self.spot = min(opts, key=lambda o: math.dist(o[0], npc.pos))
+        self.sky = bool(reg is not None and reg.sky > 0.5)
+        self.d = random.uniform(9.0, 15.0)
+        self.calls = 0
+        self.next_call = 0.3
+        if self.spot and math.dist(self.spot[0], npc.pos) > 1.2:
+            if not self.go(npc, ctx, self.spot[0], near=0.9, max_nodes=1200):
+                self.spot = None
+        return True
+
+    def _line(self, npc, ctx):
+        st = ctx.situation(npc)
+        fr = st.get("frantic", 0.0)
+        if npc.age < 13:
+            return random.choice(["Mum! Dad! Help!", "Help! I want to go home!", "Somebody help me!"])
+        if fr > 0.65:
+            return random.choice(["HELP! PLEASE!", "Please, anyone! HELP ME!", "Get me out of here! HELP!"])
+        if npc.tags.get("calm", 0) + npc.tags.get("proud", 0) > 0.6:
+            return random.choice(["Hello! I need help in here!", "Is someone there? I'm shut in!", "Can anyone hear me?"])
+        return random.choice(["Help! Somebody help me!", "Is anyone out there?!", "Help! I'm trapped in here!", "Can anyone hear me?!",
+                              "Let me out!"])
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.mover is not None or self.search is not None:
+            r = self.move(npc, ctx, dt)
+            if r == "moving":
+                npc.anim = "walk" if self.mover is not None else "idle"
+                return "run"
+            self.mover = self.search = None
+        npc.vel[0] = npc.vel[2] = 0.0
+        if self.spot:
+            _face(npc, self.spot[1])
+            npc.look = ("pos", (self.spot[1][0] + 0.5, self.spot[1][1] + 1.4, self.spot[1][2] + 0.5))
+            npc.anim = "hammer" if self.spot[2] == "door" else "idle"
+            npc.pose = None if self.spot[2] == "door" else "wave"
+        else:
+            npc.anim = "idle"
+            npc.pose = "wave"
+            if self.sky:
+                npc.look = ("pos", (npc.pos[0], npc.pos[1] + 8.0, npc.pos[2]))     # shouting up out of the pit
+        self.next_call -= dt
+        if self.next_call <= 0:
+            self.next_call = random.uniform(2.4, 4.0)
+            ctx.shout(npc, self._line(npc, ctx), "help")
+            self.calls += 1
+            if self.spot and self.spot[2] == "door":
+                ctx.pound(npc, self.spot[1][0], self.spot[1][1], self.spot[1][2], 1.0)
+        if self.t > self.d:
+            if self.calls >= 2 and getattr(npc, "near_people", 0) < 0.3:
+                ctx.captive_try(npc, "call", 0.5)        # nobody came
+            return "done"
+        return "run"
+
+
+PLEAD = {
+    "beg": ["Please... please let me go.", "I won't tell anyone, I swear!", "Why are you doing this to me?", "I just want to go home. Please.",
+            "Please - I'll do anything."],
+    "demand": ["Let me out of here! Now!", "You'll pay for this!", "Open this door, you coward!", "When I get out of here, you'll regret it!",
+               "Who do you think you are?!"],
+    "bargain": ["I can pay you. Name your price!", "Let me go and I'll forget all of this.", "What do you want from me? Just tell me!",
+                "We can make a deal - whatever you want."],
+    "reason": ["This isn't right. You know it isn't.", "Whatever you want, we can talk about it.", "People will come looking for me.",
+               "Let's be sensible about this. Let me go."],
+    "kid": ["I want my mum!", "Please let me go home!", "I'll be good, I promise! Please!"],
+}
+
+
+def plead_style(npc):
+    """How someone pleads with whoever holds them, by who they are: they beg, demand, bargain or reason."""
+    if npc.age < 13:
+        return "kid"
+    t = npc.tags
+    courage = npc.stats.get("courage", 0.5)
+    sc = {"beg": 0.3 + t.get("shy", 0) * 0.5 + t.get("anxious", 0) * 0.5 + t.get("kind", 0) * 0.3 + (1.0 - courage) * 0.6,
+          "demand": t.get("proud", 0) * 0.8 + t.get("aggressive", 0) * 0.8 + t.get("rebellious", 0) * 0.6 + courage * 0.4,
+          "bargain": t.get("greedy", 0) * 0.8 + t.get("cunning", 0) * 0.8 + t.get("ambitious", 0) * 0.4 + t.get("clever", 0) * 0.3,
+          "reason": t.get("intellectual", 0) * 0.8 + t.get("calm", 0) * 0.6 + t.get("disciplined", 0) * 0.3}
+    return max(sc, key=sc.get)
+
+
+@register
+class Plead(Action):
+    """Face whoever holds them and plead - begging, demanding, bargaining or reasoning, as they are."""
+    name = "plead"
+    label = "pleading"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        self.who = self.kw.get("captor")
+        p = ctx.known_pos(npc, self.who, 8.0) if self.who else None
+        if p is None or math.dist(p, npc.pos) > 13.0:
+            return False
+        self.style = plead_style(npc)
+        self.d = random.uniform(10.0, 16.0)
+        self.next_line = 0.2
+        self.label = {"beg": "begging to be let go", "demand": "demanding to be let go", "bargain": "trying to bargain",
+                      "reason": "trying to reason with them", "kid": "pleading"}[self.style]
+        npc.vel[0] = npc.vel[2] = 0.0
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        p = ctx.known_pos(npc, self.who, 8.0)
+        if p is None or math.dist(p, npc.pos) > 15.0:
+            return "done"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.look = ("ent", self.who)
+        npc.yaw = math.atan2(-(p[0] - npc.pos[0]), -(p[2] - npc.pos[2]))
+        st = self.style
+        npc.anim = "pray" if st in ("beg", "kid") else "idle"
+        npc.pose = {"demand": "hands_on_hips", "bargain": "hands_clasped", "reason": "head_tilt"}.get(st)
+        self.next_line -= dt
+        if self.next_line <= 0:
+            self.next_line = random.uniform(3.8, 5.5)
+            lines = list(PLEAD[st])
+            if st == "beg" and any(r.get("kin") for r in npc.mind.rel.values()):
+                lines.append("I have a family... please.")
+            ctx.say(npc, random.choice(lines))
+        return "done" if self.t > self.d else "run"
+
+
+@register
+class Cower(Action):
+    """Danger close and nowhere to run - or their captor coming near: back into the farthest corner, make themselves
+    small, arms up over the head, and beg it to stay away.  With no one there, it is huddling in a corner, hugging
+    themselves, waiting."""
+    name = "cower"
+    label = "cowering"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        self.threat = self.kw.get("threat")
+        tp = ctx.known_pos(npc, self.threat, 10.0) if self.threat else None
+        st = ctx.situation(npc)
+        frm = tp or (st["encl"].centre() if st.get("encl") is not None else None)
+        spot = ctx.corner_away(npc, frm) if frm else None
+        self.d = random.uniform(14.0, 24.0)
+        self.label = "cowering" if self.threat else "huddled in a corner"
+        if spot and math.dist(spot, npc.pos) > 1.2:
+            self.go(npc, ctx, spot, near=0.6, run=bool(self.threat), max_nodes=900)
+        if self.threat and random.random() < 0.7:
+            ctx.say(npc, random.choice(["Stay away from me!", "Don't come near me!", "No - please, no!"]))
+        return True
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.mover is not None or self.search is not None:
+            r = self.move(npc, ctx, dt)
+            if r == "moving" and self.t < 8.0:
+                npc.anim = ("run" if self.threat else "walk") if self.mover is not None else "idle"
+                return "run"
+            self.mover = self.search = None
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.anim = "idle"
+        if self.threat:
+            npc.pose = "cower"
+            tp = ctx.known_pos(npc, self.threat, 10.0)
+            if tp is not None:
+                npc.look = ("ent", self.threat)
+                npc.yaw = math.atan2(-(tp[0] - npc.pos[0]), -(tp[2] - npc.pos[2]))
+            if (tp is None or math.dist(tp, npc.pos) > 12.0) and self.t > 5.0:
+                return "done"
+            if random.random() < dt * 0.12:
+                ctx.say(npc, random.choice(["Please don't hurt me...", "No, no, no...", "Stay back!", "Leave me alone..."]))
+        else:
+            npc.pose = "hug_self"
+        return "done" if self.t > self.d else "run"
+
+
+@register
+class Leashed(Action):
+    """Collared, on a chain someone is holding.  How they take it depends on who they are and how they feel, and it
+    changes as it goes on: some come along quietly (afraid, or biding their time), some plead, some dig their heels
+    in and have to be dragged, some struggle and tug at the collar in a panic, and the fierce go for whoever holds
+    the chain.  Past its length the chain pulls them along it - leaning back and stumbling if they fight it."""
+    name = "leashed"
+    label = "on a chain"
+    group = "safety"
+    interruptible = False
+
+    MODES = {"comply": ("coming along on the chain", 0.12), "plead": ("pleading on the chain", 0.3),
+             "resist": ("digging their heels in", 0.85), "panic": ("struggling against the chain", 0.6),
+             "fight": ("fighting the chain", 0.9)}
+
+    def start(self, npc, ctx):
+        self.holder = self.kw.get("holder")
+        if not self.holder:
+            return False
+        self.mode = None
+        self.re = 0.0
+        self.next_line = random.uniform(5.0, 8.0)
+        self.cool = 2.5
+        self.jerk = 0.0
+        self.route = None              # pulled round a corner: the way the chain drags them
+        self.stuck = 0.0
+        npc.sitting = None
+        npc.sleeping = False
+        self._mood(npc, ctx, first=bool(self.kw.get("first")))
+        return True
+
+    def _mood(self, npc, ctx, first=False):
+        m = ctx.leash_mood(npc)
+        if m != self.mode:
+            changed = self.mode is not None
+            self.mode = m
+            self.label, npc.leash_res = self.MODES[m]
+            if first or changed:
+                ctx.say(npc, ctx.leash_line(npc, m, first))
+        self.re = random.uniform(5.0, 9.0)
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if ctx.leash_holder(npc) != self.holder:
+            return "done"
+        hp = ctx.entity_pos(self.holder)
+        if hp is None:
+            return "done"
+        self.re -= dt
+        if self.re <= 0:
+            self._mood(npc, ctx)
+        dx, dz = hp[0] - npc.pos[0], hp[2] - npc.pos[2]
+        d = math.hypot(dx, dz)
+        L = ctx.COLLAR_LEN
+        # caught on a wall or a corner: the chain pulls them round it, the way a path goes
+        tx, tz = hp[0], hp[2]
+        if self.route:
+            wp = self.route[0]
+            if math.hypot(wp[0] + 0.5 - npc.pos[0], wp[2] + 0.5 - npc.pos[2]) < 0.55:
+                self.route.pop(0)
+            if not self.route or d < L - 0.6:
+                self.route = None
+            else:
+                tx, tz = self.route[0][0] + 0.5, self.route[0][2] + 0.5
+        mx, mz = tx - npc.pos[0], tz - npc.pos[2]
+        md = math.hypot(mx, mz)
+        ux, uz = (mx / md, mz / md) if md > 1e-3 else (0.0, 0.0)
+        mode = self.mode
+        npc.look = ("ent", self.holder)
+        want = 0.0                     # their own pace toward (+) or away from (-) whoever holds the chain
+        if mode in ("comply", "plead"):
+            keep = 2.2 if mode == "comply" else 2.9
+            if d > keep + 0.5:
+                want = min(npc.walk_speed() * (1.7 if d > L - 0.4 else 1.0), (d - keep) * 2.2)
+        elif mode == "resist":
+            if d < L - 0.7:
+                want = -0.7            # back off to the end of the chain, and stand there
+        elif mode == "panic":
+            self.jerk -= dt
+            if self.jerk <= 0:
+                self.jerk = random.uniform(0.5, 1.3)
+                self.side = random.uniform(-1.0, 1.0)
+            if d < L - 0.3:
+                want = -1.4
+        elif mode == "fight":
+            self.cool -= dt
+            if d > 1.5:
+                want = npc.walk_speed() * 1.9
+            elif self.cool <= 0:
+                self.cool = ctx.attack(npc, self.holder) + random.uniform(1.2, 2.6)
+        # the chain: past its length it drags them along it, whatever they're doing (less hard on those who come)
+        over = d - L
+        drag = min(6.5, over * 6.0) * (1.0 - getattr(npc, "leash_res", 0.3) * 0.35) if over > 0 else 0.0
+        sx = sz = 0.0
+        if mode == "panic" and drag < 0.5:
+            sx, sz = -uz * self.side * 1.1, ux * self.side * 1.1          # jerking sideways against it
+        npc.vel[0] = ux * (want + drag) + sx
+        npc.vel[2] = uz * (want + drag) + sz
+        np_, nv, og, hit = nav.move_entity(ctx.world, npc.pos, npc.vel, dt)
+        if hit and og and (drag > 0.5 or want > 0.5):
+            nv[1] = 6.5                # up and over a step when pulled into it
+        moved = math.hypot(np_[0] - npc.pos[0], np_[2] - npc.pos[2])
+        npc.pos, npc.vel, npc.on_ground = np_, nv, og
+        if (drag > 0.3 or want > 0.3) and moved < (drag + max(0.0, want)) * dt * 0.3:
+            self.stuck += dt
+        else:
+            self.stuck = max(0.0, self.stuck - dt)
+        self.route_cd = getattr(self, "route_cd", 0.0) - dt
+        if self.stuck > 0.4 and self.route is None and self.route_cd <= 0:
+            self.stuck = 0.0
+            self.route_cd = 1.5
+            hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
+            path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=500, near=1.5)
+            if path and len(path) > 1:
+                # the chain wraps round the corner (or runs back through the doorway) and drags them the same way -
+                # though not on some long way round it could never reach along
+                pts = [(npc.pos[0], npc.pos[2])] + [(c[0] + 0.5, c[2] + 0.5) for c in path[1:]] + [(hp[0], hp[2])]
+                run = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip(pts, pts[1:]))
+                if run <= L * 4.0:
+                    self.route = [tuple(c[:3]) for c in path[1:]]
+        if d > 0.3:
+            npc.yaw = math.atan2(-dx, -dz)      # always facing whoever holds the chain
+        sp = math.hypot(npc.vel[0], npc.vel[2])
+        if drag > 0.4 and mode in ("resist", "panic", "fight"):
+            npc.anim, npc.pose = "walk", "dragged"        # leaning back against the pull, hands on the chain
+        elif mode == "panic":
+            npc.anim, npc.pose = ("walk" if sp > 0.4 else "idle"), "collar_tug"
+        elif mode == "plead" and sp < 0.3:
+            npc.anim, npc.pose = "pray", None
+        elif mode == "resist" and sp < 0.3:
+            npc.anim, npc.pose = "idle", "arms_crossed"
+        elif mode == "fight" and d < 2.2:
+            npc.anim, npc.pose = "fight_stance", None
+        else:
+            npc.anim = ("run" if sp > 3.2 else "walk") if sp > 0.3 else "idle"
+            npc.pose = None if sp > 0.3 else ("collar_tug" if mode == "comply" and int(self.t / 7) % 3 == 1 else None)
+        # being led about in public: humiliating
+        watched = getattr(npc, "watched", 0.0)
+        if watched > 0.2:
+            npc.mind.approach("embarrassment", 0.25 + watched * 0.5, 0.05, None, "being led about on a chain where people can see",
+                              None, ctx.now())
+        self.next_line -= dt
+        if self.next_line <= 0:
+            self.next_line = random.uniform(6.0, 11.0) * (0.6 if mode in ("panic", "plead") else 1.0)
+            ctx.say(npc, ctx.leash_line(npc, mode, False))
         return "run"

@@ -364,6 +364,15 @@ class Session:
                 fn(conn)
         self.npcs.check_capsules()
         self.send_capsules(conn)
+        if self.player.leash:
+            self.send(conn, {"t": "leash", "id": self.player.leash, "len": self.npcs.COLLAR_LEN})
+
+    # ------------------------------------------------------------------ the NPC Collar
+    def _m_collar(self, conn, msg):
+        """The NPC Collar used on someone (right-click while holding it): on, off, or pick the chain up again."""
+        if not self.player.body.alive:
+            return
+        self.npcs.collar_toggle(conn, msg.get("id"))
 
     # ------------------------------------------------------------------ creative mode (F4) and capsules (J)
     def _m_creative(self, conn, msg):
@@ -413,7 +422,7 @@ class Session:
                 return
             if math.dist((cell[0] + 0.5, cell[1], cell[2] + 0.5), p.pos) > 16:
                 return self.send(conn, {"t": "notify", "kind": "info", "text": "Too far away to set them down."})
-            n = self.npcs.release_capsule(cell)
+            n = self.npcs.release_capsule(cell, msg.get("id"))
             if n is None:
                 return self.send(conn, {"t": "notify", "kind": "info", "text": "There's no room to set anyone down there."})
         self.send_capsules()

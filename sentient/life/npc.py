@@ -88,6 +88,9 @@ class NPC:
         self.inv = Inventory.from_json(d["inv"]) if d.get("inv") else Inventory(24)
         self.outfit = d.get("outfit", {})
         self.body = Body.from_json(d["body"]) if d.get("body") else self._new_body()
+        if d.get("god"):                          # God mode for a person: hurt, but never down (older saves had invulnerable)
+            self.body.god = False
+            self.body.immortal = True
         self.mind = Mind.from_json(d.get("mind"))
         self.mind.set_persona((self.phen or {}).get("temper"), self.tags, self.values)
         self.state = d.get("state", "background")
@@ -180,6 +183,9 @@ class NPC:
             base *= 0.75
         elif self.age > 70:
             base *= 0.7
+        pg = getattr(self, "preg", 0.0)
+        if pg > 0.5:
+            base *= 1.0 - (pg - 0.5) * 0.5            # heavier steps toward the end
         return max(0.4, base * self.body.mobility())
 
     def wealth_tier(self):

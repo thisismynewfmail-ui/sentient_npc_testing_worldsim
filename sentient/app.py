@@ -15,6 +15,7 @@ DEFAULT_KEYS = {
     "jump": ["Space", ""], "sprint": ["ShiftLeft", ""], "crouch": ["KeyC", "AltLeft"], "interact": ["KeyE", "Mouse2"],
     "attack": ["Mouse0", ""], "use": ["Mouse2", "KeyF"], "inventory": ["Tab", "KeyI"], "drop": ["KeyQ", ""],
     "map": ["KeyM", ""], "chat": ["KeyT", "Enter"], "inspect_npc": ["F2", ""], "admin": ["F6", ""], "debug": ["F7", ""], "npc_debug": ["F10", ""], "creative": ["F4", ""], "capsule": ["KeyJ", ""],
+    "capsule_prev": ["PageUp", ""], "capsule_next": ["PageDown", ""],
     "party": ["KeyP", ""], "journal": ["KeyJ", ""], "market": ["KeyK", ""], "thoughts": ["KeyR", ""], "pause": ["Escape", ""],
     "screenshot": ["F9", ""], "hotbar1": ["Digit1", ""], "hotbar2": ["Digit2", ""], "hotbar3": ["Digit3", ""],
     "hotbar4": ["Digit4", ""], "hotbar5": ["Digit5", ""], "hotbar6": ["Digit6", ""], "hotbar7": ["Digit7", ""],

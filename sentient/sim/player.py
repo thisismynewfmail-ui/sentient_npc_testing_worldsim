@@ -55,6 +55,8 @@ class Player:
         self.next_attack = 0.0
         self.bounty = 0.0         # unpaid fines for crimes witnessed by guards
         self.ammo_loaded = {}     # weapon key -> rounds in the magazine
+        self.leash = None         # id of the person whose collar chain the player is holding
+        self.kit = 1              # starter-kit version (2: the NPC Collar)
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -72,8 +74,22 @@ class Player:
         add(I.make("b:chest", 1))
         add(I.make("b:door_wood", 2))
         add(I.make("map_scroll", 1))
+        self.give_collar()
         tags = {"practical": 0.8, "outdoorsy": 0.7, "casual": 0.4}
         self.outfit = C.make_outfit(rng, rng.choice("mf"), tags, None, culture, 2, "spring", False, quality_bias=-0.8)
+
+    def give_collar(self):
+        """The NPC Collar lives in hotbar slot 8: whatever was there moves to the first free slot."""
+        if any(it and it.get("k") == "npc_collar" for it in self.inv.slots):
+            return
+        cur = self.inv.slots[7]
+        self.inv.slots[7] = I.make("npc_collar")
+        if cur:
+            for i in list(range(9, self.inv.size)) + list(range(0, 9)):
+                if self.inv.slots[i] is None:
+                    self.inv.slots[i] = cur
+                    break
+        self.kit = max(getattr(self, "kit", 1), 2)
 
     # -- reputation --------------------------------------------------------
     def rep_entry(self, key):
@@ -132,7 +148,7 @@ class Player:
                 "rep": self.rep, "tags": self.tags, "intimacy": self.intimacy, "party": self.party, "pets": self.pets,
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
-                "ammo_loaded": self.ammo_loaded, "capsules": self.capsules}
+                "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit}
 
     @classmethod
     def from_json(cls, d):
@@ -145,9 +161,11 @@ class Player:
         if "inv" in d:
             p.inv = Inventory.from_json(d["inv"])
         for k in ("hotbar", "outfit", "wallet", "skills", "rep", "tags", "intimacy", "party", "pets", "home", "favorite_npc",
-                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules"):
+                  "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules", "leash", "kit"):
             if k in d:
                 setattr(p, k, d[k])
+        if getattr(p, "kit", 1) < 2:
+            p.give_collar()                  # a world from before the collar: it turns up in slot 8 (or the first free one)
         return p
 
     def hud(self):
