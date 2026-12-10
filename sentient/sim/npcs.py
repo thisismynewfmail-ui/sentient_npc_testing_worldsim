@@ -279,6 +279,9 @@ class NPCManager:
                                                                                       "familiarity": 1.0, "fear": 0.0, "respect": 0.5, "kin": kin,
                                                                                       "tags": ["family"], "last": 0.0, "n": 40}
                 kd["family"]["siblings"] = [x[0] for x in kids if x[0] != k_id]
+        # explorers v2: a few of the town's people take up the explorer's calling (see sim/explorers.py)
+        if getattr(self.s, "explorers", None) is not None:
+            self.s.explorers.enlist_town(t, created)
         for d in created:
             self._register(d)
             self._write(d)
@@ -624,6 +627,8 @@ class NPCManager:
                     continue
                 if not sm or not sm["alive"] or nid in self.active or sm.get("state") == "capsule":
                     continue
+                if sm.get("exp"):
+                    continue                        # explorers v2: out on an expedition (sim/explorers.py brings them in)
                 if sm.get("loc", {}).get("kind") == "travel" and sm.get("travel"):
                     continue
                 pos = sm.get("pos") if sm.get("state") == "background" and sm.get("pos_valid") else None
@@ -643,6 +648,8 @@ class NPCManager:
                 self.resume_ids.discard(nid)
                 self.loose.discard(nid)
                 continue
+            if sm.get("exp") and sm.get("alive"):
+                continue                            # explorers v2: out on an expedition (sim/explorers.py brings them in)
             if not sm.get("alive"):
                 cp = (sm.get("corpse") or {}).get("pos")
                 if not cp:
@@ -4405,7 +4412,8 @@ class NPCManager:
         tid = t["id"]
         npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
                 and nid not in self.active and self.index[nid].get("state") != "capsule"
-                and not self.index[nid].get("resume") and not self.index[nid].get("pinned")]
+                and not self.index[nid].get("resume") and not self.index[nid].get("pinned")
+                and not self.index[nid].get("exp")]          # explorers v2: away on an expedition, not at home
         st = self.s.townreg.state.get(tid, {})
         stores = [{"key": e["key"], "store": e.get("store"), "owner": e.get("owner"), "kind": e.get("kind")}
                   for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
@@ -4423,8 +4431,8 @@ class NPCManager:
             if nid in self.active:
                 continue  # the active simulation owns this NPC now
             sm = self.index.get(nid)
-            if sm is None or sm.get("resume") or sm.get("pinned") or sm.get("state") == "capsule":
-                continue  # waiting to come back exactly as they were (or held where they are, or in a capsule)
+            if sm is None or sm.get("resume") or sm.get("pinned") or sm.get("state") == "capsule" or sm.get("exp"):
+                continue  # waiting to come back exactly as they were (or held where they are, in a capsule, on an expedition)
             old_loc = dict(sm.get("loc") or {})
             sm.update(upd)
             new_loc = sm.get("loc") or {}
@@ -4539,7 +4547,7 @@ class NPCManager:
             path = [[c[0], c[1], c[2]] for c in mv.path[mv.i:mv.i + 32]]
         look_yaw = self._view_yaw(n)
         sens = 1.0 + n.tags.get("anxious", 0) * 0.4 + n.mind.stress * 0.5 + (0.35 if self.s.clock.is_night() else 0.0)
-        return {"fov": 120, "vr": SIGHT_FAR, "hy": round(look_yaw, 3), "eye": round(1.25 if n.crouch else 1.62, 2),
+        out = {"fov": 120, "vr": SIGHT_FAR, "hy": round(look_yaw, 3), "eye": round(1.25 if n.crouch else 1.62, 2),
                 "aw": round(getattr(n, "watched", 0.0), 2), "sp": round(n.d.get("aware", {}).get(p.id, 0.0), 2),
                 "wb": [("you" if oid == p.id else self.name_of(oid).split(" ")[0], round(wt, 2)) for oid, wt in getattr(n, "watched_by", [])[:3]],
                 "sens": round(sens, 2), "path": path,
@@ -4551,6 +4559,12 @@ class NPCManager:
                 "pc": [[pc.get("id"), pc.get("kind")] for pc in n.percepts if pc.get("kind") in ("person", "creature", "weapon_aimed", "corpse")][:8],
                 "stress": round(n.mind.stress, 2), "drive": n.d.get("moral_last"), "paused": bool(n.d.get("paused")),
                 "held": self._held_view(n)}
+        # explorers v2: an explorer's route, goal, camp, discoveries and nearby trail cells (sim/explorers.py debug_view)
+        X = getattr(self.s, "explorers", None)
+        xv = X.debug_view(n) if X is not None else None
+        if xv:
+            out.update(xv)
+        return out
 
     def _held_view(self, n):
         """F10: what they make of their situation - held? how frantic? shut in how small a space?"""

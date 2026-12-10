@@ -23,6 +23,7 @@ from ..items import clothing as C
 from . import actions as A
 from . import society as SOC2
 from . import situation as SIT
+from . import journey as JOURNEY          # explorers v2: expedition actions and their candidates
 
 GROUPS = ["sleep", "eat", "drink", "hygiene", "work", "shop", "social", "leisure", "dress", "safety", "curiosity", "chores",
           "travel", "worship"]
@@ -377,6 +378,8 @@ class Brain:
             add(trip[0], A.Travel, trip[1], dest=trip[2], dest_town=trip[3])
         add(0.12, A.Wander, "Let's stretch my legs")
         add(0.08, A.Idle, "Just a moment")
+        # --- explorers v2: out on an expedition (or a miner who saw ore in the rock): see ai/journey.py -------------
+        JOURNEY.candidates(self, ctx, n, out, add, sch, exposed)
         # --- on a chain: nothing else happens while someone holds it ---------------------------------------------
         holder = ctx.leash_holder(n) if hasattr(ctx, "leash_holder") else None
         if holder and not n.body.unconscious:

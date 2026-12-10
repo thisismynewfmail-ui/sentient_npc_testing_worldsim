@@ -22,7 +22,7 @@ already take the lock for session endpoints.
 1. Drain `inbox` (client messages, LLM replies) and new chunks (`chunk_hooks`).
 2. Advance the clock; the player's body ticks.
 3. `entities.step` (dropped items), then every subsystem's `step(dt)` in order:
-   `weather, townreg, economy, npcs, creatures, director, interact`.
+   `weather, townreg, economy, npcs, creatures, director, interact, explorers` (see explorers.md).
 4. Broadcast block changes; every 2nd tick an entity snapshot (`ents`, 10 Hz, carries `tick`), every 10th a HUD
    update; every 200th tick chunk maintenance; autosave when due.
 

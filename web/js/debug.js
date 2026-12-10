@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { h, clear, clamp, titleCase } from './util.js';
 import { apiGet } from './net.js';
+import { makeExplorerParts, updateExplorerParts, disposeExplorerParts, explorerLabel } from './explorers_debug.js';   // explorers v2
 
 const GREEN = 0x5aff8a, AMBER = 0xffc04a, RED = 0xff4a3d, CYAN = 0x56d6e8;
 
@@ -180,6 +181,7 @@ export class Debug {
 
   _dispose(it) {
     for (const o of [it.fan, it.ring, it.path, it.lines, it.noise]) if (o) { this.group.remove(o); o.geometry.dispose(); }
+    if (it.xp) disposeExplorerParts(it.xp, this.group);      // explorers v2
     if (it.label) it.label.remove();
   }
 
@@ -234,6 +236,11 @@ export class Debug {
         it.path.material.dashOffset = -this.t * 2;
         it.path.visible = true;
       } else it.path.visible = false;
+      // explorers v2: route, goal, camp, finds and trail cells of someone on an expedition (explorers_debug.js)
+      if (d.xs || it.xp) {
+        if (!it.xp) it.xp = makeExplorerParts(this.group);
+        updateExplorerParts(it.xp, d, this.t, e.pos, g.world);
+      }
       // what it currently perceives
       const pts = [];
       for (const [pid, kind] of d.pc || []) {
@@ -268,7 +275,8 @@ export class Debug {
         const hv = d.held;
         const held = hv ? `HELD ${Math.round(hv.b * 100)}%  FRANTIC ${Math.round(hv.fr * 100)}%  HOPE ${Math.round(hv.hope * 100)}%` +
           (hv.encl ? `  SHUT IN ${hv.encl}${hv.locked ? ' LOCKED' : ''}` : '') + (hv.fel ? `  ALIKE ${hv.fel}` : '') + (hv.cor ? '  CORNERED' : '') : '';
-        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0, held].join('|');
+        const xl = explorerLabel(d);       // explorers v2
+        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0, held, xl].join('|');
         if (it.key !== key) {
           it.key = key;
           clear(it.label);
@@ -284,6 +292,7 @@ export class Debug {
           if (d.paused) it.label.appendChild(h('div', {}, 'METERS PAUSED'));
           // what they make of their situation: held captive (and by how sure), shut in, among others dressed alike
           if (held) it.label.appendChild(h('div', { class: hv.b > 0.35 ? 'aw' : '' }, held));
+          if (xl) it.label.appendChild(h('div', {}, xl));          // explorers v2: the expedition, its goal, packs and finds
           if (d.touch) it.label.appendChild(h('div', { class: 'aw' }, `TOUCH ${d.touch.part} ${d.touch.kind} -> ${d.touch.reaction || ''}`));
         }
         it.label.style.left = (v.x * w2 + w2) + 'px';
