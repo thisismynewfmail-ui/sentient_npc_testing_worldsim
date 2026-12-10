@@ -191,9 +191,10 @@ def label_of(table, key):
 # ------------------------------------------------------------------------------------------------ the New World screen
 def schema():
     """Everything the New World screen needs to draw the options: sections, labels, short descriptions, ranges."""
-    def slider(key, label, desc, lo_word, hi_word, lo=-1.0, hi=1.0, step=0.25, advanced=True, mid_word="Normal"):
+    def slider(key, label, desc, words, lo=-1.0, hi=1.0, step=0.25, advanced=True):
+        # words: [at the minimum, below the default, the default, above it, at the maximum]
         return {"key": key, "type": "slider", "label": label, "desc": desc, "min": lo, "max": hi, "step": step,
-                "default": DEFAULTS[key], "words": [lo_word, mid_word, hi_word], "advanced": advanced}
+                "default": DEFAULTS[key], "words": list(words), "advanced": advanced}
     return {
         "version": GEN_OPTIONS_VERSION,
         "sizes": SIZES,
@@ -202,12 +203,18 @@ def schema():
                 {"key": "terrain", "type": "choice", "label": "Terrain", "default": DEFAULTS["terrain"],
                  "desc": "The shape of the world: how land and sea, mountains, rivers and ice are laid out.",
                  "choices": [{"value": k, "label": lab, "desc": desc} for k, lab, desc in TERRAINS]},
-                slider("sea", "Sea", "How much of the world lies under the sea.", "Mostly land", "Mostly sea"),
-                slider("mountains", "Mountains", "How many mountain ranges, and how high they rise.", "Low, few", "High, many"),
-                slider("rugged", "Ruggedness", "Rolling hills and cliffs, terraces and broken ground.", "Gentle", "Rugged"),
-                slider("rivers", "Rivers", "How many rivers drain the land, and how broad they grow.", "Few", "Many"),
-                slider("climate", "Climate", "Shifts every climate colder or warmer: snow lines, deserts, jungles.", "Colder", "Warmer"),
-                slider("biome_scale", "Biome size", "How large each stretch of forest, desert or tundra is.", "Small", "Large"),
+                slider("sea", "Sea", "How much of the world lies under the sea.",
+                       ["Mostly land", "More land", "Normal", "More sea", "Mostly sea"]),
+                slider("mountains", "Mountains", "How many mountain ranges, and how high they rise.",
+                       ["Low and few", "Lower", "Normal", "Higher", "High and many"]),
+                slider("rugged", "Ruggedness", "Rolling hills and cliffs, terraces and broken ground.",
+                       ["Gentle", "Gentler", "Normal", "Rougher", "Rugged"]),
+                slider("rivers", "Rivers", "How many rivers drain the land, and how broad they grow.",
+                       ["Few", "Fewer", "Normal", "More", "Many"]),
+                slider("climate", "Climate", "Shifts every climate colder or warmer: snow lines, deserts, jungles.",
+                       ["Much colder", "Colder", "Normal", "Warmer", "Much warmer"]),
+                slider("biome_scale", "Biome size", "How large each stretch of forest, desert or tundra is.",
+                       ["Small", "Smaller", "Normal", "Larger", "Large"]),
             ]},
             {"id": "age", "title": "Age", "options": [
                 {"key": "era", "type": "choice", "label": "Era", "default": DEFAULTS["era"],
@@ -215,18 +222,18 @@ def schema():
                  "choices": [{"value": k, "label": lab, "desc": desc} for k, lab, desc in ERAS]},
             ]},
             {"id": "places", "title": "Settlements and sites", "options": [
-                slider("density", "Settlements", "How close together the towns and villages lie.", "Sparse", "Dense",
-                       advanced=False),
+                slider("density", "Settlements", "How close together the towns and villages lie.",
+                       ["Sparse", "Sparser", "Normal", "Denser", "Dense"], advanced=False),
                 {"key": "kinds", "type": "multi", "label": "Kinds of settlement", "default": DEFAULTS["kinds"], "advanced": True,
                  "desc": "Which kinds of place the peoples build (a kind left out becomes the nearest one allowed).",
                  "choices": [{"value": k, "label": lab} for k, lab in SETTLEMENT_KINDS]},
                 slider("lost", "Sites of the lost age", "Vaults, temples, ziggurats and gates left by the precursor peoples.",
-                       "None", "Many", lo=0.0, hi=2.0, step=0.25, advanced=False),
+                       ["None", "Few", "Normal", "More", "Many"], lo=0.0, hi=2.0, step=0.25, advanced=False),
                 {"key": "lost_kinds", "type": "multi", "label": "Kinds of lost-age site", "default": DEFAULTS["lost_kinds"],
                  "advanced": True, "desc": "Which kinds of ancient site stand in the wild.",
                  "choices": [{"value": k, "label": lab} for k, lab in LOST_KINDS]},
-                slider("ruins", "Ruins", "Ruined towns, crumbling houses, crypts and watchtowers in the wild.", "Few", "Many",
-                       lo=0.0, hi=2.0, step=0.25),
+                slider("ruins", "Ruins", "Ruined towns, crumbling houses, crypts and watchtowers in the wild.",
+                       ["Very few", "Fewer", "Normal", "More", "Many"], lo=0.0, hi=2.0, step=0.25),
                 {"key": "hidden", "type": "bool", "label": "The hidden people", "default": True, "advanced": True,
                  "desc": "Heirs of the lost age living in remote valleys, off every map until someone finds them."},
             ]},

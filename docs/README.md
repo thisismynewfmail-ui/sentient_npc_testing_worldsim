@@ -11,7 +11,7 @@ the architecture page, then read the page for the system you want to change.
 | [society.md](society.md) | Conversations, news and gossip, trade between people, crime reporting and guards, player chat and the LLM |
 | [body.md](body.md) | The body model: heat balance, hunger and thirst, wounds and bleeding, consciousness, death |
 | [navigation.md](navigation.md) | Walkable cells, the incremental path search and its budget, the mover (doors, hops, drops), rules for new block shapes |
-| [worldgen.md](worldgen.md) | World generation: generation versions, the world map (rivers, biomes, sites), the history (lost age, hidden people, peoples, trade, stances, naming), chunks, buildings |
+| [worldgen.md](worldgen.md) | World generation: generation versions, the world map (rivers, biomes, sites), the history (lost age, hidden people, peoples, trade, stances, naming), chunks, buildings; the world options of the New World screen (terrain types and sliders, eras, settlements and sites, sizes up to 32768 and their dormant towns) |
 | [wildlife.md](wildlife.md) | The species catalogue, herds, packs and flocks, senses, hunts, rest, water, safe ground, seasons, regional populations, folding far animals away, saving |
 | [explorers.md](explorers.md) | Routes over the world map, seeing the land (landmarks, ore, caves, water), the explorers' guilds and their expeditions, follow-ups |
 | [content.md](content.md) | Adding blocks, items, recipes, clothing, profession stations and stores, buildings |

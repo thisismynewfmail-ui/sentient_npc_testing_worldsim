@@ -121,6 +121,13 @@ export class Menu {
       row('Size', size, 'Centuries of history are written for every world: peoples, wars, trade, a lost age')));
     // -- the options of each section, drawn from the schema
     const wordOf = (o, v) => {
+      if (o.words.length === 5) {
+        // [at the minimum, below the default, the default, above it, at the maximum]
+        if (Math.abs(v - o.default) < 1e-6) return o.words[2];
+        if (v <= o.min + 1e-6) return o.words[0];
+        if (v >= o.max - 1e-6) return o.words[4];
+        return v < o.default ? o.words[1] : o.words[3];
+      }
       if (Math.abs(v - o.default) < 1e-6) return o.words[1];
       const span = v < o.default ? (o.default - o.min) : (o.max - o.default);
       const pct = Math.round(Math.abs(v - o.default) / (span || 1) * 100);

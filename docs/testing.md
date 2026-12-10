@@ -62,8 +62,11 @@ server (`python main.py --no-browser --port 8830 --data <dir>`), open `http://12
 Continue, and use `window.__boot.game` to set the time (`link.send({t: 'admin', op: 'time', hour: 12})`),
 move the admin camera, and take screenshots. `node tools/shots.mjs --data <dir> --shots shots.json` does all of
 this for a list of shots (place, hour, weather, season, snow depth, wet ground, graphics settings; see the comment
-at its top), keeping the camera alive in creative mode. With software rendering on a busy machine, pass `--fps 8`:
-headless Chromium otherwise queues frames it cannot finish and grows until it is killed. For people, render
+at its top), keeping the camera alive in creative mode; `--options '{"terrain": "volcanic_isles", "era": "future"}'`
+creates its world with world options. With software rendering on a busy machine, pass `--fps 8` (or 4):
+headless Chromium otherwise queues frames it cannot finish and grows until it is killed; a smaller `--width`/`--height`
+and a lower view distance in the data folder's `settings.json` help too (Chromium runs without its GPU watchdog, which
+otherwise kills a slow software renderer: "Target crashed"). For people, render
 `Portrait`s from `/js/portrait.js` with
 appearances made by `sentient.life.npc.make_npc(...)` + `NPC(d).appearance()` and states such as
 `{anim: 'despair', expr: ['crying', 1]}` - from the front and from the side (`spin`).
