@@ -1,7 +1,7 @@
 // Screenshots of the running game, for checking how things look (textures, terrain, towns, weather, clouds).
 //
 //   node tools/shots.mjs --data <dir> [--seed 1234] [--size 2048] [--port 8790] [--out <dir>] [--shots shots.json]
-//                        [--keep] [--world NAME] [--width 1280] [--height 720] [--scale 1]
+//                        [--keep] [--world NAME] [--width 1280] [--height 720] [--scale 1] [--fps 8]
 //
 // Starts the server on its own port with its own data folder, creates a world (or loads the one already there),
 // opens the client in headless Chromium, enters the game and, for every shot, flies the camera there (noclip),
@@ -60,6 +60,9 @@ async function main() {
     await sleep(500);
   }
   console.log(`world ready in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  // a slow software-rendered browser on a busy machine queues frames it cannot finish and swells until it is killed:
+  // --fps caps the game's frame rate (Settings > Graphics frame limit, kept in the data folder's settings)
+  if (args.fps) await api('settings', { graphics: { max_fps: +args.fps } });
   const info = await api('worldmap.json');
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: +(args.scale || 1) });
@@ -70,6 +73,17 @@ async function main() {
   await page.waitForFunction(() => window.__boot && window.__boot.menu, null, { timeout: 120000 });
   await page.evaluate(() => window.__boot.startGame());
   await page.waitForFunction(() => window.__boot.game && window.__boot.game.player && window.__boot.game.player.ready, null, { timeout: 120000 });
+  // the camera must be alive and stay so (in a shots world kept for long it starves, and a dead camera lies on its
+  // side): bring it back if it died, and creative mode holds its needs full
+  await page.evaluate(() => window.__boot.game.link.send({ t: 'creative', on: true }));
+  await sleep(1200);
+  await page.evaluate(() => {
+    const g = window.__boot.game;
+    if (g.player.dead) g.link.send({ t: 'respawn' });
+    const w = g.ui && g.ui.find && g.ui.find('death');
+    if (w) g.ui.close(w);
+  });
+  await sleep(600);
   const spawnPos = info.spawn ? info.spawn.slice() : await page.evaluate(() => window.__boot.game.player.pos.slice());
   const shots = args.shots ? JSON.parse(fs.readFileSync(args.shots, 'utf8')) : [
     { name: 'spawn_day', pos: 'spawn', dy: 2, yaw: 0.0, pitch: -0.1, hour: 11 },
@@ -121,7 +135,16 @@ async function main() {
     await sleep((s.wait || 3) * 1000);
     // the clock ran on while we waited: set the hour again; and a slow headless browser eases the weather in slowly,
     // so settle it to what the server sent
-    if (s.hour !== undefined) { await page.evaluate((hour) => window.__boot.game.link.send({ t: 'chat', text: '/time ' + hour }), s.hour); await sleep(1500); }
+    if (s.hour !== undefined) {
+      // (a busy server sends the new clock late: wait until the client's time of day is the hour asked for)
+      await page.evaluate((hour) => window.__boot.game.link.send({ t: 'chat', text: '/time ' + hour }), s.hour);
+      await page.waitForFunction((hour) => {
+        const e = window.__boot.game.env;
+        const d = (((e.tod || 0) * 24 - hour) % 24 + 24) % 24;
+        return Math.min(d, 24 - d) < 0.12;
+      }, s.hour, { timeout: 45000, polling: 250 }).catch(() => console.log('  (the clock did not reach the hour asked for in time)'));
+      await sleep(300);
+    }
     await page.evaluate(({ p, yaw, pitch }) => { const g = window.__boot.game; g.player.setPos(p); g.player.yaw = yaw; g.player.pitch = pitch; if (g.env.settle) g.env.settle(); }, { p, yaw, pitch: s.pitch || 0 });
     await sleep(400);
     // report (and hide) stray line objects so pictures are clean: the block outline, debug paths, a passing shot ...
@@ -141,6 +164,26 @@ async function main() {
     const file = path.join(out, s.name + '.png');
     await page.screenshot({ path: file, timeout: 240000 });
     console.log(`${file}  at ${p.map((v) => v.toFixed(0)).join(',')}  (${((Date.now() - tw) / 1000).toFixed(1)}s)`);
+    // what was in the air when it was taken: ambient particles by kind, lamp halos, and what gives them off nearby
+    const fx = await page.evaluate(() => {
+      const e = window.__boot.game.env, P = e && e.particles;
+      if (!P || !P.soft) return null;
+      const kinds = ['leaf', 'petal', 'steam', 'smoke', 'ember', 'firefly'], ek = ['', 'cup', 'kitchen', 'chimney', 'campfire', 'maple', 'golden', 'autumn', 'blossom', 'deciduous', 'glow', 'brazier'];
+      const parts = {}, emit = {};
+      for (const pool of [P.soft, P.glow]) for (let i = 0; i < pool.n; i++) { const k = kinds[pool.p[i * 24 + 17]]; parts[k] = (parts[k] || 0) + 1; }
+      const cam = e.game.camera.position;
+      for (let i = 0; i < P.nEmit; i++) {
+        const o = i * 7, k = ek[P.emitters[o + 3]];
+        const d = Math.hypot(P.emitters[o] + 0.5 - cam.x, P.emitters[o + 1] - cam.y, P.emitters[o + 2] + 0.5 - cam.z);
+        const c = emit[k] || (emit[k] = [0, 0]);
+        c[0]++; if (d < 16) c[1]++;
+      }
+      return { parts, halos: e.glow ? e.glow.geo.instanceCount : 0, emit };
+    }).catch(() => null);
+    if (fx) {
+      console.log('  in the air: ' + (Object.entries(fx.parts).map(([k, n]) => k + ' ' + n).join(', ') || 'no particles') + '; ' + fx.halos + ' lamp halos; emitters '
+        + (Object.entries(fx.emit).map(([k, [n, near]]) => `${k} ${n} (${near} within 16)`).join(', ') || 'none'));
+    }
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(false));
   }
   if (errors.length) console.log('browser errors:\n  ' + [...new Set(errors)].slice(0, 20).join('\n  '));

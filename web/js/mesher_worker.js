@@ -185,7 +185,10 @@ function meshChunk(m) {
     for (let y = H - 1; y >= 0; y--) { const id = ids[base + y]; if (id && COVERS[id]) { cov[x * W + z] = y + 1; break; } }
   }
   const look = biomeTables(m.bio, P, W);
-  const LC = look.corner, LK = look.col;
+  const LC = look.corner, LK = look.col, NS = look.nosnow;
+  // the snow byte of a column's faces: none at all where the column's own biome takes no snow (the blend would
+  // otherwise carry a snowy neighbour's white a few blocks into a desert, where the server never lays snow)
+  const snowAt = (tab, o, lx, lz) => (NS[(lx << 4) | lz] ? 0 : snowByte(tab, o));
   // a side face: own column open above the block (1) + the column in front of it open above the face (2)
   const sideOpen = (x, y, z, n) => (cov[x * W + z] <= y + 1 ? 1 : 0) + (cov[(x + n[0]) * W + z + n[2]] <= y + 1 ? 2 : 0);
 
@@ -412,7 +415,7 @@ function meshChunk(m) {
         e = Math.round(((cov[(X - 1) * W + Z - 1] <= top) + (cov[X * W + Z - 1] <= top) + (cov[(X - 1) * W + Z] <= top) + (cov[X * W + Z] <= top)) / 4 * 63);
       } else e = f === 0 ? 0 : sideOpen(x, y, z, d.n);
       const L = lights[k];
-      lights[k] = [L[0], L[1], L[2] | (e << 2), snowByte(LC, o)];
+      lights[k] = [L[0], L[1], L[2] | (e << 2), snowAt(LC, o, lx, lz)];
     }
     b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], faceLayer(id, mt, f), tints, flag, lights, flip, seas);
   }
@@ -465,7 +468,7 @@ function meshChunk(m) {
         }
         const L = onB ? lightAt(x + d.n[0], y + d.n[1], z + d.n[2]) : own;
         const e = f === 0 ? 0 : (f === 1 ? (cov[x * W + z] <= y + 1 ? 63 : 0) : sideOpen(x, y, z, d.n));
-        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | (e << 2), snowByte(LK, colO)];
+        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | (e << 2), snowAt(LK, colO, lx, lz)];
         const corners = FACE_CORNERS[f];
         const cs = [], uvs = [], lights = [];
         for (let k = 0; k < 4; k++) {
@@ -505,7 +508,7 @@ function meshChunk(m) {
     const b = bCut;
     const L = lightAt(x, y, z);
     const colO = (lx * 16 + lz) * BS;
-    const li = [L[0] * 16, L[1] * 16, 3 | ((cov[x * W + z] <= y + 1 ? 3 : 0) << 2), snowByte(LK, colO)];     // (upright quads: side-face bits)
+    const li = [L[0] * 16, L[1] * 16, 3 | ((cov[x * W + z] <= y + 1 ? 3 : 0) << 2), snowAt(LK, colO, lx, lz)];     // (upright quads: side-face bits)
     const layer = FACES[id * 6 + 2];
     let tint = [255, 255, 255, T.tint[id] === 1 || T.tint[id] === 2 ? 4 : 10];
     const name = T.name[id];
@@ -567,7 +570,7 @@ function meshChunk(m) {
     const colO = (lx * 16 + lz) * BS;
     let tint = [255, 255, 255, 6];
     if (T.tint[id] === 3) { const wt = tintFor(LK, colO, 3); tint = [wt[0], wt[1], wt[2], 3]; }
-    const sb = snowByte(LK, colO);
+    const sb = snowAt(LK, colO, lx, lz);
     for (let f = 0; f < 6; f++) {
       const d = FD[f];
       const nid = getId(x + d.n[0], y + d.n[1], z + d.n[2]);
@@ -607,7 +610,8 @@ function meshChunk(m) {
 // ----------------------------------------------------------------------------- biome look
 // The biome values (biomes.js) of every corner (17 x 17) and column (16 x 16) of the chunk, blended over an 8 x 8
 // box of columns so tints, seasons and snow fade smoothly across biome borders.  bio: the padded window's biome
-// ids (255 where unknown: the nearest column of the chunk itself stands in).
+// ids (255 where unknown: the nearest column of the chunk itself stands in).  nosnow: the chunk's columns whose
+// own biome takes no snow at all.
 function biomeTables(bio, P, W) {
   const S = BS, R = 4, W1 = W + 1;
   const id = new Uint8Array(W * W);
@@ -637,7 +641,10 @@ function biomeTables(bio, P, W) {
     const o = (lx * 16 + lz) * S, a = (lx * 17 + lz) * S, b = ((lx + 1) * 17 + lz) * S, c = (lx * 17 + lz + 1) * S, d = ((lx + 1) * 17 + lz + 1) * S;
     for (let k = 0; k < S; k++) col[o + k] = (corner[a + k] + corner[b + k] + corner[c + k] + corner[d + k]) * 0.25;
   }
-  return { corner, col };
+  // the chunk's columns whose own biome never takes snow
+  const nosnow = new Uint8Array(256);
+  for (let lx = 0; lx < 16; lx++) for (let lz = 0; lz < 16; lz++) nosnow[(lx << 4) | lz] = BIO[id[(P + lx) * W + P + lz] * S + 11] === 0 ? 1 : 0;
+  return { corner, col, nosnow };
 }
 
 // rgb tint multiplier (1.0 = 128) of a face with this flag at table offset o: grass for grass, plants and crops,

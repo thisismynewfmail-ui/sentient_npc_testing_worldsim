@@ -103,7 +103,7 @@ export class SunShadows {
     const r = this.game.renderer;
     const prev = r.getRenderTarget();
     r.setRenderTarget(this.rt);
-    r.setClearColor(0xffffff, 1);
+    // only the depth is read back, so the renderer's clear colour (the main view's) is left as it is
     r.clear(true, true, false);
     r.render(this.scene, cam);
     r.setRenderTarget(prev);

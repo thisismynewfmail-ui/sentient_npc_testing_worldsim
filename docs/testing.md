@@ -17,7 +17,7 @@ Run from the repository root with Python 3.11+ (and Node.js for the collision te
 | `python tests/test_captivity.py [seed]` | ~50 s | door locks (player and path planner); someone locked in finds out, believes it, sharpens up, is heard, kicks the door in, escapes and means to report it; someone in a sealed box searches, calls (heard outside), loses hope, keeps their belief through a reload and gets out when a wall opens; strangers set down together dressed alike catch on and make off; routine checks are cheap |
 | `python tests/test_collar.py [seed]` | ~15 s | the collar in slot 8, never on a child, on and off with the chain in hand, a yank, dragging (never past the chain, round corners), onlookers, a reload, reactions of their own, a dropped chain picked up again |
 | `python tests/test_collision.py` | ~5 s | the browser and the server collide identically for every block, orientation and neighbour combination |
-| `python tests/test_weather_v2.py [seed]` | ~15 s | snow depth grows while it snows and melts while warm; snow is laid evenly by fixed per-column thresholds (exactly, in patches, a visible first layer, thin on leaves, never in hot lands, more in cold ones and up high) within the tick budget; never under a roof (and the browser's mesher marks faces under a roof out of the sky); it melts away and gives back the plants it buried; still water freezes and thaws; the whole weather state survives a save and reload exactly, and a world without weather.json loads |
+| `python tests/test_weather_v2.py [seed]` | ~15 s | snow depth grows while it snows and melts while warm; snow is laid evenly by fixed per-column thresholds (exactly, in patches, a visible first layer, thin on leaves, never in hot lands, more in cold ones and up high) within the tick budget; never under a roof (and the browser's mesher marks faces under a roof out of the sky); it melts away and gives back the plants it buried; still water freezes and thaws; the whole weather state survives a save and reload exactly, and a world without weather.json loads; in the browser code (run in Node) biome tints differ, desert ground shows no snow beside a snowy biome, and steam, smoke, embers, fireflies and falling leaves all live in the air at once |
 
 Run them all before a commit that touches the simulation. Several are stochastic (people make their own
 choices); run a failing one again before chasing it, and make a check robust rather than lucky (wait for the
@@ -55,6 +55,10 @@ Useful long-run diagnostics to build into a scratch script when something goes w
 The browser can be driven with Playwright (Chromium is preinstalled in the cloud environment): start the
 server (`python main.py --no-browser --port 8830 --data <dir>`), open `http://127.0.0.1:8830/`, click
 Continue, and use `window.__boot.game` to set the time (`link.send({t: 'admin', op: 'time', hour: 12})`),
-move the admin camera, and take screenshots. For people, render `Portrait`s from `/js/portrait.js` with
+move the admin camera, and take screenshots. `node tools/shots.mjs --data <dir> --shots shots.json` does all of
+this for a list of shots (place, hour, weather, season, snow depth, wet ground, graphics settings; see the comment
+at its top), keeping the camera alive in creative mode. With software rendering on a busy machine, pass `--fps 8`:
+headless Chromium otherwise queues frames it cannot finish and grows until it is killed. For people, render
+`Portrait`s from `/js/portrait.js` with
 appearances made by `sentient.life.npc.make_npc(...)` + `NPC(d).appearance()` and states such as
 `{anim: 'despair', expr: ['crying', 1]}` - from the front and from the side (`spin`).

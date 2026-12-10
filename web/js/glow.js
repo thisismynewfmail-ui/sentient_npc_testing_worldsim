@@ -15,6 +15,9 @@ in vec4 iColor;
 in vec3 iInfo;
 uniform float uTime;
 uniform float uDark;
+uniform float uFogNear;
+uniform float uFogFar;
+uniform float uHaze;
 out vec2 vQ;
 out vec3 vColor;
 out float vA;
@@ -24,14 +27,17 @@ void main() {
   vec3 toCam = normalize(-mv.xyz);
   mv.xyz += toCam * iInfo.y;
   float flick = iInfo.z > 0.5 ? 0.86 + 0.08 * sin(uTime * 11.0 + iColor.a * 7.0) + 0.06 * sin(uTime * 23.0 + iColor.a * 3.0) : 1.0;
-  float size = iInfo.x * (0.92 + 0.08 * flick);
+  // in fog and mist the light spreads into a wider, softer halo, and far lamps fade into the haze like the world
+  float size = iInfo.x * (0.92 + 0.08 * flick) * (1.0 + min(uHaze * 16.0, 0.5));
+  float dist = length(mv.xyz);
+  float fog = max((1.0 - exp(-dist * uHaze)) * 0.88, smoothstep(uFogNear, uFogFar, dist));
   mv.xy += position.xy * size;
   gl_Position = projectionMatrix * mv;
   vQ = position.xy * 2.0;
   vColor = iColor.rgb;
   // indoors (iColor.a carries how open to the sky the lamp is, 0..1, in its fraction) lamps glow by day too
   float open = fract(iColor.a);
-  vA = mix(max(uDark, 0.55), uDark, open) * flick;
+  vA = mix(max(uDark, 0.55), uDark, open) * flick * (1.0 - fog * 0.92);
 }`;
 const FRAG = /* glsl */`
 precision highp float;
@@ -65,7 +71,9 @@ export class Glow {
     this.geo = g;
     this.mat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false,
-      blending: THREE.AdditiveBlending, uniforms: { uTime: { value: 0 }, uDark: { value: 1 }, uStrength: { value: 0.9 } },
+      blending: THREE.AdditiveBlending,
+      uniforms: { uTime: { value: 0 }, uDark: { value: 1 }, uStrength: { value: 0.9 }, uFogNear: { value: 60 }, uFogFar: { value: 110 },
+        uHaze: { value: 0.002 } },
     });
     this.mesh = new THREE.Mesh(g, this.mat);
     this.mesh.frustumCulled = false;
@@ -121,6 +129,11 @@ export class Glow {
     }
     cand.sort((a, b) => a.d2 - b.d2);
     this.cand = cand.slice(0, MAX);
+  }
+
+  setFog(near, far, haze) {
+    const u = this.mat.uniforms;
+    u.uFogNear.value = near; u.uFogFar.value = far; u.uHaze.value = haze;
   }
 
   // dark: 0 in broad daylight .. 1 at night

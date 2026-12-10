@@ -281,47 +281,47 @@ export class Particles {
     if (o < 0) return;
     const p = pool.p;
     const r = Math.random;
-    p[SEED] = r() * 100;
-    p[AGE] = 0;
-    p[ROT] = r() * 6.28;
-    p[FLIP] = 1;
-    p[HX] = 0; p[HZ] = 0;
+    p[o + SEED] = r() * 100;
+    p[o + AGE] = 0;
+    p[o + ROT] = r() * 6.28;
+    p[o + FLIP] = 1;
+    p[o + HX] = 0; p[o + HZ] = 0; p[o + GROUND] = -999;
     if (kind === EK.cup || kind === EK.kitchen) {
       const cup = kind === EK.cup;
-      p[KIND] = STEAM;
-      p[X] = x + (r() - 0.5) * (cup ? 0.1 : 0.5); p[Y] = y + (cup ? 0.3 : 1.02); p[Z] = z + (r() - 0.5) * (cup ? 0.1 : 0.5);
-      p[VX] = 0; p[VY] = cup ? 0.32 + r() * 0.12 : 0.45 + r() * 0.2; p[VZ] = 0;
-      p[LIFE] = cup ? 1.7 + r() * 0.9 : 2.0 + r() * 1.0;
-      p[S0] = cup ? 0.07 : 0.14; p[S1] = cup ? 0.2 + r() * 0.06 : 0.42;
-      p[ROTV] = 0; p[ROT] = 0;
-      p[R] = p[G] = p[B] = 0.97; p[A] = cup ? 0.62 : 0.45;
-      p[LIT] = this._light(x, y + 1, z, env);
+      p[o + KIND] = STEAM;
+      p[o + X] = x + (r() - 0.5) * (cup ? 0.1 : 0.5); p[o + Y] = y + (cup ? 0.3 : 1.02); p[o + Z] = z + (r() - 0.5) * (cup ? 0.1 : 0.5);
+      p[o + VX] = 0; p[o + VY] = cup ? 0.32 + r() * 0.12 : 0.45 + r() * 0.2; p[o + VZ] = 0;
+      p[o + LIFE] = cup ? 1.7 + r() * 0.9 : 2.0 + r() * 1.0;
+      p[o + S0] = cup ? 0.07 : 0.14; p[o + S1] = cup ? 0.2 + r() * 0.06 : 0.42;
+      p[o + ROTV] = 0; p[o + ROT] = 0;
+      p[o + R] = p[o + G] = p[o + B] = 0.97; p[o + A] = cup ? 0.62 : 0.45;
+      p[o + LIT] = this._light(x, y + 1, z, env);
     } else if (kind === EK.chimney || kind === EK.campfire) {
       const fire = kind === EK.campfire;
-      p[KIND] = SMOKE;
-      p[X] = x + (r() - 0.5) * 0.35; p[Y] = y + (fire ? 0.6 : 1.05); p[Z] = z + (r() - 0.5) * 0.35;
-      p[VX] = (r() - 0.5) * 0.12; p[VY] = (fire ? 0.9 : 1.15) + r() * 0.35; p[VZ] = (r() - 0.5) * 0.12;
-      p[LIFE] = (fire ? 5.0 : 7.0) + r() * 3.0;
-      p[S0] = fire ? 0.25 : 0.35; p[S1] = (fire ? 1.6 : 2.4) + r() * 0.8;
-      p[ROTV] = (r() - 0.5) * 0.4;
+      p[o + KIND] = SMOKE;
+      p[o + X] = x + (r() - 0.5) * 0.35; p[o + Y] = y + (fire ? 0.6 : 1.05); p[o + Z] = z + (r() - 0.5) * 0.35;
+      p[o + VX] = (r() - 0.5) * 0.12; p[o + VY] = (fire ? 0.9 : 1.15) + r() * 0.35; p[o + VZ] = (r() - 0.5) * 0.12;
+      p[o + LIFE] = (fire ? 5.0 : 7.0) + r() * 3.0;
+      p[o + S0] = fire ? 0.25 : 0.35; p[o + S1] = (fire ? 1.6 : 2.4) + r() * 0.8;
+      p[o + ROTV] = (r() - 0.5) * 0.4;
       const gr = fire ? 0.62 + r() * 0.12 : 0.5 + r() * 0.16;
-      p[R] = gr; p[G] = gr; p[B] = gr * 1.03; p[A] = fire ? 0.38 : 0.5;
-      p[LIT] = this._light(x, y + 1.5, z, env);
+      p[o + R] = gr; p[o + G] = gr; p[o + B] = gr * 1.03; p[o + A] = fire ? 0.38 : 0.5;
+      p[o + LIT] = this._light(x, y + 1.5, z, env);
     } else {
       const petal = kind === EK.blossom;
-      p[KIND] = petal ? PETAL : LEAF;
-      p[X] = x - 0.5 + r(); p[Y] = y - 0.05; p[Z] = z - 0.5 + r();
-      p[VX] = 0; p[VY] = -(petal ? 0.35 + r() * 0.2 : 0.55 + r() * 0.3); p[VZ] = 0;
-      p[LIFE] = 22;
+      p[o + KIND] = petal ? PETAL : LEAF;
+      p[o + X] = x - 0.5 + r(); p[o + Y] = y - 0.05; p[o + Z] = z - 0.5 + r();
+      p[o + VX] = 0; p[o + VY] = -(petal ? 0.35 + r() * 0.2 : 0.55 + r() * 0.3); p[o + VZ] = 0;
+      p[o + LIFE] = 22;
       const s = petal ? 0.13 + r() * 0.05 : 0.2 + r() * 0.08;
-      p[S0] = s; p[S1] = s;
-      p[ROTV] = (r() - 0.5) * (petal ? 5 : 3.5);
+      p[o + S0] = s; p[o + S1] = s;
+      p[o + ROTV] = (r() - 0.5) * (petal ? 5 : 3.5);
       const pal = COLORS[kind] || COLORS[EK.autumn];
       const c = pal[(r() * pal.length) | 0];
       const v = 0.9 + r() * 0.2;
-      p[R] = c[0] * v; p[G] = c[1] * v; p[B] = c[2] * v; p[A] = 1;
-      p[GROUND] = this._ground(x, y - 1, z);
-      p[LIT] = this._light(x, y - 1, z, env);
+      p[o + R] = c[0] * v; p[o + G] = c[1] * v; p[o + B] = c[2] * v; p[o + A] = 1;
+      p[o + GROUND] = this._ground(p[o + X], y - 1, p[o + Z]);
+      p[o + LIT] = this._light(x, y - 1, z, env);
     }
   }
 
@@ -330,13 +330,14 @@ export class Particles {
     const o = pool.take();
     if (o < 0) return;
     const p = pool.p, r = Math.random;
-    p[KIND] = EMBER; p[SEED] = r() * 100; p[AGE] = 0;
-    p[X] = x + (r() - 0.5) * 0.4; p[Y] = y + 0.35; p[Z] = z + (r() - 0.5) * 0.4;
-    p[VX] = (r() - 0.5) * 0.5; p[VY] = 1.4 + r() * 1.4; p[VZ] = (r() - 0.5) * 0.5;
-    p[LIFE] = 0.7 + r() * 1.0;
-    p[S0] = 0.07 + r() * 0.05; p[S1] = 0.03;
-    p[ROT] = 0; p[ROTV] = 0; p[FLIP] = 1;
-    p[R] = 1.0; p[G] = 0.5 + r() * 0.25; p[B] = 0.12; p[A] = 1;
+    p[o + KIND] = EMBER; p[o + SEED] = r() * 100; p[o + AGE] = 0;
+    p[o + X] = x + (r() - 0.5) * 0.4; p[o + Y] = y + 0.35; p[o + Z] = z + (r() - 0.5) * 0.4;
+    p[o + VX] = (r() - 0.5) * 0.5; p[o + VY] = 1.4 + r() * 1.4; p[o + VZ] = (r() - 0.5) * 0.5;
+    p[o + LIFE] = 0.7 + r() * 1.0;
+    p[o + S0] = 0.07 + r() * 0.05; p[o + S1] = 0.03;
+    p[o + ROT] = 0; p[o + ROTV] = 0; p[o + FLIP] = 1;
+    p[o + R] = 1.0; p[o + G] = 0.5 + r() * 0.25; p[o + B] = 0.12; p[o + A] = 1;
+    p[o + HX] = 0; p[o + HZ] = 0; p[o + GROUND] = -999; p[o + LIT] = 1;
   }
 
   _firefly(cam) {
@@ -355,14 +356,14 @@ export class Particles {
     const o = pool.take();
     if (o < 0) return;
     const p = pool.p;
-    p[KIND] = FIREFLY; p[SEED] = r() * 100; p[AGE] = 0;
-    p[X] = x; p[Y] = gy + 0.4 + r() * 2.2; p[Z] = z;
-    p[HX] = x; p[HZ] = z; p[GROUND] = gy;
-    p[VX] = 0; p[VY] = 0; p[VZ] = 0;
-    p[LIFE] = 8 + r() * 8;
-    p[S0] = 0.16 + r() * 0.06; p[S1] = p[S0];
-    p[ROT] = 0; p[ROTV] = 0; p[FLIP] = 1;
-    p[R] = 0.78; p[G] = 1.0; p[B] = 0.36; p[A] = 1;
+    p[o + KIND] = FIREFLY; p[o + SEED] = r() * 100; p[o + AGE] = 0;
+    p[o + X] = x; p[o + Y] = gy + 0.4 + r() * 2.2; p[o + Z] = z;
+    p[o + HX] = x; p[o + HZ] = z; p[o + GROUND] = gy;
+    p[o + VX] = 0; p[o + VY] = 0; p[o + VZ] = 0;
+    p[o + LIFE] = 8 + r() * 8;
+    p[o + S0] = 0.16 + r() * 0.06; p[o + S1] = p[o + S0];
+    p[o + ROT] = 0; p[o + ROTV] = 0; p[o + FLIP] = 1;
+    p[o + R] = 0.78; p[o + G] = 1.0; p[o + B] = 0.36; p[o + A] = 1; p[o + LIT] = 1;
   }
 
   // the first block below that a falling leaf would land on

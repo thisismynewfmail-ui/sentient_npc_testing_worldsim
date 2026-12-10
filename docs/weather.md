@@ -148,7 +148,8 @@ lit by its lamps).
 
 **Glow (`glow.js`).** Additive halos round the nearest lamps (lanterns, hanging and paper lanterns, rune lamps, neon,
 LED panels, lamps, torches, campfires, braziers), pulled toward the camera so the lamp's own faces don't cut them,
-flickering for flames; strong at dusk and night, and indoors (low sky light) by day as well.
+flickering for flames; strong at dusk and night, and indoors (low sky light) by day as well. They fade into the haze
+and fog with distance like the world does, and spread wider in fog and mist.
 
 ## Settings (Settings > Graphics)
 

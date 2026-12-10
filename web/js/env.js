@@ -346,6 +346,7 @@ export class Environment {
     sh.uHazeDir.value.copy(sunDir);
     sh.uSunDir.value.copy(sunDir.y > 0 ? sunDir : v.moon);
     this.particles.setFog(fogCol, near, far, haze);
+    this.glow.setFog(near, far, haze);
     // sun (or moon) and sky light, shared by the world and every person so they are lit as one scene:
     // warm direct sun with cool sky fill by day, golden and strong low over the horizon, soft and flat under cloud,
     // blue moonlight at night

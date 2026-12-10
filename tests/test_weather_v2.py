@@ -15,7 +15,10 @@
   * it melts away completely in warm weather and the grass and flowers it buried come back;
   * still water freezes over in a long frost and thaws again;
   * the whole weather state (fields, air masses, cyclones, snow, wetness, frost, the random generator, an admin
-    override) survives a save and reload exactly; a world saved without weather.json still loads.
+    override) survives a save and reload exactly; a world saved without weather.json still loads;
+  * in the browser code (run in Node): biome tints differ, desert ground shows no snow even beside a snowy biome,
+    and the ambient particles (steam, smoke, embers, fireflies, falling leaves) all live in the air at once, rise
+    and land as they should.
 """
 import json
 import math
@@ -458,8 +461,61 @@ for (let i = 0; i < o.pos.length / 3; i++) {
   if (x === 1 && z === 8) res.tintW = [o.tint[i * 4], o.tint[i * 4 + 1], o.tint[i * 4 + 2], o.tint[i * 4 + 3]];
   if (x === 15 && z === 8) res.tintE = [o.tint[i * 4], o.tint[i * 4 + 1], o.tint[i * 4 + 2], o.tint[i * 4 + 3]];
 }
+// a second chunk: desert to the west, tundra to the east - no snow byte at all on desert ground, even right at the
+// border where the blended snow factor is above zero; tundra ground carries it, rising away from the border
+for (let x = 0; x < W; x++) for (let z = 0; z < W; z++) {
+  bio[x * W + z] = x < P + 8 ? 13 : 10;
+  ids[(x * W + z) * H + 14] = 0; ids[(x * W + z) * H + 11] = 0; ids[(x * W + z) * H + 12] = 0;
+}
+self.onmessage({ data: { type: 'mesh', key: '1,0', cx: 1, cz: 0, pad: P, ids, meta, bio, tiles: {}, version: 0 } });
+if (out.type === 'error') { console.log(JSON.stringify({ error: out.error })); process.exit(0); }
+const o2 = out.opaque;
+let desertMax = -1, tundraMin = 99, tundraNear = 0, tundraFar = 0;
+for (let i = 0; i < o2.pos.length / 3; i++) {
+  if (o2.nor[i * 4 + 1] !== 1 || o2.pos[i * 3 + 1] !== 11 * 16) continue;
+  const x = o2.pos[i * 3] / 16, sf = o2.light[i * 4 + 3] & 31;
+  if (x <= 7) desertMax = Math.max(desertMax, sf);
+  if (x >= 9) tundraMin = Math.min(tundraMin, sf);
+  if (x === 9) tundraNear = Math.max(tundraNear, sf);
+  if (x === 16) tundraFar = Math.max(tundraFar, sf);
+}
 console.log(JSON.stringify({ under: Math.max(...res.under), open: Math.min(...res.open), nu: res.under.length, no: res.open.length, tintW: res.tintW, tintE: res.tintE,
-  wallOpen: res.wallOpen, wallRoofed: res.wallRoofed }));
+  wallOpen: res.wallOpen, wallRoofed: res.wallRoofed, desertMax, tundraMin, tundraNear, tundraFar }));
+"""
+
+
+PARTICLES_JS = r"""
+// web/js/particles.js on a flat meadow (ground top at y 61) with two coffee cups, a chimney, a campfire and maple
+// leaves overhead, on an autumn night: steam, smoke, embers and fireflies must all be in the air at once, rise as
+// they should, and leaves must fall and land
+globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ({ fillRect() {}, set fillStyle(v) {} }) }) };
+const { Particles } = await import('./particles.mjs');
+const { EK } = await import('./emitters.mjs');
+const { BIOME_ID } = await import('./biomes.mjs');
+const em = [2, 61, 2, EK.cup, 1, 3, 61, 2, EK.cup, 1, 8, 64, 8, EK.chimney, 2, 12, 60, 12, EK.campfire, 3];
+for (let i = 0; i < 30; i++) em.push(i % 16, 63, (i * 7) % 16, EK.maple, 4);
+const chunks = new Map([['0,0', { cx: 0, cz: 0, emit: new Int16Array(em), ids: true, biomes: new Uint8Array(256).fill(BIOME_ID.meadow) }]]);
+const world = { emitVersion: 1, chunk: (cx, cz) => chunks.get(cx + ',' + cz) || null, get: (x, y, z) => (y <= 60 ? 1 : 0),
+  lightAt: () => [15, 0], rainHeight: () => 61 };
+const reg = { blocks: [{ solid: false, shape: 'none', tags: [] }, { solid: true, shape: 'cube', tags: [] }] };
+const P = new Particles({ world, reg, settings: { graphics: { weather_particles: true, ambient_particles: true } } }, { add() {} });
+const cam = { x: 6, y: 63, z: 6 };
+const env = { wind: [1, 0], windSpeed: 1, wind01: 0.3, daylight: 0.2, night: 0.9, season: 'autumn', temp: 15, raining: 0, density: 1 };
+const kinds = ['leaf', 'petal', 'steam', 'smoke', 'ember', 'firefly'];
+const top = { steam: 0, smoke: 0 }, most = {};
+let landed = 0;
+for (let f = 0; f < 630; f++) {
+  P.update(1 / 30, cam, env);
+  const c = {};
+  for (const pool of [P.soft, P.glow]) for (let i = 0; i < pool.n; i++) {
+    const o = i * 24, k = kinds[pool.p[o + 17]];
+    c[k] = (c[k] || 0) + 1;
+    if (k in top) top[k] = Math.max(top[k], pool.p[o + 1]);
+    if (k === 'leaf' && pool.p[o + 4] === 0 && pool.p[o + 1] < 61.1) landed++;
+  }
+  for (const k in c) most[k] = Math.max(most[k] || 0, c[k]);
+}
+console.log(JSON.stringify({ most, top, landed, drawn: P.soft.geo.instanceCount === P.soft.n && P.glow.geo.instanceCount === P.glow.n }));
 """
 
 
@@ -472,11 +528,30 @@ def node_check():
     tmp = tempfile.mkdtemp(prefix="mesh_")
     try:
         import re
-        for name, src in (("shapes.mjs", "shapes.js"), ("biomes.mjs", "biomes.js"), ("emitters.mjs", "emitters.js"), ("mesher.mjs", "mesher_worker.js")):
+        three = os.path.join(ROOT, "web", "lib", "three.module.min.js").replace("\\", "/")
+        for name, src in (("shapes.mjs", "shapes.js"), ("biomes.mjs", "biomes.js"), ("emitters.mjs", "emitters.js"), ("mesher.mjs", "mesher_worker.js"),
+                          ("particles.mjs", "particles.js"), ("util.mjs", "util.js")):
             with open(os.path.join(ROOT, "web", "js", src), "r", encoding="utf-8") as f:
                 txt = re.sub(r"from '\./([a-z_]+)\.js'", r"from './\1.mjs'", f.read())
+            txt = txt.replace("from 'three'", "from 'file://%s'" % three)
             with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                 f.write(txt)
+        with open(os.path.join(tmp, "particles_run.mjs"), "w", encoding="utf-8") as f:
+            f.write(PARTICLES_JS)
+        r = subprocess.run([node, os.path.join(tmp, "particles_run.mjs")], capture_output=True, text=True, timeout=60, cwd=tmp)
+        try:
+            pr = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            pr = None
+        if pr is None:
+            check(False, "the ambient particles ran in Node (%s)" % (r.stderr.strip()[-400:] or r.stdout.strip()[-400:]))
+        else:
+            m, top = pr["most"], pr["top"]
+            check(m.get("steam", 0) >= 4 and m.get("smoke", 0) >= 8 and m.get("ember", 0) >= 2 and m.get("firefly", 0) >= 10 and pr["drawn"],
+                  "ambient particles fill the air together: steam, smoke, embers and fireflies (%s)" % json.dumps(m, sort_keys=True))
+            check(top["steam"] > 61.5 and top["smoke"] > 70 and pr["landed"] > 0,
+                  "steam curls up from the cups, smoke climbs from the chimney, and falling leaves land (steam to %.1f, smoke to %.1f)"
+                  % (top["steam"], top["smoke"]))
         with open(os.path.join(tmp, "run.mjs"), "w", encoding="utf-8") as f:
             f.write(NODE_JS)
         with open(os.path.join(tmp, "blocks.json"), "w", encoding="utf-8") as f:
@@ -498,6 +573,9 @@ def node_check():
         tw, te = res["tintW"], res["tintE"]
         check(tw and te and tw[3] == 1 and te[3] == 1 and tw[0] > te[0] and te[1] > tw[2],
               "grass takes its biome's colour (desert %s, jungle %s)" % (tw and tw[:3], te and te[:3]))
+        check(res.get("desertMax") == 0 and res.get("tundraMin", 0) > 0 and res.get("tundraFar", 0) > res.get("tundraNear", 99),
+              "the browser shows no snow on desert ground even beside a snowy biome, and snow beyond the border fades in "
+              "(desert %s, tundra %s at the border .. %s further in)" % (res.get("desertMax"), res.get("tundraNear"), res.get("tundraFar")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
