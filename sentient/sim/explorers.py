@@ -43,6 +43,7 @@ import os
 import random
 import traceback
 
+from ..core import errors
 from ..core.rng import hash64, clamp
 from ..persist import writer
 from ..world import blocks as B
@@ -362,7 +363,7 @@ class Explorers:
             try:
                 self._late_genesis()
             except Exception:
-                traceback.print_exc()
+                errors.report("founding the explorers' guilds")
                 self.ready = True
         self._sync_clock()
         self.t_fast += dt
@@ -378,7 +379,7 @@ class Explorers:
                 try:
                     self._update(ex)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("an expedition", who=ex.get("id"))
         if self.t_bg >= 2.0:
             self.t_bg = 0.0
             now = self.s.clock.t
@@ -387,13 +388,13 @@ class Explorers:
                     try:
                         self._advance_bg(ex, now)
                     except Exception:
-                        traceback.print_exc()
+                        errors.report("an expedition far away", who=ex.get("id"))
         if self.t_plan >= 6.0:
             self.t_plan = 0.0
             try:
                 self._plan()
             except Exception:
-                traceback.print_exc()
+                errors.report("planning expeditions")
 
     # ================================================================== who is doing what
     def expedition_of(self, nid):
@@ -2267,7 +2268,7 @@ class Explorers:
             try:
                 got = L.observe(self.s.npcs, n, now)
             except Exception:
-                traceback.print_exc()
+                errors.report("an explorer looking at the land", who=n.id)
                 continue
             ex = self.expedition_of(n.id)
             if ex is not None and ex.get("away") and got:

@@ -38,6 +38,7 @@ from ..ai import situation as SIT
 from . import background as BG
 from ..persist import writer
 from ..core import pools
+from ..core import errors
 
 
 def is_meal(it):
@@ -131,6 +132,7 @@ class NPCManager:
         self.light_cache = {}
         self.light_t = 0.0
         self.birth_q = []
+        self._failing = {}          # npc id -> updates that raised in a row (a bug must not freeze someone for good)
         self.debug_all = False
         self.situ = SIT.Situations(session.world)      # enclosed spaces found recently, shared by everyone inside
         self.captives = set()                           # who is shut in and believes they are held (for rescuers)
@@ -153,7 +155,7 @@ class NPCManager:
             try:
                 self._populate_town(t, hist)
             except Exception:
-                traceback.print_exc()
+                errors.report("populating a town", who=t.get("id") if isinstance(t, dict) else None)
             if k % 6 == 0:
                 progress("Raising the people of %s" % t["name"], k / max(1, len(towns)))
         self._scenario_npcs(hist)
@@ -746,7 +748,7 @@ class NPCManager:
             try:
                 self._resume(npc, ctx)
             except Exception:
-                traceback.print_exc()
+                errors.report("resuming what someone was doing", who=npc.id)
         return npc
 
     # ================================================================== capsules (creative mode)
@@ -942,18 +944,21 @@ class NPCManager:
         for nid, n in items:
             try:
                 self._update_npc(n, dt, gh, now)
+                if nid in self._failing:
+                    del self._failing[nid]
             except Exception:
-                traceback.print_exc()
+                errors.report("npc update", who=nid)
+                self._npc_failed(n)
         try:
             self._leash_step(dt)
         except Exception:
-            traceback.print_exc()
+            errors.report("the collar chain")
         if nav.door_occupied is None or getattr(nav.door_occupied, "__self__", None) is not self:
             self._install_hooks()
         try:
             SOCIETY.separate(self, dt)          # personal space: bodies never stand inside one another
         except Exception:
-            traceback.print_exc()
+            errors.report("personal space")
         self._background(dt)
         while self.birth_q:
             ev = self.birth_q.pop(0)
@@ -1006,6 +1011,23 @@ class NPCManager:
         if "alone_t" in hold:
             hold["alone_t"] = min(hold["alone_t"], n.mind.alone_t)
             n.mind.alone_t = hold["alone_t"]
+
+    def _npc_failed(self, n):
+        """Someone's update raised. After a few in a row, let go of what they were doing (a broken action or
+        path must not hold them frozen); the next decision starts afresh. The error itself is reported once."""
+        k = self._failing.get(n.id, 0) + 1
+        self._failing[n.id] = k
+        if k == 3 or k % 200 == 0:
+            br = self.brains.get(n.id)
+            try:
+                if br is not None and br.current is not None:
+                    n.debug["recovered"] = "dropped %s after repeated errors" % br.current.name
+                    br.finish(self, interrupted=True)
+            except Exception:
+                if br is not None:
+                    br.current = None
+            if br is not None:
+                br.interrupt = None
 
     def _update_npc(self, n, dt, gh, now):
         self._update_npc_inner(n, dt, gh, now)
@@ -1078,7 +1100,7 @@ class NPCManager:
             try:
                 SIT.update(self, n, now)          # where am I - can I get out - who else is here like me?
             except Exception:
-                traceback.print_exc()
+                errors.report("situation awareness", who=n.id)
             self._unstick(n)
             last = getattr(n, "soc_last", now)
             n.soc_last = now
@@ -1906,7 +1928,7 @@ class NPCManager:
         try:
             SOCIETY.on_action_end(self, n, act, ok)
         except Exception:
-            traceback.print_exc()
+            errors.report("the end of an action", who=n.id)
 
     def is_vermin(self, eid):
         """A small hostile animal (rat, scorpion, crab...) that people shoo away rather than flee."""

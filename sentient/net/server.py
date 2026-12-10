@@ -6,8 +6,11 @@ import os
 import posixpath
 import threading
 import traceback
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
+
+from ..core import errors
 
 from .websocket import WebSocket, accept_key, OP_TEXT, OP_BIN
 
@@ -86,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except Exception as e:
-            traceback.print_exc()
+            errors.report("serving " + self.path.split("?")[0])
             try:
                 self._json({"error": str(e)}, 500)
             except Exception:
@@ -106,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except Exception as e:
-            traceback.print_exc()
+            errors.report("serving " + self.path.split("?")[0])
             try:
                 self._json({"error": str(e)}, 500)
             except Exception:

@@ -9,6 +9,7 @@ import threading
 import time
 import traceback
 from ..persist import writer
+from ..core import errors
 import zlib
 
 from .. import VERSION
@@ -217,7 +218,7 @@ class Session:
                 try:
                     sub.save()
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("saving " + type(sub).__name__)
         n = self.world.save()
         self.last_save = time.time()
         return n
@@ -241,7 +242,7 @@ class Session:
                 try:
                     sub.shutdown()
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("shutting down " + type(sub).__name__)
         self.world.shutdown()
 
     def _loop(self):
@@ -259,7 +260,7 @@ class Session:
                 with self.lock:
                     self._tick(TICK)
             except Exception:
-                traceback.print_exc()
+                errors.report("the game tick")
             ms = (time.perf_counter() - t0) * 1000
             self.perf["tick_ms"] = self.perf["tick_ms"] * 0.95 + ms * 0.05
             self.perf["ticks"] += 1
@@ -275,7 +276,7 @@ class Session:
             try:
                 self._handle(conn, msg)
             except Exception:
-                traceback.print_exc()
+                errors.report("handling a %r message" % (msg.get("t") if isinstance(msg, dict) else type(msg).__name__))
         # chunks that arrived from the generators
         while True:
             try:
@@ -286,7 +287,7 @@ class Session:
                 try:
                     fn(ch)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("a chunk hook")
         self.clock.advance(dt)
         p = self.player
         # player physiology
@@ -308,7 +309,7 @@ class Session:
             try:
                 sub.step(dt)
             except Exception:
-                traceback.print_exc()
+                errors.report("the %s step" % type(sub).__name__)
         # outbound
         if self.outbox_blocks:
             blocks, self.outbox_blocks = self.outbox_blocks, []
@@ -325,7 +326,7 @@ class Session:
                 self.save()
                 self.notify("system", "World saved")
             except Exception:
-                traceback.print_exc()
+                errors.report("the autosave")
 
     def _on_chunk(self, ch):
         self._chunk_q.put(ch)
