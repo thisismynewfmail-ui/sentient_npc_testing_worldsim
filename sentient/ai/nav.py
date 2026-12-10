@@ -60,10 +60,14 @@ def block_boxes(world, x, y, z, bid=None, meta=None, doors_open=False):
 def _overlaps(world, x0, y0, z0, x1, y1, z1, doors_open=False):
     """List of world-space boxes intersecting the AABB."""
     out = []
+    get = world.get
     for bx in range(int(math.floor(x0)), int(math.floor(x1 - 1e-9)) + 1):
         for by in range(int(math.floor(y0)) - 1, int(math.floor(y1 - 1e-9)) + 1):
             for bz in range(int(math.floor(z0)), int(math.floor(z1 - 1e-9)) + 1):
-                for b in block_boxes(world, bx, by, bz, doors_open=doors_open):
+                bid = get(bx, by, bz)
+                if bid == 0:
+                    continue                     # air (most of the cells a body takes up): no boxes
+                for b in block_boxes(world, bx, by, bz, bid, doors_open=doors_open):
                     ax0, ay0, az0, ax1, ay1, az1 = bx + b[0], by + b[1], bz + b[2], bx + b[3], by + b[4], bz + b[5]
                     if ax1 > x0 and ax0 < x1 and ay1 > y0 and ay0 < y1 and az1 > z0 and az0 < z1:
                         out.append((ax0, ay0, az0, ax1, ay1, az1))
