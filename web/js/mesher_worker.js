@@ -513,12 +513,13 @@ function meshChunk(m) {
     }
   }
 
-  // a sign: its board and its post or cords (shapes.js signParts); one with lettering has an entry in m.signs
+  // a sign: its board and its post or cords (shapes.js signParts); one with lettering has an entry in m.signs - only the
+  // board carries the lettering, the post and cords take the style's paint
   function signBlock(id, mt, x, y, z, lx, lz) {
     const sp = signParts(mt);
     const s = signs[String(((lx << 4) | lz) * H + y)];
-    const ov = s ? { sign: s, text: sp.text } : null;
-    boxes(id, mt, x, y, z, lx, lz, [sp.board, ...sp.parts].map((bx) => bx.concat([ov])));
+    boxes(id, mt, x, y, z, lx, lz, [sp.board.concat([s ? { sign: s, text: sp.text } : null]),
+      ...sp.parts.map((bx) => bx.concat([s ? { sign: s, text: [] } : null]))]);
   }
 
   function wallTorch(id, mt, x, y, z, lx, lz) {
