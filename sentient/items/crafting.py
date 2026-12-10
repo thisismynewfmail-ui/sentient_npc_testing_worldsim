@@ -356,6 +356,28 @@ S("general_goods", "rope", {"flax_fiber": 3}, "general_counter", 1, 4.0, "trade"
 S("grocer_pack", "apple", {"seed_wheat": 0}, "grocer_stall", 1, 3.0, "trade", n=0)
 S("guard_report", "note", {"paper": 0}, "guard_post", 1, 6.0, "speech", tags=["service"])
 S("armor_repair", "nails", {"iron_ingot": 1}, "armor_stand", 1, 4.0, "smithing", n=6)
+# generation 2: the café, noodle bar, konbini, arcade, museum and explorers' lodge
+S("espresso", "espresso", {"coffee_beans": 1, "water_flask": 1}, "espresso_machine", 1, 2.0, "cooking", n=2)
+S("latte", "latte", {"coffee_beans": 1, "milk": 1}, "espresso_machine", 1, 3.0, "cooking", n=2)
+S("hot_cocoa", "hot_cocoa", {"milk": 1, "sugar": 1}, "espresso_machine", 1, 3.0, "cooking", n=2)
+S("croissant", "croissant", {"flour": 1, "butter": 1}, "espresso_machine", 2, 4.0, "cooking", n=2)
+S("muffin", "muffin", {"flour": 1, "berries": 1, "sugar": 1}, "espresso_machine", 2, 4.0, "cooking", n=2)
+S("cafe_coffee", "coffee", {"coffee_beans": 1, "water_flask": 1}, "espresso_machine", 1, 2.0, "cooking", n=3)
+S("ramen", "ramen", {"flour": 1, "cooked_pork": 1, "egg": 1}, "noodle_counter", 1, 5.0, "cooking", n=2)
+S("ramen_veg", "ramen", {"flour": 1, "cabbage": 1}, "noodle_counter", 1, 5.0, "cooking", n=2)
+S("onigiri", "onigiri", {"wheat": 1, "raw_trout": 0}, "noodle_counter", 1, 2.0, "cooking", n=2)
+S("konbini_noodles", "instant_noodles", {"flour": 1, "salt": 0}, "konbini_counter", 1, 2.0, "trade", n=3)
+S("konbini_tea", "bottled_tea", {"water_flask": 1}, "konbini_counter", 1, 1.5, "trade", n=2)
+S("konbini_onigiri", "onigiri", {"wheat": 1}, "konbini_counter", 1, 2.0, "trade", n=2)
+S("konbini_beans", "canned_beans", {"potato": 0}, "konbini_counter", 1, 2.0, "trade", n=2)
+S("arcade_tokens", "arcade_token", {"copper_ingot": 1}, "arcade_cabinet", 1, 3.0, "trade", n=10)
+S("museum_ticket", "museum_ticket", {"paper": 1}, "curator_desk", 1, 2.0, "speech", n=4)
+S("study_relic", "glyph_tablet", {"ancient_relic": 1}, "curator_desk", 2, 20.0, "speech", tags=["writes"])
+S("chart_map", "map_scroll", {"paper": 1, "ink": 1}, "cartographer_table", 1, 10.0, "speech")
+S("field_journal", "field_journal", {"paper": 2, "leather": 1}, "cartographer_table", 1, 6.0, "crafting")
+S("expedition_pack", "expedition_pack", {"cloth_canvas": 2, "rope": 1, "leather": 1}, "cartographer_table", 1, 8.0, "crafting")
+S("bedroll", "b:bedroll", {"cloth_canvas": 2, "wool": 1}, "cartographer_table", 1, 6.0, "crafting")
+S("compass_lodge", "compass", {"iron_ingot": 1, "b:glass": 1}, "cartographer_table", 2, 8.0, "crafting")
 
 # station upgrades: refine materials, then upgrade the profession block to unlock better recipes
 UPGRADES = {}

@@ -261,12 +261,13 @@ class TownRegistry:
         return [a for a in e.get("anchors", []) if a["k"] == kind]
 
     def start_town(self, rng, mode=None):
-        towns = [t for t in self.s.towns if not t["destroyed"] and t["type"] in ("town", "village", "farm", "fishing")
+        known = [t for t in self.s.towns if not t.get("hidden")] or self.s.towns     # nobody starts among the hidden peoples
+        towns = [t for t in known if not t["destroyed"] and t["type"] in ("town", "village", "farm", "fishing")
                  and t["culture"] != "ashen"]
         if mode == "city":
-            towns = [t for t in self.s.towns if t["type"] in ("city", "metropolis")] or towns
+            towns = [t for t in known if t["type"] in ("city", "metropolis")] or towns
         if not towns:
-            towns = [t for t in self.s.towns if not t["destroyed"]] or self.s.towns
+            towns = [t for t in known if not t["destroyed"]] or known
         towns.sort(key=lambda t: t["id"])
         return rng.choice(towns) if towns else None
 
@@ -580,7 +581,7 @@ class TownRegistry:
         dd = max(7, min(11, (lot["z1"] - lot["z0"] + 1 if lot["rot"] in (0, 2) else lot["x1"] - lot["x0"] + 1) - 3))
         spec = {"kind": bkind, "culture": t["culture"], "tier": lot.get("tier", 1), "tech": t.get("tech", 0.4), "w": w, "d": dd,
                 "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2,
-                "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None}
+                "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None, "gen": 2}
         if self.aest and bkind in ("house", "shop", "workshop"):
             spec, sc = self.aest.design(spec, self.rng, tries=6)
         st["dev"] -= 60 + 25 * st["level"]
@@ -660,7 +661,7 @@ class TownRegistry:
         bkind = "manor" if tier >= 3 and w >= 11 else "house"
         spec = {"kind": bkind, "culture": t["culture"], "tier": max(1, min(4, int(tier) + 1)), "tech": t.get("tech", 0.4), "w": w,
                 "d": dd, "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2, "stations": None,
-                "name": None}
+                "name": None, "gen": 2}
         if style:
             spec["style"] = style
         if self.aest:
@@ -831,7 +832,7 @@ class TownRegistry:
     def http_get(self, path, q):
         if path == "towns":
             out = []
-            for t in self.s.towns:
+            for t in self.s.known_towns():
                 st = self.state.get(t["id"], {})
                 out.append({"id": t["id"], "name": t["name"], "type": t["type"], "culture": t["culture"], "x": t["x"], "z": t["z"],
                             "level": st.get("level"), "dev": round(st.get("dev", 0), 1), "treasury": round(st.get("treasury", 0)),

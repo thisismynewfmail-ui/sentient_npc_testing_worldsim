@@ -27,6 +27,7 @@ from ..world import names as N
 
 b = B.bid
 N_, E_, S_, W_ = 0, 1, 2, 3
+GEN = 2          # generation version of the plans and specs made here (version 1: sentient/legacy/city_engine_v1)
 
 # --------------------------------------------------------------------------
 # Store catalogue: building kind, stations (first = owner profession), tech window, district preference
@@ -667,7 +668,7 @@ class TownPlanner:
         avail_d = (bd if rot in (N_, S_) else bw) - sb - 1
         tier = bl.get("tier", 2)
         spec = {"kind": kind, "culture": self.culture, "tier": tier, "tech": self.tech, "variant": bl.get("variant", 0),
-                "seed": int(hash64(self.seed, self.t["id"], "mega", bl["i"], bl["j"]) % 2147483647)}
+                "seed": int(hash64(self.seed, self.t["id"], "mega", bl["i"], bl["j"]) % 2147483647), "gen": GEN}
         spec.update(extra)
         if kind in ("plaza", "graveyard", "garden", "field", "camp"):
             spec["w"], spec["d"] = max(7, avail_w), max(7, avail_d)
@@ -879,7 +880,7 @@ class TownPlanner:
             ox0 = pl["x0"] + sb
             oz0 = pl["z0"] + (pl["z1"] - pl["z0"] + 1 - fd) // 2
         spec = {"kind": kind, "culture": self.culture, "tier": pl["tier"], "tech": self.tech, "variant": pl.get("variant", 0),
-                "w": bw, "d": bd, "seed": int(hash64(self.seed, self.t["id"], "plot", pl["x0"], pl["z0"]) % 2147483647)}
+                "w": bw, "d": bd, "seed": int(hash64(self.seed, self.t["id"], "plot", pl["x0"], pl["z0"]) % 2147483647), "gen": GEN}
         if kind == "field":
             spec["crop"] = pl.get("crop", "wheat")
         if pl.get("special"):
@@ -1011,7 +1012,8 @@ class TownPlanner:
         self._paint_street(self.cx - R + 2, self.cz, self.cx + R - 2, self.cz + 1, 0)
         w = d = min(19, R * 2 - 6)
         x0, z0 = self.cx - w // 2, self.cz + 3
-        spec = {"kind": "camp", "culture": "ashen", "tier": 0, "tech": self.tech, "w": w, "d": d, "seed": rng.randint(0, 10 ** 6)}
+        spec = {"kind": "camp", "culture": "ashen", "tier": 0, "tech": self.tech, "w": w, "d": d, "seed": rng.randint(0, 10 ** 6),
+                "gen": GEN}
         self.plots.append({"x0": x0, "z0": z0, "x1": x0 + w - 1, "z1": z0 + d - 1, "rot": N_, "spec": spec, "mega": True,
                            "district": "slum", "block": 0, "tier": 0, "kind": "camp", "store": None, "assigned": True})
         # a scrap market stall and a pawn shack across the lane
@@ -1117,17 +1119,32 @@ class TownPlanner:
         return out
 
 
+def town_gen(town):
+    """Generation version a town was made with (worlds from before version 2 carry none)."""
+    try:
+        return int(town.get("gen", 1) or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
 def plan_town(town, seed):
+    if town_gen(town) < 2:
+        # an old world: its towns must be planned exactly as they were when it was made (see sentient/legacy)
+        from ..legacy.city_engine_v1 import plan_town as plan_v1
+        return plan_v1(town, seed)
     return TownPlanner(town, seed).plan()
 
 
 def plot_blueprint(plot):
-    """Build the blueprint for a plot spec (house engine or megastructure)."""
-    from .house_engine import build_house, PROGRAMS
-    from .mega import build_mega, MEGA_KINDS
+    """Build the blueprint for a plot spec (house engine or megastructure), by the generation it was made in."""
     spec = plot.get("spec")
     if not spec:
         return None
+    if int(spec.get("gen", 1) or 1) < 2:
+        from ..legacy.city_engine_v1 import plot_blueprint as bp_v1
+        return bp_v1(plot)
+    from .house_engine import build_house
+    from .mega import build_mega, MEGA_KINDS
     kind = spec["kind"]
     if kind in MEGA_KINDS:
         return build_mega(spec)

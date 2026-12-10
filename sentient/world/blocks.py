@@ -526,6 +526,129 @@ for _k, _label, _prof, _store, _col, _motif in STATION_DEFS:
 WAYPOINT = _add("waypoint", "Waypoint", tex={"top": "waypoint_top", "side": "waypoint_side", "bottom": "waypoint_bottom"}, hardness=1.2,
                 mat="stone", light=10, color=(90, 150, 230), tags=["waypoint", "light"], value=8)
 
+# --------------------------------------------------------------------------
+# Generation version 2 (worlds, flora, cultures, NPC builders and explorers).  Appended: ids above never move.
+# -- trees: new woods and foliage (registered in LOG / LEAVES so everything that knows trees knows these)
+for _w, _col in [("redwood", (140, 70, 50)), ("cherry", (120, 70, 66)), ("palm", (150, 120, 80)), ("maple", (130, 96, 70))]:
+    WOOD_COLORS[_w] = _col
+    LOG[_w] = _add("log_" + _w, _w.capitalize() + (" Trunk" if _w == "palm" else " Log"),
+                   tex={"top": "log_top:" + _w, "bottom": "log_top:" + _w, "side": "log_side:" + _w}, hardness=2.0, tool="axe",
+                   mat="wood", color=_col, flammable=True, tags=["wood", "log", "natural"])
+for _w, _col, _tint in [("maple", (178, 52, 34), None), ("golden", (222, 170, 46), None), ("spruce", (40, 78, 58), "foliage"),
+                        ("willow", (96, 140, 60), "foliage"), ("redwood", (44, 86, 44), "foliage"), ("palm", (70, 130, 50), "foliage")]:
+    LEAVES[_w] = _add("leaves_" + _w, _w.capitalize() + (" Needles" if _w in ("spruce", "redwood") else (" Fronds" if _w == "palm" else " Leaves")),
+                      shape="cube", solid=True, opaque=False, **{"pass": "cutout"}, tex="leaves:" + _w, hardness=0.2, tool="shears",
+                      mat="leaves", tint=_tint, color=_col, flammable=True, drops="leaf_litter", tags=["leaves", "natural", "foliage"])
+PLANKS["cherry"] = cube("planks_cherry", "Cherry Planks", tex="planks:cherry", hardness=2.0, tool="axe", mat="wood", color=(176, 100, 90),
+                        flammable=True, tags=["wood", "build", "luxury"])
+PLANKS["redwood"] = cube("planks_redwood", "Redwood Planks", tex="planks:redwood", hardness=2.0, tool="axe", mat="wood", color=(150, 76, 52),
+                         flammable=True, tags=["wood", "build"])
+# -- ground cover
+GRASS_TIP = _add("grass_tip", "Tall Grass", shape="cross", solid=False, **{"pass": "cutout"}, tex="grass_tip", hardness=0, mat="plant",
+                 tint="grass", color=(96, 150, 64), replaceable=True, drops=None, tags=["plant", "foliage", "cover", "upper"])
+LEAF_LITTER = _add("leaf_litter", "Leaf Litter", shape="carpet", tex="leaf_litter", hardness=0.05, mat="plant", color=(150, 90, 40),
+                   replaceable=True, flammable=True, tags=["natural", "plant", "litter"])
+MOSS_CARPET = _add("moss_carpet", "Moss Carpet", shape="carpet", tex="moss_carpet", hardness=0.05, mat="plant", color=(84, 116, 52),
+                   replaceable=True, tags=["natural", "plant", "litter"])
+PEBBLES = _add("pebbles", "Pebbles", shape="carpet", tex="pebbles", hardness=0.1, tool="shovel", mat="gravel", color=(136, 132, 126),
+               replaceable=True, drops="pebble", tags=["natural", "stone", "litter"])
+CATTAIL = _add("cattail", "Cattails", shape="cross", solid=False, **{"pass": "cutout"}, tex="cattail", hardness=0, mat="plant",
+               color=(110, 120, 60), replaceable=True, drops="reed", tags=["plant", "cover", "water_plant"])
+GLOW_LICHEN = _add("glow_lichen", "Glow Lichen", shape="vine", solid=False, **{"pass": "cutout"}, tex="glow_lichen", hardness=0.1,
+                   mat="plant", light=7, color=(150, 200, 150), replaceable=True, drops=None, tags=["plant", "cave"])
+BAMBOO = _add("bamboo", "Bamboo", shape="pole", **{"pass": "cutout"}, tex={"all": "bamboo", "top": "bamboo_top"}, hardness=0.8,
+              tool="axe", mat="plant", color=(110, 160, 60), flammable=True, tags=["plant", "natural", "bamboo"])
+TERRA = {}
+for _c, _col in [("orange", (170, 96, 46)), ("yellow", (186, 136, 56)), ("cream", (210, 180, 150)), ("brown", (96, 66, 50)),
+                 ("red", (150, 68, 52))]:
+    TERRA[_c] = cube("terracotta_" + _c, _c.capitalize() + " Terracotta", tex="terracotta:" + "#%02x%02x%02x" % _col, hardness=1.25,
+                     tool="pickaxe", color=_col, tags=["natural", "build", "terracotta"])
+# -- the lost civilisation (precursor ruins, vaults, temples): weathered grey stone, gold inlay, blue rune light
+ANCIENT_BRICKS = cube("ancient_bricks", "Ancient Bricks", hardness=4, tool="pickaxe", color=(134, 138, 140), tags=["stone", "build", "ancient"])
+ANCIENT_MOSSY = cube("ancient_bricks_mossy", "Mossy Ancient Bricks", hardness=4, tool="pickaxe", color=(110, 128, 104),
+                     tags=["stone", "build", "ancient", "old"])
+ANCIENT_CRACKED = cube("ancient_bricks_cracked", "Cracked Ancient Bricks", hardness=3.5, tool="pickaxe", color=(120, 122, 124),
+                       tags=["stone", "build", "ancient", "old"])
+ANCIENT_TILES = cube("ancient_tiles", "Ancient Floor Tiles", hardness=4, tool="pickaxe", color=(170, 168, 160), tags=["floor", "ancient"])
+ANCIENT_GLYPHS = cube("ancient_glyphs", "Carved Glyph Stone", hardness=4, tool="pickaxe", color=(150, 146, 130),
+                      tags=["stone", "build", "ancient", "history"], value=6)
+ANCIENT_PILLAR = cube("ancient_pillar", "Ancient Pillar", tex={"top": "ancient_pillar_top", "bottom": "ancient_pillar_top",
+                                                              "side": "ancient_pillar"}, hardness=4, tool="pickaxe",
+                      color=(176, 172, 160), tags=["stone", "build", "ancient"])
+ANCIENT_TRIM = cube("ancient_trim", "Gilded Trim Stone", hardness=4, tool="pickaxe", color=(190, 160, 90),
+                    tags=["stone", "build", "ancient", "luxury"], value=12)
+RUNE_LAMP = cube("rune_lamp", "Rune Lamp", hardness=3, tool="pickaxe", light=13, color=(170, 220, 240), tags=["ancient", "light"], value=20)
+ANCIENT_CORE = cube("ancient_core", "Ancient Core", hardness=30, tool="pickaxe", light=15, color=(190, 235, 255),
+                    tags=["ancient", "light", "relic", "luxury"], value=400)
+JADE = cube("jade_block", "Jade", hardness=3, tool="pickaxe", color=(70, 150, 110), tags=["stone", "build", "luxury", "ancient"], value=14)
+# -- NeoTokyo and the 2026 city
+PAPER_SCREEN = cube("paper_screen", "Paper Screen", hardness=0.4, tool="axe", mat="cloth", opaque=False, **{"pass": "cutout"},
+                    color=(236, 228, 206), flammable=True, tags=["build", "neo", "screen"])
+TATAMI = cube("tatami", "Tatami", hardness=0.6, mat="plant", color=(186, 180, 110), flammable=True, tags=["floor", "neo"])
+LACQUER = cube("lacquer_red", "Lacquered Wood", hardness=2.0, tool="axe", mat="wood", color=(178, 40, 34), flammable=True,
+               tags=["wood", "build", "neo", "holy"])
+ROOF["kawara"] = cube("roof_kawara", "Kawara Roof Tiles", tex="roof:kawara", hardness=1.5, tool="pickaxe", color=(58, 64, 80),
+                      tags=["roof", "build", "neo"])
+STAIRS["kawara"] = _add("stairs_kawara", "Kawara Stairs", shape="stairs", **{"pass": "opaque"}, tex="roof:kawara", hardness=1.5,
+                        tool="pickaxe", mat="stone", color=(58, 64, 80), tags=["build", "stairs"])
+for _c, _col in [("red", (255, 60, 60)), ("blue", (70, 110, 255)), ("purple", (190, 80, 255))]:
+    NEON[_c] = cube("neon_" + _c, _c.capitalize() + " Neon", tex="neon:" + "#%02x%02x%02x" % _col, hardness=0.5, mat="glass",
+                    light=11, color=_col, tags=["decor", "modern", "light"])
+GLASS_TEAL = cube("glass_teal", "Curtain Glass", hardness=0.3, mat="glass", opaque=False, **{"pass": "blend"}, color=(80, 150, 160),
+                  drops=None, tags=["build", "glass", "modern"])
+STEEL_WINDOW = cube("steel_window", "Steel-Framed Window", hardness=0.5, mat="glass", opaque=False, **{"pass": "cutout"},
+                    color=(170, 196, 210), drops=None, tags=["build", "glass", "modern"])
+FACADE_PANEL = cube("facade_panel", "Facade Panel", hardness=1.8, tool="pickaxe", color=(200, 202, 204), tags=["build", "modern"])
+ZEBRA = cube("asphalt_zebra", "Crosswalk", tex="zebra", hardness=1.5, tool="pickaxe", color=(120, 120, 122), tags=["road", "modern"])
+LED_PANEL = cube("led_panel", "LED Panel", hardness=0.5, mat="glass", light=15, color=(240, 244, 250), tags=["light", "modern"])
+PLANTER = cube("planter", "Planter", tex={"top": "planter_top", "bottom": "concrete:gray", "side": "planter_side"}, hardness=1.5,
+               tool="pickaxe", color=(120, 120, 116), furniture="decor", tags=["decor", "modern", "beauty"])
+TRAFFIC_LIGHT = _add("traffic_light", "Traffic Light", shape="signal", **{"pass": "cutout"},
+                     tex={"all": "lamp_post", "top": "signal_box", "front": "signal_face"}, hardness=2, tool="pickaxe", mat="metal",
+                     light=6, color=(40, 40, 44), tags=["road", "modern", "light"])
+HANGING_LANTERN = _add("hanging_lantern", "Hanging Lantern", shape="hanging", solid=False, **{"pass": "cutout"},
+                       tex={"all": "hanging_lantern", "top": "chain"}, hardness=0.5, mat="metal", light=14, color=(240, 190, 100),
+                       tags=["light", "decor", "cozy"])
+PAPER_LANTERN = _add("paper_lantern", "Paper Lantern", shape="hanging", solid=False, **{"pass": "cutout"},
+                     tex={"all": "paper_lantern", "top": "chain"}, hardness=0.3, mat="cloth", light=13, color=(220, 60, 40),
+                     flammable=True, tags=["light", "decor", "neo"])
+# -- the café
+COFFEE_CUP = _add("coffee_cup", "Coffee Cup", shape="cup", solid=False, **{"pass": "cutout"}, tex="coffee_cup", hardness=0.1,
+                  mat="glass", color=(236, 230, 220), tags=["decor", "cafe"])
+MENU_BOARD = _add("menu_board", "Menu Board", shape="sign", solid=False, **{"pass": "cutout"}, tex="menu_board", hardness=1, tool="axe",
+                  mat="wood", color=(40, 44, 40), tags=["decor", "text", "cafe"])
+BAR_STOOL = _add("bar_stool", "Bar Stool", shape="stool", **{"pass": "opaque"}, tex={"all": "bar_stool", "top": "bar_stool_top"},
+                 hardness=1, tool="pickaxe", mat="metal", color=(60, 50, 44), furniture="seat", tags=["furniture", "seat", "modern", "cafe"])
+CAFE_TABLE = _add("cafe_table", "Café Table", shape="table", **{"pass": "opaque"}, tex={"all": "planks:dark", "top": "cafe_table_top"},
+                  hardness=2, tool="axe", mat="wood", color=(86, 60, 40), furniture="table", tags=["furniture", "cafe"])
+# -- builders and travellers
+SCAFFOLD = _add("scaffolding", "Scaffolding", shape="scaffold", solid=False, **{"pass": "cutout"}, tex={"all": "scaffold", "top": "scaffold_top"},
+                hardness=0.3, tool="axe", mat="wood", color=(190, 160, 100), climb=True, flammable=True, tags=["build", "scaffold"])
+CAMPFIRE = _add("campfire", "Campfire", shape="campfire", **{"pass": "cutout"}, tex={"all": "campfire_log", "top": "campfire_fire"},
+                hardness=1, tool="axe", mat="wood", light=14, color=(230, 120, 40), damage=1, furniture="fireplace",
+                tags=["light", "warmth", "camp"])
+BEDROLL = _add("bedroll", "Bedroll", shape="bed", **{"pass": "opaque"}, tex={"all": "bed:bedroll"}, hardness=0.3, mat="cloth",
+               color=(96, 110, 70), furniture="bed", tags=["furniture", "bed", "camp", "poor"])
+CAIRN = _add("cairn", "Trail Cairn", shape="potted", **{"pass": "cutout"}, tex="cairn", hardness=0.6, tool="pickaxe", color=(140, 136, 128),
+             tags=["camp", "trail", "decor"])
+
+# -- profession stations of generation 2 (appended to STATION_DEFS once created, so everything that lists stations sees them)
+STATION_DEFS_V2 = [
+    ("espresso_machine", "Espresso Machine", "barista", "Coffee Shop", (96, 64, 52), "cup"),
+    ("cartographer_table", "Cartographer's Table", "explorer", "Explorers' Lodge", (150, 128, 88), "compass"),
+    ("noodle_counter", "Noodle Counter", "noodle_chef", "Noodle Bar", (176, 64, 44), "bowl"),
+    ("arcade_cabinet", "Arcade Cabinet", "arcade_keeper", "Arcade", (70, 46, 130), "joystick"),
+    ("curator_desk", "Curator's Desk", "curator", "Museum", (116, 94, 72), "relic"),
+    ("konbini_counter", "Convenience Counter", "cashier", "Convenience Store", (60, 140, 120), "sack"),
+]
+for _k, _label, _prof, _store, _col, _motif in STATION_DEFS_V2:
+    STATIONS[_k] = _add(_k, _label, shape="station", **{"pass": "opaque"},
+                        tex={"top": "st_top:" + _k, "bottom": "planks:dark", "side": "st_side:" + _k, "front": "st_front:" + _k},
+                        hardness=3, tool="axe", mat="wood", color=_col, station={"profession": _prof, "store": _store, "motif": _motif},
+                        container=27, tags=["station", "work"])
+    PROFESSION_TO_STATION.setdefault(_prof, _k)
+STATION_DEFS = STATION_DEFS + STATION_DEFS_V2
+
 NUM_BLOCKS = len(BLOCKS)
 assert NUM_BLOCKS < 65535
 
@@ -643,9 +766,9 @@ def collision_boxes(block_id, meta, neighbor=None):
         return ((0.0, 0.0, 0.0, 1.0, 10 / 16.0, 1.0),)
     if shape == "cactus":
         return ((1 / 16.0, 0.0, 1 / 16.0, 15 / 16.0, 1.0, 15 / 16.0),)
-    if shape == "lamp_post":
+    if shape in ("lamp_post", "pole", "signal"):
         return ((6 / 16.0, 0.0, 6 / 16.0, 10 / 16.0, 1.0, 10 / 16.0),)
-    if shape == "brazier":
+    if shape in ("brazier", "campfire"):
         return ((2 / 16.0, 0.0, 2 / 16.0, 14 / 16.0, 12 / 16.0, 14 / 16.0),)
     if shape == "potted":
         return ((5 / 16.0, 0.0, 5 / 16.0, 11 / 16.0, 7 / 16.0, 11 / 16.0),)

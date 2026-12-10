@@ -1,4 +1,7 @@
-"""Chunk generator.
+"""Chunk generator, generation version 1 (worlds made before version 2; see sentient/legacy).
+
+Never change what this produces for a seed: old saves regenerate their untouched chunks with it.  New
+worlds use sentient.world.terrain2; sentient.world.gen picks the generator by the map's version.
 
 Pure function of (seed, world-map features, town records, dynamic town
 overrides) so it can run in worker processes.  Produces terrain columns with
@@ -119,7 +122,7 @@ class GenContext:
     def blueprint(self, key, plot):
         spec = plot.get("spec") or {}
         key = (key, spec.get("seed"), spec.get("kind"), spec.get("variant"), bool(spec.get("ruined")), plot.get("x0"), plot.get("z0"),
-               plot.get("rot"))
+               plot.get("rot"), spec.get("gen", 1))
         bp = self.bps.get(key)
         if bp is None:
             bp = plot_blueprint(plot)
@@ -373,8 +376,9 @@ def _wild_blueprint(ctx, st):
     bp = ctx.bps.get(key)
     if bp is not None:
         return bp
-    from ..build.mega import build_mega
-    from ..build.house_engine import build_house
+    # wilderness structures are part of the version-1 world itself: always the frozen version-1 builders
+    from ..legacy.mega_v1 import build_mega
+    from ..legacy.house_engine_v1 import build_house
     kind = st["kind"]
     cult = {"desert": "sun", "savanna": "sun", "jungle": "verdant", "swamp": "verdant", "taiga": "frost", "tundra": "frost",
             "mountains": "stone", "snowy_peaks": "stone", "wasteland": "ashen"}.get(st["biome"], "hearth")

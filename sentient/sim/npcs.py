@@ -87,8 +87,20 @@ def _sched_for(rng, prof, tags):
     elif prof in ("farmer", "shepherd", "beekeeper"):
         work = (6.0, 16.0)
         wake = min(wake, 5.5)
-    elif prof in ("executive", "banker", "stockbroker", "clerk"):
+    elif prof in ("executive", "banker", "stockbroker", "clerk", "curator"):
         work = (9.0, 18.0)
+    elif prof == "barista":
+        work = (6.0, 14.0)                    # the café opens for the morning crowd
+        wake = min(wake, 5.2)
+        bed = min(bed, 21.5)
+    elif prof in ("noodle_chef", "arcade_keeper"):
+        work = (12.0, 22.5)
+        bed = max(bed, 23.5)
+        wake = max(wake, 8.0)
+    elif prof == "cashier":
+        work = rng.choice([(7.0, 15.0), (15.0, 23.0)])
+    elif prof == "explorer":
+        work = (8.0, 16.0)                    # charts and gear at the lodge between expeditions
     return {"wake": round(wake, 2), "bed": round(min(bed, 24.5), 2), "work": work}
 
 

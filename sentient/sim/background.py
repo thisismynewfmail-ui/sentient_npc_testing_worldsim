@@ -20,12 +20,13 @@ WAGE = {"laborer": 0.8, "farmer": 0.9, "builder": 1.0, "miner": 1.1, "lumberjack
         "chandler": 1.1, "beekeeper": 1.0, "dyer": 1.1, "miller": 1.2, "mason": 1.4, "gunsmith": 2.2, "tinkerer": 1.8, "fishmonger": 1.1,
         "grocer": 1.1, "barkeep": 1.3, "cook": 1.2, "pawnbroker": 1.7, "banker": 4.0, "stockbroker": 4.5, "doctor": 3.0, "priest": 1.0,
         "librarian": 1.1, "merchant": 1.8, "clothier": 1.6, "barber": 1.1, "animal_trainer": 1.2, "armorer": 1.7, "fletcher": 1.2,
-        "guard": 1.4, "soldier": 1.4, "noble": 8.0, "musician": 1.0, "teacher": 1.2, "florist": 1.1, "executive": 12.0, "clerk": 1.5}
+        "guard": 1.4, "soldier": 1.4, "noble": 8.0, "musician": 1.0, "teacher": 1.2, "florist": 1.1, "executive": 12.0, "clerk": 1.5,
+        "barista": 1.1, "explorer": 1.3, "noodle_chef": 1.2, "arcade_keeper": 1.1, "curator": 1.5, "cashier": 1.0}
 PRODUCES = {"farmer": "food", "fisher": "food", "hunter": "food", "baker": "food", "butcher": "food", "cheesemaker": "food",
             "shepherd": "cloth", "lumberjack": "wood", "carpenter": "goods", "miner": "ore", "mason": "stone", "blacksmith": "goods",
             "weaver": "cloth", "tailor": "cloth", "tanner": "cloth", "potter": "goods", "glassblower": "goods", "brewer": "food",
             "jeweler": "luxury", "gunsmith": "goods", "tinkerer": "goods", "chandler": "fuel", "beekeeper": "food", "miller": "food",
-            "builder": "stone"}
+            "builder": "stone", "barista": "food", "noodle_chef": "food", "cashier": "goods", "curator": "luxury"}
 
 
 def _h01(*args):

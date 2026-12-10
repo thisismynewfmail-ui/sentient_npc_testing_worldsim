@@ -14,6 +14,17 @@ from ..core.rng import hash64, clamp
 EVENT_KINDS = ["festival", "raid", "plague", "boom", "crash", "storm", "demand", "plot", "settlers", "scandal", "caravan", "ceo"]
 
 
+CARAVAN_RES = {"spices": "luxury", "furs": "cloth", "silk": "luxury", "coffee": "food", "gems": "luxury", "steel": "ore", "wine": "food",
+               "grain": "food", "horses": "goods", "wool": "cloth", "honey": "food", "timber": "wood", "paper": "goods",
+               "mushrooms": "food", "ivory": "luxury", "ice": "food", "stone": "stone", "iron": "ore", "glass": "goods", "cattle": "food",
+               "hides": "cloth", "peat": "fuel", "herbs": "goods", "scrap": "ore", "salvage": "goods", "fish": "food", "salt": "food",
+               "maple syrup": "food", "tea": "food", "amber": "luxury", "redwood": "wood", "resin": "goods", "cheese": "food",
+               "copper": "ore", "clay": "stone", "whisky": "luxury", "pearls": "luxury", "coconuts": "food", "sulfur": "fuel",
+               "obsidian": "stone", "bamboo": "wood", "machines": "goods", "electronics": "goods", "medicine": "goods",
+               "noodles": "food", "jewelry": "luxury", "carpets": "luxury", "tools": "goods", "mead": "food", "dyes": "goods",
+               "bread": "food", "ale": "food", "weapons": "goods", "relics": "luxury"}
+
+
 class Director:
     def __init__(self, session):
         self.s = session
@@ -55,6 +66,10 @@ class Director:
         self.timer = 0.0
         s = self.s
         now = s.clock.t
+        p = s.player
+        for t in s.towns:
+            if t.get("hidden") and not s.town_known(t) and math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]) < t["r"] * 1.15 + 16:
+                s.discover_town(t, "you", "its halls lit with blue fire")
         for ev in list(self.active):
             if now >= ev["end"]:
                 self._end(ev)
@@ -66,7 +81,7 @@ class Director:
     def _spawn_event(self, force=None):
         s = self.s
         rng = self.rng
-        living = [t for t in s.towns if not t["destroyed"]]
+        living = [t for t in s.towns if not t["destroyed"] and s.town_known(t)]
         if not living:
             return
         p = s.player
@@ -82,7 +97,7 @@ class Director:
             s.npcs.swarm.deposit(t["id"], (t["x"], 64, t["z"]), "gather", 5.0)
             self.active.append({"kind": kind, "town": t["id"], "end": s.clock.t + 600})
         elif kind == "raid":
-            enemy = rng.choice(["ashen raiders", "bandits from the hills", "deserters", "a warband from %s" % rng.choice([c["name"] for c in s.hist.civs] or ["the east"])])
+            enemy = rng.choice(["ashen raiders", "bandits from the hills", "deserters", "a warband from %s" % rng.choice([c["name"] for c in s.hist.civs if not c.get("hidden")] or ["the east"])])
             self.post("Warning: %s have been sighted near %s!" % (enemy, t["name"]), "raid", t["id"])
             if math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]) < 160:
                 for _ in range(rng.randint(3, 6)):
@@ -138,7 +153,8 @@ class Director:
             self.post(lines[stage % len(lines)], "plot", sc.get("barony"))
             s.meta["plot_stage"] = stage + 1
         elif kind == "settlers":
-            ruins = [x for x in s.towns if x["destroyed"] and not x.get("precursor")] or [x for x in s.towns if x["destroyed"]]
+            ruins = [x for x in s.towns if x["destroyed"] and not x.get("precursor") and not x.get("hidden")] or \
+                    [x for x in s.towns if x["destroyed"] and not x.get("hidden")]
             if ruins:
                 r = min(ruins, key=lambda x: math.hypot(x["x"] - p.pos[0], x["z"] - p.pos[2]) + rng.random() * 300)
                 src = max(living, key=lambda x: len(s.npcs.by_town.get(x["id"], [])))
@@ -173,10 +189,18 @@ class Director:
         elif kind == "caravan":
             a, b = rng.sample(living, 2) if len(living) > 1 else (t, t)
             good = rng.choice(["spices", "furs", "silk", "coffee", "gems", "steel", "wine"])
+            routes = [rt for rt in (getattr(s.hist, "trade_routes", None) or [])
+                      if not s.town_by_id[rt["a"]]["destroyed"] and not s.town_by_id[rt["b"]]["destroyed"]]
+            if routes:
+                # generation 2: caravans travel the realm's trade routes with the goods of their lands
+                rt = rng.choice(routes)
+                fwd = rng.random() < 0.5
+                a, b = (s.town_by_id[rt["a"]], s.town_by_id[rt["b"]]) if fwd else (s.town_by_id[rt["b"]], s.town_by_id[rt["a"]])
+                good = rng.choice(rt["goods_ab"] if fwd else rt["goods_ba"]) or good
             self.post("A caravan carrying %s left %s for %s." % (good, a["name"], b["name"]), "trade", a["id"])
             sa, sb = s.townreg.state.get(a["id"]), s.townreg.state.get(b["id"])
             if sa and sb:
-                res = {"spices": "luxury", "furs": "cloth", "silk": "luxury", "coffee": "food", "gems": "luxury", "steel": "ore", "wine": "food"}[good]
+                res = CARAVAN_RES.get(good, "goods")
                 amt = min(sa["stock"].get(res, 0) * 0.2, 30)
                 sa["stock"][res] = sa["stock"].get(res, 0) - amt
                 sb["stock"][res] = sb["stock"].get(res, 0) + amt

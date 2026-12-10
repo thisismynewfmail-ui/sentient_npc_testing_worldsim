@@ -17,7 +17,10 @@ WATER = 47           # top y of sea water blocks
 LATTICE = 8          # lattice spacing for slowly varying fields
 
 BIOMES = ["ocean", "deep_ocean", "beach", "river", "plains", "meadow", "forest", "birch_forest", "dark_forest",
-          "taiga", "tundra", "snowy_peaks", "mountains", "desert", "savanna", "jungle", "swamp", "wasteland"]
+          "taiga", "tundra", "snowy_peaks", "mountains", "desert", "savanna", "jungle", "swamp", "wasteland",
+          # generation 2 (appended: biome ids never move; version-1 worlds never produce these)
+          "autumn_forest", "cherry_grove", "snowy_taiga", "giant_taiga", "alpine_meadow", "badlands", "highlands",
+          "tropical_beach", "volcanic", "bamboo_forest"]
 BIOME_ID = {b: i for i, b in enumerate(BIOMES)}
 
 # base temperature (deg C, annual mean) and colours for map rendering
@@ -40,10 +43,24 @@ BIOME_INFO = {
     "jungle": {"temp": 27, "color": (40, 130, 40)},
     "swamp": {"temp": 18, "color": (76, 96, 60)},
     "wasteland": {"temp": 20, "color": (110, 96, 86)},
+    "autumn_forest": {"temp": 10, "color": (196, 112, 46)},
+    "cherry_grove": {"temp": 13, "color": (232, 166, 196)},
+    "snowy_taiga": {"temp": -4, "color": (196, 214, 210)},
+    "giant_taiga": {"temp": 5, "color": (58, 92, 64)},
+    "alpine_meadow": {"temp": 2, "color": (150, 176, 110)},
+    "badlands": {"temp": 28, "color": (196, 110, 60)},
+    "highlands": {"temp": 9, "color": (132, 150, 96)},
+    "tropical_beach": {"temp": 27, "color": (238, 222, 170)},
+    "volcanic": {"temp": 24, "color": (62, 52, 52)},
+    "bamboo_forest": {"temp": 24, "color": (96, 168, 64)},
 }
 
 
 class WorldMap:
+    """Generation version 1 (worlds made before version 2).  Never change what it computes for a seed: old
+    saves regenerate their untouched terrain with it.  Version 2 lives in worldmap2.WorldMap2."""
+    version = 1
+
     def __init__(self, seed, size_blocks=4096):
         self.seed = int(seed)
         self.size = int(size_blocks)
@@ -577,12 +594,15 @@ class WorldMap:
 
     # ------------------------------------------------------------------
     def to_features(self):
-        return {"seed": self.seed, "size": self.size, "rivers": self.rivers, "lakes": self.lakes,
+        return {"version": self.version, "seed": self.seed, "size": self.size, "rivers": self.rivers, "lakes": self.lakes,
                 "roads": self.roads, "sites": self.sites, "grid_cell": self.grid_cell,
                 "grid": ({"G": self.grid["G"], "h": list(self.grid["h"]), "b": list(self.grid["b"])} if self.grid else None)}
 
     @classmethod
     def from_features(cls, f):
+        if cls is WorldMap and int(f.get("version", 1) or 1) >= 2:
+            from .worldmap2 import WorldMap2           # a world made with generation version 2
+            return WorldMap2.from_features(f)
         wm = cls(f["seed"], f["size"])
         wm.rivers = [{"pts": [tuple(p) for p in r["pts"]], "w": list(r["w"])} for r in f["rivers"]]
         wm.lakes = [dict(l) for l in f["lakes"]]

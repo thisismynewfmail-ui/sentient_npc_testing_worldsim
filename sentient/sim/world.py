@@ -6,7 +6,7 @@ import threading
 import time
 
 from ..world import blocks as B
-from ..world import terrain as T
+from ..world import gen as G
 from ..world.chunk import Chunk, CS, H
 from ..persist import writer
 from ..core import pools
@@ -36,13 +36,13 @@ class World:
         if use_processes:
             try:
                 ctx = multiprocessing.get_context("spawn")
-                self.pool = cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=T.worker_init,
+                self.pool = cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=G.worker_init,
                                                    initargs=(seed, wm.to_features(), towns))
                 self.pool_kind = "process"
             except Exception:
                 self.pool = None
         if self.pool is None:
-            self.local_ctx = T.GenContext(seed, wm, towns)
+            self.local_ctx = G.make_context(seed, wm, towns)
             self.pool = cf.ThreadPoolExecutor(max_workers=1)
             self.pool_kind = "thread"
         self._gen_lock = threading.Lock()
@@ -64,7 +64,7 @@ class World:
     def _gen_local(self, cx, cz, overrides):
         with self._gen_lock:
             self.local_ctx.overrides = overrides or {}
-            return T.generate(self.local_ctx, cx, cz).to_worker()
+            return G.generate(self.local_ctx, cx, cz).to_worker()
 
     def request(self, cx, cz):
         """Make sure the chunk is loaded or being generated; returns the Chunk if ready."""
@@ -85,6 +85,8 @@ class World:
                         with open(path, "rb") as f:
                             c = Chunk.from_save(f.read())
                     c.touched = True
+                    if c.biomes is None:
+                        c.biomes = self.column_biomes(cx, cz)     # saved before chunks carried their climate
                     self.chunks[key] = c
                     self._notify_chunk(c)
                     return c
@@ -100,7 +102,7 @@ class World:
             if pool is None:
                 raise RuntimeError("world is shutting down")
             if self.pool_kind == "process":
-                fut = pool.submit(T.worker_generate, cx, cz, ov)
+                fut = pool.submit(G.worker_generate, cx, cz, ov)
             else:
                 fut = pool.submit(self._gen_local, cx, cz, ov)
         except Exception:
@@ -113,6 +115,18 @@ class World:
         fut.add_done_callback(lambda f, k=key: self._done(k, f))
         return None
 
+    def column_biomes(self, cx, cz):
+        """The biome of every column of a chunk, from the world map (index (lx << 4) | lz)."""
+        out = bytearray(CS * CS)
+        x0, z0 = cx * CS, cz * CS
+        for lx in range(CS):
+            for lz in range(CS):
+                try:
+                    out[(lx << 4) | lz] = self.wm.column(x0 + lx, z0 + lz)[1] & 255
+                except Exception:
+                    out[(lx << 4) | lz] = 4
+        return bytes(out)
+
     def _done(self, key, fut):
         try:
             data = fut.result()
@@ -123,6 +137,8 @@ class World:
                 self.pending.pop(key, None)
             return
         c = Chunk.from_worker(data)
+        if c.biomes is None:
+            c.biomes = self.column_biomes(c.cx, c.cz)    # (the version-1 generator does not record them)
         with self.lock:
             t0 = self.pending.pop(key, (None, time.time()))[1]
             if key not in self.chunks:

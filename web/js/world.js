@@ -128,7 +128,13 @@ void main() {
   }
   if (tex.a < uAlphaTest) discard;
   vec3 col = tex.rgb;
-  if (flag == 1.0 || flag == 4.0) col *= uGrass * (0.92 + 0.16 * vnoise(vWorld.xz * 0.07));
+  if (flag == 1.0 || flag == 4.0) {
+    // meadows are never one flat green: broad drier (yellower) and lusher (deeper) patches, and a finer mottle
+    float dry = smoothstep(0.35, 0.85, vnoise(vWorld.xz * 0.018 + 17.0));
+    float lush = smoothstep(0.45, 0.9, vnoise(vWorld.xz * 0.031 - 5.0));
+    vec3 g = uGrass * mix(vec3(1.0), vec3(1.14, 1.02, 0.7), dry * 0.75) * mix(vec3(1.0), vec3(0.84, 0.92, 0.86), lush * 0.6);
+    col *= g * (0.93 + 0.14 * vnoise(vWorld.xz * 0.11));
+  }
   else if (flag == 2.0) col *= uLeaf * (0.94 + 0.12 * vnoise(vWorld.xz * 0.11 + vWorld.y));
   else if (flag == 5.0) { float wht = step(0.7, min(tex.r, min(tex.g, tex.b))); col = mix(col, vTint.rgb / 255.0, wht * 0.92); }
   else if (flag == 7.0) col *= mix(vec3(1.0), uGrass, 0.35);
@@ -199,7 +205,7 @@ export function makeChunkMaterials(atlasTex) {
   return { shared, opaque: mk(0.0, false), cutout: mk(0.5, false), blend: mk(0.02, true, THREE.DoubleSide) };
 }
 
-export function makeAtlas(tex) {
+export function makeAtlas(tex, maxAniso = 4) {
   const t = new THREE.DataArrayTexture(tex.data, tex.size, tex.size, tex.count);
   t.format = THREE.RGBAFormat;
   t.type = THREE.UnsignedByteType;
@@ -207,7 +213,7 @@ export function makeAtlas(tex) {
   t.minFilter = THREE.NearestMipmapLinearFilter;
   t.generateMipmaps = true;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
+  t.anisotropy = Math.max(1, Math.min(16, maxAniso));   // oblique ground keeps its detail into the distance
   t.needsUpdate = true;
   return t;
 }
@@ -233,7 +239,8 @@ export class World {
 
   init(reg, tex, scene) {
     this.reg = reg;
-    this.materials = makeChunkMaterials(makeAtlas(tex));
+    const aniso = this.game.renderer && this.game.renderer.capabilities ? this.game.renderer.capabilities.getMaxAnisotropy() : 4;
+    this.materials = makeChunkMaterials(makeAtlas(tex, aniso));
     scene.add(this.group);
     const n = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
     const faces = new Uint16Array(reg.blocks.length * 6);

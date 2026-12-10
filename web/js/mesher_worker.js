@@ -263,6 +263,19 @@ function meshChunk(m) {
           list.push([6 / 16, 0, 6 / 16, 10 / 16, 0.12, 10 / 16]);
         }
         boxes(id, mt, x, y, z, lx, lz, list);
+      } else if (sh === 'campfire') {
+        // a ring of stones, two crossed logs and the fire: crossed glowing flame sheets over the embers
+        const logs = { layer: FACES[id * 6 + 2], flag: 0 };     // the logs show bark on every side and do not glow
+        boxes(id, mt, x, y, z, lx, lz, [[1 / 16, 0, 6 / 16, 15 / 16, 3 / 16, 10 / 16, logs], [6 / 16, 0, 1 / 16, 10 / 16, 3 / 16, 15 / 16, logs],
+          [3 / 16, 3 / 16, 4 / 16, 13 / 16, 5 / 16, 6 / 16, logs], [3 / 16, 3 / 16, 10 / 16, 13 / 16, 5 / 16, 12 / 16, logs]]);
+        flames(id, x, y, z, lx, lz, 0.85);
+      } else if (sh === 'signal') {
+        // a traffic light: a thin pole, and on the top segment a signal head whose face carries the lamps
+        const top = getId(x, y + 1, z) !== id;
+        const list = [[7 / 16, 0, 7 / 16, 9 / 16, top ? 0.32 : 1, 9 / 16]];
+        if (top) list.push([5 / 16, 0.32, 5 / 16, 11 / 16, 1.0, 11 / 16, { layer: FACES[id * 6 + 1], front: true }]);
+        else if (getId(x, y - 1, z) !== id) list.push([6 / 16, 0, 6 / 16, 10 / 16, 0.1, 10 / 16]);
+        boxes(id, mt, x, y, z, lx, lz, list);
       } else if (sh === 'gate' && (mt & 4)) {
         const ax = mt & 1;
         boxes(id, mt, x, y, z, lx, lz, ax ? [[6 / 16, 0, 0, 10 / 16, 1.5, 2 / 16], [6 / 16, 0, 14 / 16, 10 / 16, 1.5, 1]]
@@ -372,7 +385,12 @@ function meshChunk(m) {
         if (isDoor && (mt & 16)) layer = FACES[id * 6 + 1] !== FACES[id * 6 + 2] ? FACES[id * 6 + 1] : layer;
         if (isDoor && f <= 1) layer = FACES[id * 6 + 2];
         let tint = tintOf(id, f);
-        if (ov) { if (ov.layer !== undefined) layer = ov.layer; if (ov.flag !== undefined) tint = [255, 255, 255, ov.flag]; }
+        if (ov) {
+          if (ov.layer !== undefined) layer = ov.layer;
+          if (ov.flag !== undefined) tint = [255, 255, 255, ov.flag];
+          // the face toward the block's facing shows its front texture, glowing (signal lamps)
+          if (ov.front && FRONT[id] >= 0 && f === [2, 5, 3, 4][mt & 3]) { layer = FRONT[id]; tint = [255, 255, 255, 6]; }
+        }
         else if (T.shape[id] === 'lamp_post') tint = [255, 255, 255, 0];
         b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], layer, tint, tint[3], lights, false);
       }
@@ -419,6 +437,24 @@ function meshChunk(m) {
       const nx = Math.sign(bz - az), nz = -Math.sign(bx - ax);
       b.quad(cs, uvs, nx, 0, nz, layer, tint, tint[3], [li, li, li, li], false);
       b.quad([cs[1], cs[0], cs[3], cs[2]], [uvs[1], uvs[0], uvs[3], uvs[2]], -nx, 0, -nz, layer, tint, tint[3], [li, li, li, li], false);
+    }
+  }
+
+  // flame sheets of a fire: two crossed quads with the block's top texture, drawn at full brightness
+  function flames(id, x, y, z, lx, lz, hgt) {
+    const b = bCut;
+    const L = lightAt(x, y, z);
+    const li = [L[0] * 16, Math.max(L[1], 14) * 16, 3];
+    const layer = FACES[id * 6 + 1];
+    const tint = [255, 255, 255, 6];
+    const Y0 = y * 16 + 2, Y1 = Math.round((y + hgt) * 16);
+    for (const [p0, p1] of [[[3, 3], [13, 13]], [[3, 13], [13, 3]]]) {
+      const ax = lx * 16 + p0[0], az = lz * 16 + p0[1], bx = lx * 16 + p1[0], bz = lz * 16 + p1[1];
+      const cs = [[ax, Y0, az], [bx, Y0, bz], [bx, Y1, bz], [ax, Y1, az]];
+      const uvs = [[0, 16], [16, 16], [16, 0], [0, 0]];
+      const nx = Math.sign(bz - az), nz = -Math.sign(bx - ax);
+      b.quad(cs, uvs, nx, 0, nz, layer, tint, 6, [li, li, li, li], false);
+      b.quad([cs[1], cs[0], cs[3], cs[2]], [uvs[1], uvs[0], uvs[3], uvs[2]], -nx, 0, -nz, layer, tint, 6, [li, li, li, li], false);
     }
   }
 

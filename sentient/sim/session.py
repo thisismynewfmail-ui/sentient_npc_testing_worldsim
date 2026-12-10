@@ -69,7 +69,14 @@ def load_session(app, save_dir, progress):
     with open(os.path.join(save_dir, "map.json"), "r", encoding="utf-8") as f:
         wm = WorldMap.from_features(json.load(f))
     progress("Recalling history", 0.25)
-    hist = History.from_json(_load(os.path.join(save_dir, "history.json")), wm)
+    hd = _load(os.path.join(save_dir, "history.json"))
+    if hd is None:
+        raise RuntimeError("missing history.json in " + save_dir)
+    if int(hd.get("version", 1) or 1) >= 2:
+        from ..world.history2 import History2
+        hist = History2.from_json(hd, wm)
+    else:
+        hist = History.from_json(hd, wm)
     sess = Session(app, save_dir, meta, wm, hist, fresh=False)
     progress("Waking the world", 0.6)
     sess.restore(progress)
@@ -635,7 +642,7 @@ class Session:
                 meta |= 4
         elif shape == "slab":
             meta = 1 if (hit and hit[1] - y > 0.5 and face != 1) or face == 0 else 0
-        elif shape != "bed" and (shape in ("chair", "pew", "sofa", "station", "bench") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None):
+        elif shape != "bed" and (shape in ("chair", "pew", "sofa", "station", "bench", "signal") or B.IS_STATION[bid] or B.FURNITURE[bid] is not None):
             meta = (f + 2) & 3                      # (beds are furniture too, but two blocks long: handled below)
         elif shape in ("torch", "ladder", "sign", "painting", "banner"):
             # face: 0 bottom,1 top,2 north,3 south,4 west,5 east (three.js-free convention used by the client)
@@ -895,6 +902,15 @@ class Session:
                     return r
         if path == "perf":
             return 200, self.perf_info(), "json"
+        if path == "debug/column":
+            # terrain at a column, from the world map (no chunk needed): height, biome and what is there
+            try:
+                x, z = int(float(q.get("x", 0))), int(float(q.get("z", 0)))
+            except (TypeError, ValueError):
+                return 400, {"error": "x and z"}, "json"
+            h, biome, info = self.wm.column(x, z)
+            return 200, {"x": x, "z": z, "h": h, "biome": BIOMES[biome] if 0 <= biome < len(BIOMES) else biome,
+                         "water": info.get("water"), "site": info.get("site"), "road": info.get("road")}, "json"
         if path == "nn":
             return 200, self.nn_info(q.get("id")), "json"
         return None
@@ -932,10 +948,39 @@ class Session:
                 "gen_ms": round(1000 * self.world.gen_time / max(1, self.world.generated_count), 1),
                 "pool": self.world.pool_kind, "entities": len(self.entities.items)}
 
+    # -- hidden peoples (generation 2): their towns are off every map until someone finds them --------------------
+    def town_known(self, t):
+        if not t.get("hidden"):
+            return True
+        reg = getattr(self, "townreg", None)
+        st = reg.state.get(t["id"]) if reg else None
+        return bool(st and st.get("discovered"))
+
+    def known_towns(self):
+        return [t for t in self.towns if self.town_known(t)]
+
+    def discover_town(self, t, by="you", how=None):
+        """Mark a hidden town as found (by the player or an explorer); it joins the map and the news."""
+        if self.town_known(t):
+            return False
+        st = self.townreg.state.get(t["id"])
+        if st is None:
+            return False
+        st["discovered"] = {"by": by, "day": self.clock.day, "year": self.clock.year}
+        self.__dict__.pop("_map_png", None)
+        civ = self.hist.civ(t.get("civ"))
+        if civ is not None:
+            civ["discovered"] = True
+        people = civ["name"] if civ else "a people no one knew"
+        self.director.post("%s found %s, a hidden town of %s%s!" % ("You have" if by == "you" else by + " has", t["name"], people,
+                                                                       (" - " + how) if how else ""), "discovery", t["id"])
+        self.app.broadcast({"t": "map_dirty"})
+        return True
+
     def map_png(self):
         if not hasattr(self, "_map_png"):
             grid = self.wm.grid
-            towns = [{"x": t["x"], "z": t["z"], "type": t["type"], "destroyed": t["destroyed"]} for t in self.towns]
+            towns = [{"x": t["x"], "z": t["z"], "type": t["type"], "destroyed": t["destroyed"]} for t in self.known_towns()]
             self._map_png = map_png_bytes(grid, towns) if grid else b""
         return self._map_png
 
@@ -943,12 +988,12 @@ class Session:
         return {"size": self.wm.size, "towns": [{"id": t["id"], "name": t["name"], "x": t["x"], "z": t["z"], "type": t["type"],
                                                  "culture": t["culture"], "civ": t["civ"], "destroyed": t["destroyed"], "r": t["r"],
                                                  "pop": len(self.npcs.by_town.get(t["id"], [])) if hasattr(self, "npcs") else 0}
-                                                for t in self.towns],
+                                                for t in self.known_towns()],
                 "roads": [{"pts": r["pts"], "mat": r["mat"]} for r in self.wm.roads],
                 "rivers": [{"pts": r["pts"], "w": r["w"]} for r in self.wm.rivers],
                 "civs": [{"id": c["id"], "name": c["name"], "color": c["color"], "culture": c["culture"], "fallen": c.get("fallen")}
-                         for c in self.hist.civs],
-                "player": self.player.pos}
+                         for c in self.hist.civs if not c.get("hidden") or c.get("discovered")],
+                "player": self.player.pos, "spawn": self.player.spawn}
 
     def npc_detail(self, nid):
         return self.npcs.detail(nid) if hasattr(self, "npcs") else {"error": "no npcs"}
@@ -994,7 +1039,9 @@ def block_drops(bid, meta, tile, tool, rng):
         r = rng.random()
         if r < 0.08:
             kind = name.split("_", 1)[1]
-            sap = "sapling_" + (kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark") else "oak")
+            kind = {"golden": "maple", "blossom": "cherry", "autumn": "oak"}.get(kind, kind)
+            sap = "sapling_" + (kind if kind in ("oak", "birch", "pine", "jungle", "acacia", "dark", "maple", "cherry", "spruce", "palm",
+                                                 "willow", "redwood") else "oak")
             out.append(I.make(sap, 1, g=None))
         elif r < 0.25:
             out.append(I.make("stick", 1))

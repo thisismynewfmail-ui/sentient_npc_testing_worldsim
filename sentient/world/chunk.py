@@ -30,7 +30,7 @@ def idx(lx, y, lz):
 
 class Chunk:
     __slots__ = ("cx", "cz", "ids", "meta", "tiles", "heightmap", "version", "dirty", "generated", "spawns", "structures",
-                 "touched")
+                 "touched", "biomes")
 
     def __init__(self, cx, cz):
         self.cx = cx
@@ -45,6 +45,7 @@ class Chunk:
         self.spawns = []         # creature spawn records produced by the generator (consumed once)
         self.structures = []     # structure ids overlapping this chunk (towns plots, wild structures)
         self.touched = False     # modified by players/NPCs (must be saved)
+        self.biomes = None       # bytes(256): biome id per column, index (lx << 4) | lz (None until known)
 
     # -- access ----------------------------------------------------------
     def get(self, lx, y, lz):
@@ -140,11 +141,17 @@ class Chunk:
                 tiles[str(i)] = {"type": ty, "station": t.get("station"), "tier": t.get("tier", 1), "owner": t.get("owner_name")}
         tj = json.dumps(tiles, separators=(",", ":")).encode("utf-8")
         head = struct.pack("<4siiII", b"SWC1", self.cx, self.cz, self.version & 0xffffffff, len(tj))
-        return head + self._ids_bytes() + bytes(self.meta) + tj
+        out = head + self._ids_bytes() + bytes(self.meta) + tj
+        if self.biomes is not None and len(self.biomes) == CS * CS:
+            out += b"BIOM" + bytes(self.biomes)     # trailer: the climate of every column (older clients ignore it)
+        return out
 
     def to_save(self):
         tiles = {str(i): t for i, t in self.tiles.items()}
-        tj = json.dumps({"tiles": tiles, "touched": self.touched}, separators=(",", ":")).encode("utf-8")
+        extra = {"tiles": tiles, "touched": self.touched}
+        if self.biomes is not None:
+            extra["bio"] = bytes(self.biomes).hex()
+        tj = json.dumps(extra, separators=(",", ":")).encode("utf-8")
         raw = struct.pack("<4siiI", b"SWS1", self.cx, self.cz, len(tj)) + self._ids_bytes() + bytes(self.meta) + tj
         return zlib.compress(raw, 6)
 
@@ -167,18 +174,25 @@ class Chunk:
         extra = json.loads(raw[off:off + tl].decode("utf-8"))
         c.tiles = {int(k): v for k, v in extra.get("tiles", {}).items()}
         c.touched = extra.get("touched", True)
+        if extra.get("bio"):
+            try:
+                c.biomes = bytes.fromhex(extra["bio"])
+            except ValueError:
+                c.biomes = None
         c.generated = True
         c.recompute_heightmap()
         return c
 
     def to_worker(self):
         """Compact pickle-friendly tuple (used to move chunks between processes)."""
-        return (self.cx, self.cz, self.ids.tobytes(), bytes(self.meta), self.tiles, self.spawns, self.structures)
+        return (self.cx, self.cz, self.ids.tobytes(), bytes(self.meta), self.tiles, self.spawns, self.structures,
+                bytes(self.biomes) if self.biomes is not None else None)
 
     @classmethod
     def from_worker(cls, t):
-        cx, cz, ib, mb, tiles, spawns, structures = t
+        cx, cz, ib, mb, tiles, spawns, structures = t[:7]
         c = cls(cx, cz)
+        c.biomes = t[7] if len(t) > 7 else None
         c.ids = array("H")
         c.ids.frombytes(ib)
         c.meta = bytearray(mb)
