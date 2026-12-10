@@ -114,17 +114,25 @@ export class Entities {
     const offs = this.offs;
     offs.push([now, now - st]);
     while (offs.length > 2 && (now - offs[0][0] > CLOCK_WIN || offs.length > 150)) offs.shift();
-    // the rate: the slope of that lower edge, from the fastest delivery of the older and of the newer half of the
-    // window (each half a few seconds apart, so a late packet or two cannot tilt it)
-    const t0 = offs[0][0];
-    if (now - t0 > 3) {
-      const mid = (t0 + now) / 2;
-      let a = null, b = null;
+    // the rate: the slope of that lower edge - the fastest delivery of each second of the window, and the middle one
+    // of the slopes from each such second to the next. A late packet or two cannot tilt it, and nor can a step: the
+    // server's game thread held up for a second or more (a long save, a fast-travel arrival) loses that time for good,
+    // the edge jumps up once, and taken over the whole window that jump read as a server running at half speed - the
+    // people on screen walked in slow motion for seconds afterwards.
+    if (now - offs[0][0] > 3) {
+      const bins = [];
       for (const o of offs) {
-        if (o[0] < mid) { if (!a || o[1] < a[1]) a = o; } else if (!b || o[1] < b[1]) b = o;
+        const k = Math.floor((now - o[0]) / 1.0);
+        if (!bins[k] || o[1] < bins[k][1]) bins[k] = o;
       }
-      if (a && b && b[0] - a[0] > 2) {
-        const d = clamp((b[1] - a[1]) / (b[0] - a[0]), 1 - RATE_MAX, 1 - RATE_MIN);
+      const sl = [];
+      for (let k = bins.length - 1; k > 0; k--) {
+        const a = bins[k], b = bins[k - 1];
+        if (a && b && b[0] - a[0] > 0.5) sl.push((b[1] - a[1]) / (b[0] - a[0]));
+      }
+      if (sl.length >= 3) {
+        sl.sort((x, y) => x - y);
+        const d = clamp(sl.length % 2 ? sl[sl.length >> 1] : (sl[sl.length / 2 - 1] + sl[sl.length / 2]) / 2, 1 - RATE_MAX, 1 - RATE_MIN);
         this.drift += (d - this.drift) * 0.15;
       }
     }
@@ -141,8 +149,11 @@ export class Entities {
     }
     if (this.clockOff === undefined) this.clockOff = lo;
     else {
+      // (late deliveries raise it only slowly - unless every delivery of the last moments came that late: then the
+      // server's time stepped back (a stall, see above) and the clock goes with it at once, instead of running ahead
+      // of the snapshots, everyone pushed on and stopped, for a second or two)
       const cur = this.clockOff + drift * (now - this.clockAt);
-      this.clockOff = cur + (lo - cur) * (lo < cur ? 0.5 : 0.12);
+      this.clockOff = cur + (lo - cur) * (lo < cur ? 0.5 : lo - cur > 0.3 ? 1 : 0.12);
     }
     this.clockAt = now;
     // jitter buffer: cover ~90% of late deliveries (a busy browser or network delivers packets in clumps); one
