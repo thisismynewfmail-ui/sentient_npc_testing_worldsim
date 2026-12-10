@@ -20,11 +20,38 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 ## Smooth movement (`entities.js`)
 
 Snapshots arrive at 10 Hz carrying the server's `tick`. Positions are stamped with server time
-(`tick * 0.05`), not arrival time. A render clock runs a little behind the newest server time; the margin is a
+(`tick * 0.05`), not arrival time. A render clock (`rt`) runs a little behind the newest server time; the margin is a
 jitter buffer that grows with how unevenly packets arrive (0.12-0.4 s) and the clock speeds up or slows
-down gently to hold it. Between snapshots positions are interpolated; past the newest one they continue along
-the last step for at most 0.12 s, then hold. Gait speed comes from real ground speed, so a person never walks
-on the spot. Teleports (more than 4 m in one step) snap.
+down gently to hold it.
+
+* **The server's rate.** The server's game time does not always run at real speed: with many people about (or on a
+  slower machine) its ticks take longer than 50 ms and the game runs at, say, 85%. `_clock` learns that rate as well
+  as the offset, from the fastest deliveries: local time minus server time has a lower edge that is a straight line,
+  and its slope (from the fastest delivery of the older and of the newer half of the last 6 s) is how much slower the
+  server runs (`drift`, `rate = 1 - drift`, kept within 0.4-1.1); the edge's height is the fastest delivery of the last
+  second carried forward along it. `serverNow(now)` is the server time the
+  freshest delivery would carry now, and `_tickClock` advances `rt` at that rate. (It used to advance at real speed:
+  with the server at 85-87% it ran into the extrapolation cap and sat there - 46-82% of frames - so everyone was pushed
+  ahead, frozen until the next packet, then hurried on: stop-and-go, legs still.)
+* **The clock step.** Each frame `rt` moves on by the frame's real time times the rate, plus a share
+  (`1 - e^(-2.5 dt)`) of the way to its target, both taken at this moment and kept within 0.6-1.6x the rate. (The error
+  used to be measured against where the clock was a frame ago: after a long frame - a busy browser - it overshot by
+  a lot and then crawled, a swing in everyone's speed.) Past the newest snapshot (a late one) it slows down into the
+  cap (`EXTRAP`, 0.2 s) rather than run into it and stop dead.
+* **Between and past snapshots.** People and animals are interpolated along straight steps; past the newest snapshot
+  they carry on along the last step (at most `EXTRAP`). When a new snapshot says something else about a moment
+  already drawn (it came late and the entity was carried on past it), the difference is not jumped at once but blended
+  out over 0.08 s (`_place`, `corr`): nobody snaps sideways or back. Teleports (more than 4 m in one step) snap.
+* **The gait follows what is drawn.** `e.speed` - what drives the walk and run cycle (`person.js`: moving above 0.25 m/s,
+  running above 3.2) - is the ground speed actually drawn this frame, smoothed over 0.12 s. Legs move when, and as fast
+  as, the body does: nobody slides along with still legs, nobody walks on the spot. (It used to come from the
+  snapshot step speed, which read 0 at the extrapolation cap while the body still jumped on.) A person far off (over
+  36 m) or out of view (not within 4 m) is posed only every third or fourth frame - with all the time gone since they
+  were last posed, so their walk cycle keeps pace with their body.
+* **Models a few per frame.** A new person's model (and a rebuild for a changed look, the Skinnier option, an animal's
+  winter coat) is built in the frame loop (`_modelFor`), nearest first, until 8 ms of the frame are spent (at least one
+  a frame); until then a person whose look changed keeps the old body. (Thirty looks arrive in one `npc_app` answer;
+  building them all there and then made 40-50 ms frames.)
 
 ## People (`person.js`, `skin.js`, `face.js`)
 
@@ -224,6 +251,25 @@ free can't keep it drawn, nor stop the next ones going), and a `pickup` message 
 picked by the crosshair (`Entities.pick` skips them): they are walked over, never clicked, and must not stand between
 you and the block you are aiming at. With no room in the pack an item stays where it is and the server says the pack
 is full (at most every 30 s); part of a stack that fits is taken and the inventory is sent.
+
+A thrown or dropped thing moves smoothly (`Entities._itemAt`): between snapshots along a monotone cubic curve per axis
+through them (Fritsch-Carlson slopes: the curve never rises while the snapshots fall and never steps back while they
+go forward; at the top of a throw the slope is zero; where it lands it comes in at its falling speed and leaves at
+rest); past the newest snapshot it flies on along its arc under gravity (22, as the server) down to the ground (the
+blocks it would land on: `sentient/sim/entities.py _solid`) for at most 0.3 s. (Straight 10 Hz steps, a height held
+while extrapolating and a snap back at the next snapshot made items shudder down.) An item is not shown before the
+render clock reaches its first snapshot: something thrown by someone else used to hang where it left their hand for
+the length of the jitter buffer, then fall.
+
+Q (or Shift+Q) does not wait for the server: `player.js` calls `Entities.predictDrop`, and the item leaves the hand at
+once, flying the way the server will throw it (`session.py _throw`: from the hand, 4.5 m/s forward and 2.5 up) in the
+server's own 50 ms steps (`ItemSim`, a copy of `ItemEntity.step` landing on top of the block it falls into), drawn
+between its last two steps. When the server's item turns up in a snapshot (the same kind, first seen within 2.5 m of
+where the throw started, within 2 s) it takes over the prediction's place: it is drawn on the predicted flight until
+both have come to rest - the server's on the delayed render clock - then slides over to the server's place in 0.2 s
+(the server's is the truth: pickup, NPCs seeing it). A prediction nobody claims (nothing was dropped after all) goes
+after 1.5 s. (Before, the item appeared 0.3-0.6 s after the key - the jitter buffer plus the round trip - hanging at
+the hand before it fell.)
 
 Messages the browser cannot parse are logged (`Link`, at most every 10 s) - the server never sends a bare NaN or
 Infinity (`net/websocket.py dumps` writes them as null): a lost `ents` snapshot would leave every person, animal and
