@@ -110,7 +110,13 @@ towns to death (and the player in the street). Now (`CreatureManager.town_near`,
   its edge (radius x 1.1) plus half its home range: `_clear_home` moves the home out, away from the town onto dry land
   of no other town, when the chunk's animals are taken, when a group wanders in (`new_herd`), and for packs an older
   save keeps in a town (when they unfold); with nowhere to go the group is not made. Its walks, dens and drinking
-  places stay out of the town and its margin too (`_pick_goal`, `_find_cover`, `_find_water`).
+  places stay out of the town and its margin too (`_pick_goal`, `_find_cover`, `_find_water`). Wild animals that go
+  for whoever comes near them (`fight` "territorial": bees, bears, crabs, scorpions, crocodiles, ember lizards) are
+  kept out the same way with a narrower margin, `TERRITORY_MARGIN` (8) plus half their range (`keep_margin` gives
+  each species its margin): a meadow town's wild bee colony is homed out past its edge - and an older save's colony in
+  the street moves out when it first unfolds.
+* **Charges.** A territorial animal never warns or charges a person standing in a town (or within `TOWN_EDGE` of
+  it): only someone who strikes it is gone for, as anywhere.
 * **Hunts.** No wild animal starts a hunt on a person in a town (or within `TOWN_EDGE` of its edge), and a hunt is
   broken off when the quarry gets into one - unless the pack was provoked there (struck by someone in the town: it
   goes after them for a little while). Packs in a town `retreat`.

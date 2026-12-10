@@ -14,8 +14,9 @@ ones move every fourth tick and sense rarely; whole groups beyond FOLD_R are fol
 and unfold again within LIVE_R.  A spatial grid (GRID blocks to a cell) answers "who is near" for animals and NPCs.
 
 Towns are where people are safe: a pack of hostile animals (rad hounds, scavenger rats) never makes its home in a town
-or the open land kept round it (TOWN_MARGIN; `_clear_home` moves it out when its land is stocked), and no wild animal
-hunts a person into a town (see sentient/sim/wildlife.py).  Raids are the exception the world director announces: their
+or the open land kept round it (TOWN_MARGIN; `_clear_home` moves it out when its land is stocked), nor does a wild
+animal that goes for whoever comes near it (bees, a bear, crabs, scorpions, crocodiles: TERRITORY_MARGIN), and no wild
+animal hunts or charges a person in a town (see sentient/sim/wildlife.py).  Raids are the exception the world director announces: their
 creatures (`raids`) come for one town, for a while, and withdraw before it is lost (`raid_over`).
 
 Saving: creatures.json holds the regions (which chunks' animals were taken, capacities, places), every group (with
@@ -54,6 +55,7 @@ UNFOLD_PER_PASS = 4    # groups unfolded per pass (twice a second): a burst of n
 GRID = 32              # spatial grid cell (blocks)
 SAVE_FILE = "creatures.json"
 TOWN_MARGIN = 24.0     # open land kept between a town's edge (its radius x 1.1) and the dens and wanderings of hostile packs
+TERRITORY_MARGIN = 8.0  # ... and the homes and wanderings of wild animals that go for whoever comes near (bees, a bear)
 TOWN_EDGE = 6.0        # past a town's edge by this much a hunt for a person is broken off (people are safe in town)
 RAID_TIME = 110.0      # seconds of play a raid's creatures keep at a town before they withdraw (about two game hours)
 RAID_TOLL = 0.1        # ... or once it has cost the town this share of its people (at least one): a raid never wipes a town out
@@ -252,6 +254,7 @@ class Creature:
 class CreatureManager:
     NIGHT_KINDS = NIGHT_KINDS
     TOWN_MARGIN = TOWN_MARGIN
+    TERRITORY_MARGIN = TERRITORY_MARGIN
     TOWN_EDGE = TOWN_EDGE
 
     def __init__(self, session):
@@ -398,15 +401,30 @@ class CreatureManager:
         """Is pos in a town (or right at its edge)?  No wild animal hunts a person there."""
         return self.town_near(pos[0], pos[2], TOWN_EDGE) is not None
 
+    @staticmethod
+    def keep_margin(spec):
+        """How far past a town's edge a wild species keeps its home, walks, resting and drinking places - None: it may
+        live anywhere.  Hostile packs keep TOWN_MARGIN; animals that go for whoever comes near them (territorial: bees, a
+        bear, crabs, scorpions, crocodiles) TERRITORY_MARGIN."""
+        if spec is None or not spec.get("wild"):
+            return None
+        if spec["fight"] == "hostile":
+            return TOWN_MARGIN
+        if spec["fight"] == "territorial":
+            return TERRITORY_MARGIN
+        return None
+
     def _clear_home(self, h):
-        """Hostile packs (rad hounds, scavenger rats) keep away from where people live: a home in a town, or within
-        TOWN_MARGIN and half the pack's home range of one, is moved out past that - straight away from the town, or a
-        little round it, onto dry land near no other town.  Returns () when the home was clear already, the
-        (dx, dy, dz) it was moved by, or None when there is nowhere near for it."""
+        """Hostile packs (rad hounds, scavenger rats) and territorial animals (bees, a bear...) keep away from where people
+        live: a home in a town, or within the species' margin (keep_margin) and half the group's home range of one, is
+        moved out past that - straight away from the town, or a little round it, onto dry land near no other town.
+        Returns () when the home was clear already, the (dx, dy, dz) it was moved by, or None when there is nowhere near
+        for it."""
         spec = h.spec
-        if spec is None or spec["fight"] != "hostile" or not spec["wild"]:
+        margin = self.keep_margin(spec)
+        if margin is None:
             return ()
-        clear = TOWN_MARGIN + h.range * 0.5
+        clear = margin + h.range * 0.5
         t = self.town_near(h.home[0], h.home[2], clear)
         if t is None:
             return ()

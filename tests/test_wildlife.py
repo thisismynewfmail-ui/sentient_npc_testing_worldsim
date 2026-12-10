@@ -129,6 +129,14 @@ def dig(s, x0, z0, x1, z1, y_top, depth, fill=0):
             w.nav_invalidate_chunk(cx, cz)
 
 
+def clear_people(s, x, z, r=60.0):
+    """Send anyone in the world near (x, z) back to their life in the background (an expedition passing the arena,
+    someone the test brought out): a trial with the test's own animals is not disturbed by people they would flee."""
+    for nid, o in list(s.npcs.active.items()):
+        if math.hypot(o.pos[0] - x, o.pos[2] - z) < r:
+            s.npcs.release(nid)
+
+
 def clear_wild(cr, x, z, r):
     """Take every wild animal and group near (x, z) away (the test sets down its own)."""
     for h in list(cr.eco.groups.values()):
@@ -351,7 +359,8 @@ def main():
             hh = herd(cr, "deer", (ax + 0.5, y0 + 1, az + 0.5), 4, thirst=0.0)
             run(s, cr, 3)
             cx, cz = centroid(members(cr, hh))
-            if npc.id not in s.npcs.active:          # released while the player was away: bring them out here
+            brought = npc.id not in s.npcs.active
+            if brought:                              # released while the player was away: bring them out here
                 npc = s.npcs.activate(npc.id, at=[cx + 30.0, y0 + 1.0, cz]) or npc
                 s.npcs.active[npc.id] = npc
             home_pos = list(npc.pos)
@@ -376,7 +385,10 @@ def main():
             src = hh.alarm["src"] if hh.alarm else None
             o = cr.items.get(src)
             check(src == npc.id, "and know whom they run from (%s%s, %s)" % (src, " a " + o.species if o else "", hh.alarm and hh.alarm.get("kind")))
-            npc.pos = home_pos
+            if brought:
+                s.npcs.release(npc.id)               # (back to their own life: nobody is left standing in the arena)
+            else:
+                npc.pos = home_pos
             remove(cr, hh)
         else:
             check(False, "an NPC to walk up to a herd")
@@ -496,6 +508,7 @@ def main():
         remove(cr, thirsty)
 
         # ---- far from the player a one-block step is no wall (moved every fourth tick, they still hop it) ---------------
+        clear_people(s, ax, az)
         grass, dirt = B.bid("grass"), B.bid("dirt")
         dig(s, ax + 26, az - 8, ax + 44, az + 9, y0 + 1, 1, grass)          # a bank one block high, east of the pit
         set_hour(s, 9.0)
@@ -593,6 +606,7 @@ def main():
         remove(cr, hurt_h)
 
         # ---- a hunt given up stays given up for a while (hunt_cd), even with a person still in reach -----------------------
+        clear_people(s, ax, az)                                               # (the player is the only person about)
         stone = B.bid("stone")
         dig(s, ax + 29, az - 33, ax + 36, az - 26, y0 + 3, 3, stone)          # the player on a pillar, out of reach
         p.pos = [ax + 32.5, y0 + 4.0, az - 29.5]
@@ -601,6 +615,9 @@ def main():
         night_t = cr.night_timer
         cr.night_timer = -1e9                                                 # (no things of the night in the way)
         pack2 = herd(cr, "wolf", (ax + 24.5, y0 + 1, az - 29.5), 3, hunger=0.95, thirst=0.0)
+        # (the hunt begins at once: whether a hungry pack starts one is checked above - here, what happens once it gives up;
+        # left to itself the pack sometimes first shies away from the player and never starts within the trial)
+        pack2.mode, pack2.quarry, pack2.phase, pack2.hunt_start = "hunt", p.id, "chase", cr.rt
         ends, early = [], []
         last = [pack2.mode]
 
