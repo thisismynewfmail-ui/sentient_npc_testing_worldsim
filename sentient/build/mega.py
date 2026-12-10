@@ -79,7 +79,7 @@ class MegaBase(Furnisher, Interiors):
         self.cult = spec.get("culture", "hearth")
         self.tier = max(0, min(4, int(spec.get("tier", 2))))
         self.tech = spec.get("tech", 0.5)
-        self.p = palette(self.cult, self.tier, spec.get("variant", 0), self.tech)
+        self.p = palette(self.cult, self.tier, spec.get("variant", 0), self.tech, spec.get("era"))
         for k, v in (spec.get("overrides") or {}).items():
             self.p[k] = v
         self.w = int(spec.get("w", 15))
@@ -1996,7 +1996,9 @@ class OpenBuilder(MegaBase):
         for (tx, tz, f) in ((1, 1, S_), (w - 6, 1, S_), (1, d - 6, N_), (w - 6, d - 6, N_)):
             if tx < 0 or tz < 0:
                 continue
-            mat = rng.choice([B.WOOL["brown"], B.WOOL["gray"], B.WOOL["black"], b("rusted_iron")])
+            old_age = self.spec.get("era") in ("ancient", "medieval", "renaissance")
+            mat = rng.choice([B.WOOL["brown"], B.WOOL["gray"], B.WOOL["black"], b("rusted_iron")] if not old_age else
+                             [B.WOOL["brown"], B.WOOL["white"], B.WOOL["brown"], B.WOOL["gray"]])
             # 5x5 tent: A-frame along x
             for i in range(3):
                 for x in range(tx, tx + 5):
@@ -2028,10 +2030,14 @@ class OpenBuilder(MegaBase):
             if bp.get(x, 1, z) in (None, 0):
                 bp.set(x, 1, z, b("crate"))
                 bp.anchor("storage", x, 1, z, block=b("crate"), stand=(x, 1, z - 1 if oz == 0 else z + 1))
+        old_age = self.spec.get("era") in ("ancient", "medieval", "renaissance")
         for x in range(w):
             for z in (0, d - 1):
                 if rng.random() < 0.6:
-                    bp.set(x, 1, z, b("scrap_heap") if rng.random() < 0.5 else b("iron_bars"))
+                    if old_age:
+                        bp.set(x, 1, z, B.FENCE["oak"] if rng.random() < 0.7 else b("barrel"))
+                    else:
+                        bp.set(x, 1, z, b("scrap_heap") if rng.random() < 0.5 else b("iron_bars"))
         bp.room("camp", 0, 0, w - 1, d - 1, 1, "public", floor=0)
         return self.finish(floors=1, top=4, door=(tents[0][0] + 4, 1, tents[0][1] + 2) if tents else (cx, 1, 0), storey_h=4)
 

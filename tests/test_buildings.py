@@ -2,6 +2,7 @@
 
     python tests/test_buildings.py              (a minute or two; world seed 1234, 4096-block map)
     python tests/test_buildings.py 777 2048     (another seed and map size)
+    python tests/test_buildings.py 777 2048 '{"era": "future", "terrain": "canyonlands"}'   (world options)
 
 A world is generated with its history, the city engine plans every town (districts, streets, plots) and
 every plot is built by the house engine or the megastructure engine.  Each intact building is then walked
@@ -64,8 +65,12 @@ def main():
 
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1234
     size = int(sys.argv[2]) if len(sys.argv) > 2 else 4096
+    opts = None
+    if len(sys.argv) > 3:
+        import json
+        opts = json.loads(sys.argv[3])
     t0 = time.time()
-    wm, hist, _ = create_world(seed, size)
+    wm, hist, _ = create_world(seed, size, options=opts)
     towns = hist.towns
     print("world %d (%d blocks): %d towns, %d ruined, generated in %.1fs" % (
         seed, size, len(towns), sum(1 for t in towns if t["destroyed"]), time.time() - t0))

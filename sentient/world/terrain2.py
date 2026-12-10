@@ -188,6 +188,29 @@ class GenContext(T1.GenContext):
         self.n_patch = Perlin(hash64(seed, "v2patch"))
         self.n_patch2 = Perlin(hash64(seed, "v2patch2"))
         self.poi_by_region = None
+        # worlds with land options (sentient/world/landforms.py): glaciers, craters, sea ice, banded canyon walls and the
+        # rock formations (arches, hoodoos, sea stacks) - None for every other world, which is generated as before
+        self.P = getattr(self.wm, "P", None)
+        self._town_idx = None
+        self.forms = OrderedDict()
+        self.ruins = float((getattr(self.wm, "opts", None) or {}).get("ruins", 1.0))
+
+
+def _town_near(ctx, x, z):
+    if ctx._town_idx is None:
+        idx = {}
+        for t in ctx.towns:
+            idx.setdefault((int(t["x"]) // 256, int(t["z"]) // 256), []).append(t)
+        ctx._town_idx = idx
+    bx, bz = int(x) // 256, int(z) // 256
+    out = []
+    for ox in (-1, 0, 1):
+        for oz in (-1, 0, 1):
+            out.extend(ctx._town_idx.get((bx + ox, bz + oz), ()))
+    return out
+
+
+GenContext.town_near = _town_near
 
 
 def _choose(rng, table):
@@ -420,6 +443,7 @@ def _ores(ctx, ch, cx, cz, biome_n):
 def generate(ctx, cx, cz):
     wm = ctx.wm
     seed = ctx.seed
+    P = ctx.P
     ch = Chunk(cx, cz)
     x0, z0 = cx * CS, cz * CS
     cols = {}
@@ -489,6 +513,8 @@ def generate(ctx, cx, cz):
                     surf = GRAVEL if pb > patch_thr(0.3) else STONE
                 elif h < 78:
                     surf, sub, depth = GRASS, DIRT, 2
+            if P is not None and P["strata"] and wl is None and bname in ("desert", "savanna", "highlands") and h > SEA + 3:
+                banded = True                        # the canyon country: every wall shows its coloured layers
             # steep ground: the soil slips off and rock shows (grass stays on the rim of gentler drops)
             if drop >= 3 and wl is None and not banded:
                 if bname in ("beach", "tropical_beach", "desert"):
@@ -533,6 +559,20 @@ def generate(ctx, cx, cz):
             else:
                 ch.fill_column(lx, lz, top_rock + 1, h - 1, sub)
             ch.fill_column(lx, lz, h, h, surf)
+            if P is not None and info:
+                ice = info.get("ice")
+                if ice:
+                    # an ice sheet or a glacier: packed ice over the rock, snow lying on it in drifts
+                    ch.fill_column(lx, lz, max(2, h - ice + 1), h, PACKED_ICE)
+                    if pa > patch_thr(0.55):
+                        ch.set(lx, h, lz, SNOW_BLOCK)
+                    elif pb > patch_thr(0.12):
+                        ch.set(lx, h, lz, ICE)
+                lava = info.get("lava")
+                if lava is not None and lava > h:
+                    # a crater's lava lake, on a floor of obsidian and basalt
+                    ch.fill_column(lx, lz, max(2, h - 2), h, OBSIDIAN if hash01(seed, x, z, "obs") < 0.6 else BASALT)
+                    ch.fill_column(lx, lz, h + 1, min(H - 3, lava), LAVA)
             # water: rivers and lakes at their own level; a waterfall curtain pours down from the lip above
             fall = info.get("fall") if info else None
             if wl is not None and wl > h:
@@ -541,6 +581,11 @@ def generate(ctx, cx, cz):
                     ch.fill_column(lx, lz, wl + 1, min(H - 2, fall), WATER_B)
                 elif bname in FREEZING or (bname in ("taiga", "mountains") and wl > 62):
                     ch.fill_column(lx, lz, wl, wl, ICE)
+                elif P is not None and info and info.get("sea_ice"):
+                    # a frozen sea: pack ice with floes of packed ice and snow on them
+                    ch.set(lx, wl, lz, PACKED_ICE if pb > patch_thr(0.2) else ICE)
+                    if pa > patch_thr(0.25) and wl + 1 < H - 2:
+                        ch.set(lx, wl + 1, lz, SNOW_LAYER, 1)
             elif bname == "volcanic" and drop <= 1 and ctx.n_lava.noise2(x / 22.0, z / 22.0) > 0.42:
                 # a pool of lava in a hollow of the ash fields, rimmed with obsidian
                 ch.fill_column(lx, lz, h - 1, h, LAVA)
@@ -573,6 +618,8 @@ def generate(ctx, cx, cz):
     _towns(ctx, ch, x0, z0)
     _pois(ctx, ch, x0, z0)
     _wild(ctx, ch, x0, z0)
+    if ctx.P is not None and (ctx.P["arches"] or ctx.P["hoodoos"] or ctx.P["stacks"]):
+        _formations(ctx, ch, x0, z0)
     _snow(ctx, ch, x0, z0, biome_n, water_lv)
     _spawns(ctx, ch, x0, z0, surf_y, water_lv, biome_n, town_col)
     ch.recompute_heightmap()
@@ -980,7 +1027,8 @@ def _wild_structures(ctx, rx, rz):
     wm = ctx.wm
     out = []
     pois = getattr(wm, "pois", ()) or ()
-    for k in range(4):
+    rf = ctx.ruins                                   # world option: fewer or more ruins (1: as before)
+    for k in range(4 if rf == 1.0 else max(1, int(round(4 * (0.4 + 0.6 * rf))))):
         x = rx * 256 + rng.randint(24, 232)
         z = rz * 256 + rng.randint(24, 232)
         if not (32 < x < wm.size - 32 and 32 < z < wm.size - 32):
@@ -999,6 +1047,8 @@ def _wild_structures(ctx, rx, rz):
         if max(hs) - min(hs) > 3:
             continue
         roll = rng.random()
+        if rf != 1.0 and rf < 1.0 and roll >= 0.25 and rng.random() > rf:
+            continue                                 # (few ruins: most crumbling places are gone)
         if bname == "wasteland" or (roll < 0.25 and bname in ("savanna", "desert", "plains", "mountains", "badlands", "highlands")):
             kind = "camp"
         elif roll < 0.5:
@@ -1064,6 +1114,145 @@ def _wild(ctx, ch, x0, z0):
                 if x0 <= st["x"] <= x1 and z0 <= st["z"] <= z1:
                     ch.structures.append(st["id"])
                     ch.spawns.append({"type": "structure", "kind": st["kind"], "x": st["x"], "y": st["y"] + 1, "z": st["z"], "id": st["id"]})
+
+
+# ================================================================================================ rock formations
+FORM_REGION = 128
+
+
+def _region_forms(ctx, rx, rz):
+    """Natural arches, clusters of hoodoos and sea stacks in one 128-block region (worlds with land options only)."""
+    key = (rx, rz)
+    out = ctx.forms.get(key)
+    if out is not None:
+        ctx.forms.move_to_end(key)
+        return out
+    P = ctx.P
+    wm = ctx.wm
+    rng = random.Random(hash64(ctx.seed, "forms2", rx, rz))
+    out = []
+    pois = getattr(wm, "pois", ()) or ()
+    for k in range(3):
+        roll = rng.random()
+        x = rx * FORM_REGION + rng.randint(14, FORM_REGION - 14)
+        z = rz * FORM_REGION + rng.randint(14, FORM_REGION - 14)
+        if not (40 < x < wm.size - 40 and 40 < z < wm.size - 40):
+            continue
+        h, biome, info = wm.column(x, z)
+        if info and any(info.get(q) is not None for q in ("site", "road", "lava", "ice")):
+            continue
+        if any((t["x"] - x) ** 2 + (t["z"] - z) ** 2 < (t["r"] * 1.5 + 24) ** 2 for t in ctx.town_near(x, z)):
+            continue
+        if any((p["x"] - x) ** 2 + (p["z"] - z) ** 2 < 48 ** 2 for p in pois if abs(p["x"] - x) < 60 and abs(p["z"] - z) < 60):
+            continue
+        bname = BIOMES[biome]
+        water = info.get("water") if info else None
+        f = None
+        if P["arches"] and water is None and h > WATER + 2 and bname in ("badlands", "desert", "savanna", "highlands") and roll < 0.3 * P["arches"]:
+            a = rng.random() * math.pi
+            span = rng.randint(10, 18)
+            dx, dz = math.cos(a), math.sin(a)
+            ha = wm.column(x - dx * span * 0.5, z - dz * span * 0.5)
+            hb = wm.column(x + dx * span * 0.5, z + dz * span * 0.5)
+            if any(c[2] and (c[2].get("water") is not None or c[2].get("site") is not None or c[2].get("road") is not None) for c in (ha, hb)):
+                continue
+            y0 = min(ha[0], hb[0], h)
+            if max(ha[0], hb[0], h) - y0 > 6:
+                continue
+            f = {"kind": "arch", "x": x, "z": z, "y": y0, "a": a, "span": span, "rise": rng.randint(7, 12), "thick": rng.randint(2, 3),
+                 "w": rng.randint(2, 4), "off": rng.randint(0, 11)}
+        elif P["hoodoos"] and water is None and h > WATER + 2 and bname in ("badlands", "desert") and roll < 0.75:
+            pillars = []
+            for _ in range(rng.randint(3, 7)):
+                px, pz = x + rng.randint(-7, 7), z + rng.randint(-7, 7)
+                c = wm.column(px, pz)
+                if c[2] and (c[2].get("water") is not None or c[2].get("site") is not None or c[2].get("road") is not None):
+                    continue
+                pillars.append((px, pz, c[0], rng.uniform(0.7, 1.5), rng.randint(4, 10)))
+            if pillars:
+                f = {"kind": "hoodoos", "x": x, "z": z, "pillars": pillars, "off": rng.randint(0, 11)}
+        elif P["stacks"] and water is None and WATER - 9 < h < WATER - 1 and roll < 0.6 * P["stacks"]:
+            f = {"kind": "stack", "x": x, "z": z, "y": h, "r": rng.uniform(1.6, 3.6), "top": WATER + rng.randint(5, 15),
+                 "seed": rng.randint(0, 10 ** 6), "biome": bname}
+        if f is not None:
+            out.append(f)
+    ctx.forms[key] = out
+    if len(ctx.forms) > 400:
+        ctx.forms.popitem(last=False)
+    return out
+
+
+def _band(y, off):
+    return TERRA_BANDS[((y + off) // 2) % len(TERRA_BANDS)]
+
+
+def _formations(ctx, ch, x0, z0):
+    x1, z1 = x0 + CS - 1, z0 + CS - 1
+    for rx in range((x0 - 30) // FORM_REGION, (x1 + 30) // FORM_REGION + 1):
+        for rz in range((z0 - 30) // FORM_REGION, (z1 + 30) // FORM_REGION + 1):
+            for f in _region_forms(ctx, rx, rz):
+                if f["x"] + 26 < x0 or f["x"] - 26 > x1 or f["z"] + 26 < z0 or f["z"] - 26 > z1:
+                    continue
+                k = f["kind"]
+                if k == "arch":
+                    _arch(ch, x0, z0, f)
+                elif k == "hoodoos":
+                    for (px, pz, gy, r, ht) in f["pillars"]:
+                        _pillar(ch, x0, z0, px, pz, gy, r, ht, f["off"])
+                elif k == "stack":
+                    _stack(ctx, ch, x0, z0, f)
+
+
+def _arch(ch, x0, z0, f):
+    """A natural stone arch: two legs on the ground and a band of banded rock curving between them, open beneath."""
+    dx, dz = math.cos(f["a"]), math.sin(f["a"])
+    half = f["span"] * 0.5
+    rise, thick, hw, y0, off = f["rise"], f["thick"], f["w"] * 0.5, f["y"], f["off"]
+    leg = 2.2
+    for lx in range(CS):
+        wx = x0 + lx
+        for lz in range(CS):
+            wz = z0 + lz
+            ox, oz = wx + 0.5 - f["x"], wz + 0.5 - f["z"]
+            u = ox * dx + oz * dz
+            w = -ox * dz + oz * dx
+            if abs(w) > hw + 0.25 * (1.0 - min(1.0, abs(u) / (half + leg))) or abs(u) > half + leg:
+                continue
+            t = min(1.0, abs(u) / half)
+            yc = y0 + rise * math.sqrt(max(0.0, 1.0 - t * t))
+            top = int(round(yc)) + thick - 1
+            bottom = int(round(yc)) if abs(u) < half - leg else y0 - 2      # the legs stand on the ground
+            for y in range(max(2, bottom), min(H - 3, top) + 1):
+                ch.set(lx, y, lz, _band(y, off))
+
+
+def _pillar(ch, x0, z0, px, pz, gy, r, ht, off):
+    """A hoodoo: a slender column of soft banded rock under a cap of harder stone."""
+    for lx in range(max(0, int(px - r - 2) - x0), min(CS - 1, int(px + r + 2) - x0) + 1):
+        for lz in range(max(0, int(pz - r - 2) - z0), min(CS - 1, int(pz + r + 2) - z0) + 1):
+            d = math.hypot(lx + x0 + 0.5 - px - 0.5, lz + z0 + 0.5 - pz - 0.5)
+            if d <= r:
+                for y in range(max(2, gy - 2), min(H - 3, gy + ht) + 1):
+                    ch.set(lx, y, lz, _band(y, off))
+            if d <= r + 1.1 and gy + ht + 1 < H - 3:
+                ch.set(lx, gy + ht + 1, lz, SANDSTONE)
+
+
+def _stack(ctx, ch, x0, z0, f):
+    """A sea stack: a pillar of rock standing in the shallows, green on top."""
+    rk = random.Random(f["seed"])
+    rock = BASALT if f["biome"] in ("volcanic",) or ctx.P["volcanoes"] else (SANDSTONE if f["biome"] in ("tropical_beach", "beach") and rk.random() < 0.5 else STONE)
+    for lx in range(max(0, int(f["x"] - f["r"] - 3) - x0), min(CS - 1, int(f["x"] + f["r"] + 3) - x0) + 1):
+        for lz in range(max(0, int(f["z"] - f["r"] - 3) - z0), min(CS - 1, int(f["z"] + f["r"] + 3) - z0) + 1):
+            wx, wz = lx + x0, lz + z0
+            d = math.hypot(wx + 0.5 - f["x"], wz + 0.5 - f["z"]) + (hash01(f["seed"], wx, wz, "stk") - 0.5) * 1.2
+            if d > f["r"]:
+                continue
+            top = f["top"] - int(max(0.0, d - f["r"] * 0.6) * 1.5)
+            for y in range(max(2, f["y"] - 1), min(H - 3, top) + 1):
+                ch.set(lx, y, lz, rock)
+            if top < H - 3 and rock != BASALT:
+                ch.set(lx, top, lz, GRASS if hash01(f["seed"], wx, wz, "stg") < 0.7 else MOSS)
 
 
 def _spawns(ctx, ch, x0, z0, surf_y, water_lv, biome_n, town_col):

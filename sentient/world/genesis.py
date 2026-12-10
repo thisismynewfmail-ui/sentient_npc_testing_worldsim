@@ -36,14 +36,16 @@ def _stage(progress, lo, hi):
     return lambda label, f: progress(label, lo + (hi - lo) * min(1.0, max(0.0, f)))
 
 
-def create_world(seed, size=4096, progress=None, years=520, version=GEN_VERSION):
+def create_world(seed, size=4096, progress=None, years=520, version=GEN_VERSION, options=None):
+    """The world map and its history.  `options` are the world options of the New World screen (sentient/world/options.py;
+    generation 2 only): none, or only defaults, make the world exactly as before options existed."""
     t0 = time.time()
     if version >= 2:
         from .worldmap2 import WorldMap2
         from .history2 import History2
-        wm = WorldMap2(seed, size)
+        wm = WorldMap2(seed, size, opts=options)
         wm.build(progress=_stage(progress, 0.0, 0.4))
-        hist = History2(seed, wm, years=years)
+        hist = History2(seed, wm, years=years, opts=options)
         hist.run(progress=_stage(progress, 0.4, 0.88))
     else:
         wm = WorldMap(seed, size)

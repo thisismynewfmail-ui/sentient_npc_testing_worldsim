@@ -117,6 +117,18 @@ TYPE_PARAMS = {
     "camp": ((14, 18), 2, 2, 0.0),
 }
 GRID_CULTURES = {"meridian", "iron", "aurelian"}
+# the era a world is set in (world option, sentient/world/options.py; towns of such a world carry "era"): stores that
+# belong to another age are not opened, and towns of a few ages get structures of their own.  Towns without an era (every
+# world made before eras, and "mixed" worlds) are planned exactly as before: technology alone decides.
+ERA_NO_STORES = {
+    "ancient": {"coffee_shop", "print_shop", "bank", "exchange", "gunsmith", "machine_shop", "convenience_store", "arcade", "museum",
+                "glassworks", "music_hall", "boutique", "barbershop"},
+    "medieval": {"coffee_shop", "exchange", "gunsmith", "machine_shop", "convenience_store", "arcade", "museum", "print_shop"},
+    "renaissance": {"machine_shop", "convenience_store", "arcade"},
+    "industrial": {"convenience_store", "arcade", "scriptorium"},
+    "modern": {"scriptorium", "bowyer", "chandlery"},
+    "future": {"scriptorium", "bowyer", "chandlery", "tannery", "pawnshop"},
+}
 STILT_KINDS = ("house", "shack", "farmhouse")
 
 
@@ -147,6 +159,7 @@ class TownPlanner:
         self.culture = town.get("culture") or "hearth"
         self.tech = float(town.get("tech", 0.4))
         self.wealth = float(town.get("wealth", 0.4))
+        self.era = town.get("era") if town.get("era") not in (None, "mixed") else None
         self.ruined = bool(town.get("destroyed"))
         self.streets = {}      # (x, z) -> block id of the street surface
         self.street_level = {}  # (x, z) -> 0 lane .. 3 avenue
@@ -397,9 +410,12 @@ class TownPlanner:
             want = ["temple", "library", "museum", "scriptorium", "jeweler", "apothecary", "general_store", "bakery", "weavery",
                     "masonry", "clinic", "tavern", "florist", "carpentry", "pottery"][:max(6, 5 + size * 3)]
         out = []
+        no = ERA_NO_STORES.get(self.era, ()) if self.era else ()
         for s in want:
             info = STORES[s]
             if tech < info.get("tech", 0.0) or tech > info.get("max_tech", 1.0):
+                continue
+            if s in no:
                 continue
             if info.get("coast") and not coast:
                 continue
@@ -463,7 +479,42 @@ class TownPlanner:
             special.insert(0, ("pagoda", "civic", {}))
         if self.tier_avg() >= 2.5 and t in ("town", "city", "metropolis"):
             special.append(("garden", "rich", {}))
+        if self.era:
+            self._era_megas(big, special)
         return big, special
+
+    def _era_megas(self, big, special):
+        """Structures of the world's age (towns of an era world only)."""
+        t, cult, era = self.type, self.culture, self.era
+        if era == "ancient":
+            # no factories or towers; the gods' houses and the great halls of the first kings
+            big[:] = [b_ for b_ in big if b_[0] not in ("factory", "warehouse_big", "apartment", "office", "bank_hq", "hospital")]
+            if t in ("city", "town") and cult not in ("ashen",) and not any(b_[0] == "cathedral" for b_ in big):
+                big.append(("cathedral", "civic", {}))        # the great temple
+            special[:] = [s_ for s_ in special if s_[0] not in ("windmill", "lighthouse")]
+            if self.t.get("coast") and t in ("city", "town"):
+                special.append(("lighthouse", "outskirts", {}))
+        elif era == "medieval":
+            big[:] = [b_ for b_ in big if b_[0] not in ("factory", "apartment", "office", "bank_hq", "hospital")]
+            if t in ("town", "city") and not any(b_[0] == "barracks" for b_ in big) and self.t.get("capital"):
+                big.append(("barracks", "civic", {}))
+        elif era == "renaissance":
+            big[:] = [b_ for b_ in big if b_[0] not in ("factory", "office", "bank_hq", "hospital")]
+            if self.t.get("coast") and t in ("village", "fishing") and not any(s_[0] == "lighthouse" for s_ in special):
+                special.append(("lighthouse", "outskirts", {}))   # the age of sail lights every harbour
+        elif era == "industrial":
+            if t in ("town", "city", "industrial", "mining") and not any(b_[0] == "factory" for b_ in big) and self.tech > 0.45:
+                big.append(("factory", "industrial", {}))
+            if t in ("city", "industrial"):
+                big.append(("warehouse_big", "industrial", {}))
+        elif era in ("modern", "future"):
+            if era == "future":
+                big[:] = [b_ for b_ in big if b_[0] not in ("stables",)]
+                special[:] = [s_ for s_ in special if s_[0] not in ("windmill", "stables")]
+            if t in ("city", "town") and self.tech > 0.6 and not any(b_[0] == "apartment" for b_ in big):
+                big.append(("apartment", "residential", {}))
+            if era == "future" and t in ("city", "metropolis"):
+                big.append(("office", "commercial", {}))
 
     def tier_avg(self):
         return self._base_tier()
@@ -712,6 +763,8 @@ class TownPlanner:
         tier = bl.get("tier", 2)
         spec = {"kind": kind, "culture": self.culture, "tier": tier, "tech": self.tech, "variant": bl.get("variant", 0),
                 "seed": int(hash64(self.seed, self.t["id"], "mega", bl["i"], bl["j"]) % 2147483647), "gen": GEN}
+        if self.era:
+            spec["era"] = self.era
         spec.update(extra)
         if kind in ("plaza", "graveyard", "garden", "field", "camp"):
             spec["w"], spec["d"] = max(7, avail_w), max(7, avail_d)
@@ -927,6 +980,8 @@ class TownPlanner:
             oz0 = pl["z0"] + (pl["z1"] - pl["z0"] + 1 - fd) // 2
         spec = {"kind": kind, "culture": self.culture, "tier": pl["tier"], "tech": self.tech, "variant": pl.get("variant", 0),
                 "w": bw, "d": bd, "seed": int(hash64(self.seed, self.t["id"], "plot", pl["x0"], pl["z0"]) % 2147483647), "gen": GEN}
+        if self.era:
+            spec["era"] = self.era
         if kind == "field":
             spec["crop"] = pl.get("crop", "wheat")
         if pl.get("special"):
@@ -1064,6 +1119,8 @@ class TownPlanner:
         x0, z0 = self.cx - w // 2, self.cz + 3
         spec = {"kind": "camp", "culture": "ashen", "tier": 0, "tech": self.tech, "w": w, "d": d, "seed": rng.randint(0, 10 ** 6),
                 "gen": GEN}
+        if self.era:
+            spec["era"] = self.era                    # (tents of hide, not scrap, before the machine age)
         self.plots.append({"x0": x0, "z0": z0, "x1": x0 + w - 1, "z1": z0 + d - 1, "rot": N_, "spec": spec, "mega": True,
                            "district": "slum", "block": 0, "tier": 0, "kind": "camp", "store": None, "assigned": True})
         # a scrap market stall and a pawn shack across the lane
