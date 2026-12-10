@@ -18,6 +18,33 @@ OP_CONT, OP_TEXT, OP_BIN, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 
 MAX_MESSAGE = 8 * 1024 * 1024
 
 
+def _finite(v):
+    if isinstance(v, float):
+        return v if v == v and v not in (float("inf"), float("-inf")) else None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_finite(x) for x in v]
+    return v
+
+
+_warned = set()
+
+
+def dumps(obj):
+    """JSON text for the browser.  Python writes a NaN or an infinity as a bare NaN / Infinity, which JSON.parse
+    rejects - and the whole message is lost: one bad number in an entity snapshot would freeze every person, animal
+    and dropped item on screen.  Such numbers go out as null instead (and the message kind is reported once)."""
+    try:
+        return json.dumps(obj, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        kind = obj.get("t") if isinstance(obj, dict) else type(obj).__name__
+        if kind not in _warned:
+            _warned.add(kind)
+            print("websocket: a message %r carried NaN or infinity; sent as null" % (kind,))
+        return json.dumps(_finite(obj), separators=(",", ":"))
+
+
 def accept_key(key):
     return base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
 
@@ -124,7 +151,7 @@ class WebSocket:
         return self._send(OP_TEXT, text.encode("utf-8"))
 
     def send_json(self, obj):
-        return self.send_text(json.dumps(obj, separators=(",", ":")))
+        return self.send_text(dumps(obj))
 
     def send_binary(self, data):
         return self._send(OP_BIN, bytes(data))

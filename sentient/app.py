@@ -360,7 +360,8 @@ class App:
             self.session.on_disconnect(conn)
 
     def broadcast(self, msg):
-        data = json.dumps(msg, separators=(",", ":"))
+        from .net.websocket import dumps
+        data = dumps(msg)                          # (never a bare NaN the browser can't read)
         with self.lock:
             clients = list(self.clients)
         for c in clients:

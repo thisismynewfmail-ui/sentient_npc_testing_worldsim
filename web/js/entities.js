@@ -103,7 +103,7 @@ export class Entities {
         if (s.speech) this.speech.set(s.id, { text: s.speech, until: now + 4 });
       }
     }
-    for (const [id, e] of this.map) if (!seen.has(id)) { this._remove(e); this.map.delete(id); }
+    for (const id of this.map.keys()) if (!seen.has(id)) this.forget(id);
     if (this.pendingApp.size && now - this.lastAppReq > 0.3) {
       this.lastAppReq = now;
       this.game.link.send({ t: 'npc_app', ids: [...this.pendingApp].slice(0, 30) });
@@ -160,11 +160,21 @@ export class Entities {
     }
   }
 
+  // an entity is gone (left the snapshot, or picked up): out of the map and the scene first, then its model freed -
+  // so a model that fails to free can never leave it drawn, nor stop the next ones from going
+  forget(id) {
+    const e = this.map.get(id);
+    if (!e) return;
+    this.map.delete(id);
+    this._remove(e);
+  }
+
   _remove(e) {
-    if (e.model) e.model.dispose();
     this.group.remove(e.obj);
     if (e.label) e.label.remove();
     if (e.bubble) e.bubble.remove();
+    try { if (e.model) e.model.dispose(); } catch (err) { console.error('entity dispose', e.id, err); }
+    e.model = null;
   }
 
   // interpolated state at render time (server clock)
@@ -310,11 +320,12 @@ export class Entities {
     } else if (e.bubble) e.bubble.style.display = 'none';
   }
 
-  // pick the entity under the crosshair (ray vs capsule)
+  // pick the person or animal under the crosshair (ray vs capsule); things lying on the ground are not picked - they
+  // are walked over, never clicked, and must not stand between the crosshair and the block behind them
   pick(origin, dir, maxDist = 6) {
     let best = null;
     for (const e of this.map.values()) {
-      if (!e.pos || !e.last) continue;
+      if (!e.pos || !e.last || e.last.type === 'item') continue;
       const s = e.last;
       const hgt = s.type === 'npc' ? (this.apps.get(e.id)?.h || 1.7) : s.type === 'creature' ? (s.h || 1) * (s.size || 1) : 0.4;
       const rad = s.type === 'npc' ? 0.38 : s.type === 'creature' ? Math.max(0.25, (s.w || 0.4) * (s.size || 1)) : 0.3;

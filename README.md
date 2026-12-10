@@ -31,7 +31,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Move | W A S D / arrows | Inventory + 2×2 crafting | Tab / I |
 | Jump / swim up | Space | Interact (talk, open, use) | E / right mouse |
 | Sprint | Left Shift | Attack / break | left mouse |
-| Crouch / sneak | C / Left Alt | Use item / place block | right mouse / F |
+| Crouch / sneak | C / Left Alt | Use item / place block (hold to keep placing) | right mouse / F |
 | Inspect NPC (inventory, mind, body) | F2 | Read thoughts | R |
 | Admin top-down view | F6 | Debug overlay | F7 |
 | Full NPC debug (anywhere) | F10 | Screenshot | F9 |
@@ -305,6 +305,22 @@ About 15 seconds: the collar starts in slot 8, never goes on a child, goes on a 
 hand, a yank jerks them toward you, walking away drags them (never further than the chain allows, round
 corners too), onlookers see a crime, it all survives a reload, and taking it off brings a reaction of
 their own, a memory and an intention to report it; a chain let go of can be picked up again.
+
+```bash
+python tests/test_placement.py
+```
+
+About 10 seconds: a block goes under your feet the moment they clear its cell, so jumping and placing below you builds
+a pillar (and the browser's own code, run in Node, really does build one at 60, 20 and 8 frames a second); never into
+your body or anyone else's; bridging, slabs, stairs, doors, beds and torches still go where they should; a refused
+place or dig is answered so the browser never keeps drawing what isn't there; things picked up are gone for good.
+
+```bash
+python tests/test_browser_play.py
+```
+
+A few minutes, in headless Chromium: breaks blocks, drops and picks up items and checks after every step that the
+page draws exactly what the server holds, then pillars up eight blocks holding jump and use while looking down.
 
 ```bash
 python tests/test_collision.py

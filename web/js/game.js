@@ -135,7 +135,9 @@ export class Game extends Emitter {
     on('inv', (m) => {
       this.inv.slots = m.inv.slots;
       this.inv.outfit = m.outfit || {};
-      this.inv.hotbar = m.hotbar;
+      // (an inventory sent before the server heard of a slot you just picked would put the old one back - and Q would
+      // then drop the wrong thing: a choice made in the last second stands)
+      if (!(performance.now() - (this._hotbarT || -1e9) < 1000)) this.inv.hotbar = m.hotbar;
       this.inv.wallet = m.wallet;
       this.inv.grid = m.grid || [null, null, null, null];
       this.inv.ammo = m.ammo || {};
@@ -235,7 +237,7 @@ export class Game extends Emitter {
     on('lightning', (m) => this.env.lightning(m));
     on('news', (m) => this.ui.notify('news', m.item.text));
     on('news_all', (m) => { for (const n of m.news.slice(-3)) this.journal.push({ kind: 'news', text: n.text, t: Date.now() }); });
-    on('pickup', (m) => { if (m.by === 'player') this.audio.pickup(); });
+    on('pickup', (m) => { this.entities.forget(m.id); if (m.by === 'player') this.audio.pickup(); });   // gone at once, not a snapshot later
     on('close', () => {});
   }
 
@@ -362,6 +364,7 @@ export class Game extends Emitter {
 
   selectHotbar(i) {
     this.inv.hotbar = i;
+    this._hotbarT = performance.now();
     this.ui.updateHotbar(this.inv);
     this.link.send({ t: 'hotbar', i });
   }

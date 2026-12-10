@@ -8,6 +8,11 @@ import { makeItemMesh } from './models.js';
 
 const CROUCH_H = 1.5;
 const EYE = 1.62, EYE_CROUCH = 1.27;
+const FACE_OFF = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
+const PLACE_REPEAT = 0.22;   // s between blocks while the use button is held
+const PLACE_WAIT = 0.5;      // s a block waits for you to get out of its cell (a jump clears it in 0.17 s)
+// blocks the server lets you place where you stand (sentient/sim/session.py place_block)
+const NO_BODY_CHECK = new Set(['carpet', 'layer', 'torch', 'sign', 'painting', 'banner', 'door']);
 const INTERACTIVE_SHAPES = new Set(['door', 'gate', 'floodgate', 'bed', 'chest', 'chair', 'pew', 'sofa', 'stool', 'bench', 'toilet', 'bathtub', 'sign', 'gravestone', 'painting']);
 const INTERACTIVE_FURN = new Set(['seat', 'storage', 'wardrobe', 'bed', 'bookshelf', 'lectern', 'water_source', 'sink', 'toilet', 'bath', 'keg', 'terminal', 'vendor', 'register', 'training', 'grave', 'art', 'altar']);
 
@@ -39,6 +44,9 @@ export class Player {
     this.ready = false;
     this.lastJump = 0;
     this.useCool = 0;
+    this.placeQ = null;      // a block waiting for you to get out of its cell
+    this.placing = false;    // the use button went down on a block placement and is still held
+    this.placeRep = 0;
   }
 
   init(camera) {
@@ -226,14 +234,20 @@ export class Player {
     this._actions(dt, playing);
     this._camera(dt);
     // ---- network
+    this._moving = len > 0;
+    this._submerged = !!eyeLiquid;
     this.sendT -= dt;
-    if (this.sendT <= 0) {
-      this.sendT = 0.05;
-      g.link.send({ t: 'input', p: this.pos.map((v) => Math.round(v * 1000) / 1000), yaw: Math.round(this.yaw * 1000) / 1000,
-        pitch: Math.round(this.pitch * 1000) / 1000, crouch: this.crouch, sprint: this.sprint, ground: this.onGround, moving: len > 0,
-        fall: this.fallReport || 0, submerged: !!eyeLiquid, noclip: this.noclip || this.fly || undefined });
-      this.fallReport = 0;
-    }
+    if (this.sendT <= 0) this._sendInput();
+  }
+
+  // where you are, for the server (every 50 ms, and right before a block is placed: it checks the block against
+  // your body where it is now, not where it was up to 50 ms ago)
+  _sendInput() {
+    this.sendT = 0.05;
+    this.game.link.send({ t: 'input', p: this.pos.map((v) => Math.round(v * 1000) / 1000), yaw: Math.round(this.yaw * 1000) / 1000,
+      pitch: Math.round(this.pitch * 1000) / 1000, crouch: this.crouch, sprint: this.sprint, ground: this.onGround, moving: !!this._moving,
+      fall: this.fallReport || 0, submerged: !!this._submerged, noclip: this.noclip || this.fly || undefined });
+    this.fallReport = 0;
   }
 
   _groundMat() {
@@ -277,9 +291,22 @@ export class Player {
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.useCool = Math.max(0, this.useCool - dt);
     this.swing = Math.max(0, this.swing - dt * 3.5);
-    if (!playing) { this._stopBreak(); return; }
+    if (!playing) { this._stopBreak(); this.placeQ = null; this.placing = false; return; }
     const held = this.heldItem();
     const hd = held ? g.reg.items[held.k] : null;
+    // ---- placing blocks: holding the use button keeps placing (one every PLACE_REPEAT s, like holding attack keeps
+    // breaking), and a block whose cell your own body is still in waits a moment and goes down as soon as your feet
+    // clear it - look down, jump, and it is under you
+    if (!input.isDown('use')) this.placing = false;
+    else if (this.placing && !input.wasPressed('use')) {
+      this.placeRep -= dt;
+      if (this.placeRep <= 0) {
+        this.placeRep = PLACE_REPEAT;
+        const t = this.target;
+        if (held && hd && hd.block && t && !this.targetEnt && (this.crouch || !this._interactive(t)) && !(g.hookOn && g.hookOn(t.x, t.y, t.z))) this._requestPlace(t, hd);
+      }
+    }
+    this._flushPlace(dt);
     const weapon = hd && hd.weapon;
     const ranged = weapon && (weapon.skill === 'firearm' || weapon.skill === 'bow');
     // ---- the collar chain in hand: the attack button yanks it (instead of a punch or breaking a block)
@@ -373,13 +400,9 @@ export class Player {
       }
       if (onlyInteract) return;
       if (held && hd && hd.block && t) {
-        const off = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][t.face];
-        let px = t.x + off[0], py = t.y + off[1], pz = t.z + off[2];
-        const cur = g.world.get(t.x, t.y, t.z);
-        if (cur > 0 && T.replaceable[cur]) { px = t.x; py = t.y; pz = t.z; }
-        g.link.send({ t: 'place', x: px, y: py, z: pz, face: t.face, hit: t.point });
-        this.swing = 0.6;
-        g.audio && g.audio.place(g.reg.blocks[hd.block] ? g.reg.blocks[hd.block].mat : 'stone');
+        this._requestPlace(t, hd);
+        this.placing = true;                  // held down, it goes on placing
+        this.placeRep = PLACE_REPEAT;
         return;
       }
       if (held) {
@@ -398,6 +421,56 @@ export class Player {
       g.ui.notify('combat', this.drawn ? 'Weapon drawn' : 'Weapon holstered');
     }
     if (input.wasPressed('sit') && this.target && this._interactive(this.target)) g.link.send({ t: 'use_block', x: this.target.x, y: this.target.y, z: this.target.z });
+  }
+
+  // the cell a block would go into, aimed at t: against the face looked at (or into a replaceable block there)
+  _requestPlace(t, hd) {
+    const w = this.game.world;
+    const off = FACE_OFF[t.face] || FACE_OFF[1];
+    let x = t.x + off[0], y = t.y + off[1], z = t.z + off[2];
+    const cur = w.get(t.x, t.y, t.z);
+    if (cur > 0 && T.replaceable[cur]) { x = t.x; y = t.y; z = t.z; }
+    const there = w.get(x, y, z);
+    if (there < 0 || (there > 0 && !T.replaceable[there])) return;       // taken (or not loaded)
+    this.placeQ = { x, y, z, face: t.face, hit: t.point, bid: hd.block, ttl: PLACE_WAIT };
+    this._flushPlace(0);
+  }
+
+  // would a block in this cell be inside you? (the same test the server makes: solid blocks only)
+  _inTheWay(q) {
+    if (!T.solid[q.bid] || NO_BODY_CHECK.has(T.shape[q.bid])) return false;
+    const p = this.pos, w = W_HALF, h = this.height;
+    return p[0] + w > q.x && p[0] - w < q.x + 1 && p[2] + w > q.z && p[2] - w < q.z + 1 && p[1] < q.y + 1 && p[1] + h > q.y;
+  }
+
+  // send the waiting place request once nothing of you is in its cell; give up after PLACE_WAIT s
+  _flushPlace(dt) {
+    const q = this.placeQ;
+    if (!q) return;
+    q.ttl -= dt;
+    const g = this.game, there = g.world.get(q.x, q.y, q.z);
+    if (q.ttl < 0 || there < 0 || (there > 0 && !T.replaceable[there])) { this.placeQ = null; return; }   // too late, or filled meanwhile
+    if (this._inTheWay(q)) return;
+    this.placeQ = null;
+    this._sendInput();                        // where you are now: the server tests the block against this
+    g.link.send({ t: 'place', x: q.x, y: q.y, z: q.z, face: q.face, hit: q.hit, pos: this.pos.map((v) => Math.round(v * 1000) / 1000) });
+    this._predictPlace(q);
+    this.swing = 0.6;
+    const b = g.reg.blocks[q.bid];
+    g.audio && g.audio.place(b ? b.mat : 'stone');
+  }
+
+  // a plain block is drawn at once, so you land on it even if the server's word is a moment late (it confirms it,
+  // or sends back what is really there); blocks that turn to face you or carry contents wait for the server
+  _predictPlace(q) {
+    const g = this.game, b = g.reg.blocks[q.bid];
+    if (!b || b.shape !== 'cube' || b.station || b.container || b.furniture != null || /^log_/.test(b.name)) return;
+    for (const e of g.entities.map.values()) {
+      // someone standing there: the server will say no (people's bodies get a margin)
+      if (e.pos && e.last && e.last.type === 'npc' && Math.abs(e.pos[0] - (q.x + 0.5)) < 1 && Math.abs(e.pos[2] - (q.z + 0.5)) < 1 &&
+        e.pos[1] - 0.2 < q.y + 1 && e.pos[1] + 1.9 > q.y) return;
+    }
+    g.world.set(q.x, q.y, q.z, q.bid, 0);
   }
 
   _interactive(t) {

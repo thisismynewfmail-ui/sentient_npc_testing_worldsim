@@ -57,7 +57,12 @@ export class Link extends Emitter {
         this.stats.in++;
         this.stats.bytesIn += ev.data.length || 0;
         let m;
-        try { m = JSON.parse(ev.data); } catch (e) { return; }
+        try { m = JSON.parse(ev.data); } catch (e) {
+          // never silently: a lost entity snapshot leaves everything on screen where it was (now and then is enough)
+          const now = performance.now();
+          if (!(now - (this._badT || -1e9) < 10000)) { this._badT = now; console.error('unreadable message from the server:', e.message, String(ev.data).slice(0, 160)); }
+          return;
+        }
         if (m.t === 'pong') { this.rtt = performance.now() - m.c; return; }
         this.emit('msg', m);
         this.emit(m.t, m);
