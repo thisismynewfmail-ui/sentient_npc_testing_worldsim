@@ -3178,8 +3178,8 @@ class NPCManager:
             n.vel[0] = (p.pos[0] - n.pos[0]) * k / max(dt, 1e-3)
             n.vel[2] = (p.pos[2] - n.pos[2]) * k / max(dt, 1e-3)
             np_, nv, og, hit = nav.move_entity(self.s.world, n.pos, n.vel, dt)
-            if hit and og:
-                nv[1] = 6.5
+            if hit and og and nav.ledge_ahead(self.s.world, np_, n.vel[0], n.vel[2]):
+                nv[1] = nav.HOP_V                     # up a step of up to a block (as the Leashed action does)
             n.pos, n.vel, n.on_ground = np_, [0.0, nv[1], 0.0], og
 
     # -- captivity: what the escape actions ask of the world -------------------------------------------------

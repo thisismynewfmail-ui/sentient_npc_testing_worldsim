@@ -142,7 +142,9 @@ class Brain:
         if bleed > 0.2:
             add(1.25 + min(1.0, bleed / 4.0), A.TreatWounds, "I'm bleeding", )
         anger = m.emotions.get("anger", 0.0)
-        foe = ctx.grudge_target(n)
+        # a grudge only turns into blows from someone old enough to fight (as when cornered): a toddler who saw their
+        # mother led away on a chain doesn't go for the one holding it
+        foe = ctx.grudge_target(n) if n.age >= 14 else None
         if foe:
             dislike = -m.rel_of(foe)["like"]
             # an attack happens when dislike and anger together outweigh self-control
@@ -281,7 +283,7 @@ class Brain:
         if emo.get("joy", 0) > 0.82 and fear < 0.3:
             add((emo["joy"] - 0.7) * 1.6 * expressive, A.Emote, "I could dance!", kind="joy" if n.age < 60 else "giddy",
                 line=random.choice(["Yes!", "What a day!", None, None, None]))
-        if emo.get("anger", 0) > 0.7 and not ctx.grudge_target(n):
+        if emo.get("anger", 0) > 0.7 and not foe:            # no one they would go for: it comes out another way
             add((emo["anger"] - 0.55) * 1.2 * expressive, A.Emote, "I'm so angry I could scream", kind="rage",
                 line=random.choice(["Argh!", "Unbelievable!", "I've had it!", None]))
         if emo.get("boredom", 0) > 0.75 and n.age < 25:

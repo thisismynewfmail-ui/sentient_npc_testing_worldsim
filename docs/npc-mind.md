@@ -230,10 +230,17 @@ takes it off (or picks a dropped chain up again). On: `n.d["collar"] = {by, t, p
 doing), a memory, fear and anger by temperament, a crime witnessed (`witness`, kidnapping), and the
 non-interruptible `Leashed` action. In it their mood (`leash_mood`) - comply, plead, resist, panic, fight -
 changes as they tire, as time goes on and with how they feel; past `COLLAR_LEN` the chain drags them along it
-(harder for those who come, softer for those who fight it), round corners and back through doorways by a path
-when they are caught on something (`route`, never a detour the chain couldn't take); a yank (`collar_tug`)
-jerks them a step or two toward the player. Lines by mode (`leash_line`), humiliation when watched, and
-onlookers who see someone on a chain take it as a kidnapping (`_saw_collared`; guards act). `_leash_step`
+(harder for those who come, softer for those who fight it). It runs straight unless something stands in the line
+from collar to hand (`nav.segment_clear`: a door jamb, a corner, a fence, a tree - bending over the lip of a terrace
+or a drop doesn't count: `Leashed._straight` also tries the line level at the higher end); then, as it tightens, it
+pulls them round it by a path (`route`, never a detour the chain couldn't take) - at once, not after they have slid
+along the inside of a wall away from the doorway it runs through - and again whenever they are caught on something.
+Pulled into a step of up to a block they hop up it as a walker does (`nav.ledge_ahead`, `nav.HOP_V`). A yank
+(`collar_tug`) jerks them a step or two toward the player, stumbling - the way the chain runs if it is caught round a
+corner, and up a step if one is in the way. Lines by mode (`leash_line`), humiliation when watched, and
+onlookers who see someone on a chain take it as a kidnapping (`_saw_collared`; guards act, and family and friends
+who come to dislike the holder enough may go for them - a grudge only turns into blows from 14 up: `grudge_target`
+in `Brain.candidates`; a younger child's anger comes out as a tantrum instead). `_leash_step`
 drops the chain if the two end up far apart (the collar stays on; the chain trails behind them). Off
 (`collar_off`): a memory, relief, an intention to report it, and a reaction of their own (`flee`, `rage`,
 `relief`, `cold`); the calm ones go back to what they were doing (`_restore_activity`). Everything is saved

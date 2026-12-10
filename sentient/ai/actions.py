@@ -2784,6 +2784,43 @@ class Leashed(Action):
                 ctx.say(npc, ctx.leash_line(npc, m, first))
         self.re = random.uniform(5.0, 9.0)
 
+    @staticmethod
+    def _straight(npc, hp, world):
+        """Does the chain run straight from the collar to the hand holding it - or at most bend over an edge (the lip
+        of a terrace or a drop between them: clear when run level at the higher end's height)?  If not, it is caught
+        round something beside them: a door jamb, a corner, a fence, a tree."""
+        a = (npc.pos[0], npc.pos[1] + 1.4, npc.pos[2])
+        b = (hp[0], hp[1] + 1.1, hp[2])
+        if nav.segment_clear(world, a, b):
+            return True
+        top = max(a[1], b[1])
+        return nav.segment_clear(world, (a[0], top, a[2]), (b[0], top, b[2]))
+
+    def _reroute(self, npc, ctx, hp, L):
+        """The way the chain runs round what it is caught on (or back through a doorway): a path to whoever holds it -
+        though not some long way round the chain could never reach along."""
+        self.route_cd = 1.5
+        hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
+        path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=500, near=1.5)
+        if path and len(path) > 1:
+            pts = [(npc.pos[0], npc.pos[2])] + [(c[0] + 0.5, c[2] + 0.5) for c in path[1:]] + [(hp[0], hp[2])]
+            run = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip(pts, pts[1:]))
+            if run <= L * 4.0:
+                self.route = [tuple(c[:3]) for c in path[1:]]
+                return True
+        return False
+
+    def _chain_dir(self, npc, ctx, hp):
+        """Which way a yank pulls them when the chain is caught round something: toward the first bend of its way."""
+        hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
+        path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=300, near=1.0)
+        for c in (path or [])[1:]:
+            vx, vz = c[0] + 0.5 - npc.pos[0], c[2] + 0.5 - npc.pos[2]
+            vd = math.hypot(vx, vz)
+            if vd > 0.45:
+                return [vx / vd, vz / vd]
+        return None
+
     def step(self, npc, ctx, dt):
         self.t += dt
         if ctx.leash_holder(npc) != self.holder:
@@ -2797,7 +2834,14 @@ class Leashed(Action):
         dx, dz = hp[0] - npc.pos[0], hp[2] - npc.pos[2]
         d = math.hypot(dx, dz)
         L = ctx.COLLAR_LEN
-        # caught on a wall or a corner: the chain pulls them round it, the way a path goes
+        world = ctx.world
+        # the chain runs straight between them unless something stands in the way - a door jamb, a corner, a fence, a
+        # tree: then it runs round it, and once it tightens it pulls them the way it runs (a path), not into the wall
+        # (pulled straight at the holder they slid along the inside of a wall, away from the doorway the chain ran
+        # through, and only came back to it once wedged in a corner)
+        self.route_cd = getattr(self, "route_cd", 0.0) - dt
+        if self.route is None and self.route_cd <= 0 and d > L - 0.3 and not self._straight(npc, hp, world):
+            self._reroute(npc, ctx, hp, L)
         tx, tz = hp[0], hp[2]
         if self.route:
             wp = self.route[0]
@@ -2839,12 +2883,17 @@ class Leashed(Action):
         sx = sz = 0.0
         if mode == "panic" and drag < 0.5:
             sx, sz = -uz * self.side * 1.1, ux * self.side * 1.1          # jerking sideways against it
-        # a yank on the chain: jerked toward whoever holds it for a moment, off balance
+        # a yank on the chain: jerked toward whoever holds it for a moment, off balance - the way the chain runs (round
+        # the corner it is caught on, if it is)
         tug = getattr(npc, "tug", None)
         tk = 0.0
         if tug is not None:
             age = ctx.now() - tug["t"]
             if age < 0.45 and d > 1.3:
+                if not tug.get("aimed"):
+                    tug["aimed"] = True
+                    if not self._straight(npc, hp, world):
+                        tug["dir"] = self._chain_dir(npc, ctx, hp) or tug["dir"]
                 tk = tug["pull"] * 3.6 * (1.0 - age / 0.45)      # a step or two, off balance
                 sx += tug["dir"][0] * tk
                 sz += tug["dir"][1] * tk
@@ -2852,28 +2901,21 @@ class Leashed(Action):
                 npc.tug = None
         npc.vel[0] = ux * (want + drag) + sx
         npc.vel[2] = uz * (want + drag) + sz
-        np_, nv, og, hit = nav.move_entity(ctx.world, npc.pos, npc.vel, dt)
-        if hit and og and (drag > 0.5 or want > 0.5):
-            nv[1] = 6.5                # up and over a step when pulled into it
+        np_, nv, og, hit = nav.move_entity(world, npc.pos, npc.vel, dt)
+        if hit and og and (drag > 0.5 or want > 0.5 or tk > 0.5) and nav.ledge_ahead(world, np_, npc.vel[0], npc.vel[2]):
+            # up and over a step - a ledge of up to a block, the same hop a walker makes - when pulled into it (a weaker
+            # hop fell short of a full block: on uneven ground the chain could not get them up a single terrace)
+            nv[1] = nav.HOP_V
         moved = math.hypot(np_[0] - npc.pos[0], np_[2] - npc.pos[2])
         npc.pos, npc.vel, npc.on_ground = np_, nv, og
         if (drag > 0.3 or want > 0.3) and moved < (drag + max(0.0, want)) * dt * 0.3:
             self.stuck += dt
         else:
             self.stuck = max(0.0, self.stuck - dt)
-        self.route_cd = getattr(self, "route_cd", 0.0) - dt
-        if self.stuck > 0.4 and self.route is None and self.route_cd <= 0:
+        if self.stuck > 0.4 and self.route_cd <= 0 and (self.route is None or self.stuck > 1.2):
+            # caught on something (or the way they were being pulled no longer leads anywhere): find the way again
             self.stuck = 0.0
-            self.route_cd = 1.5
-            hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
-            path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=500, near=1.5)
-            if path and len(path) > 1:
-                # the chain wraps round the corner (or runs back through the doorway) and drags them the same way -
-                # though not on some long way round it could never reach along
-                pts = [(npc.pos[0], npc.pos[2])] + [(c[0] + 0.5, c[2] + 0.5) for c in path[1:]] + [(hp[0], hp[2])]
-                run = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip(pts, pts[1:]))
-                if run <= L * 4.0:
-                    self.route = [tuple(c[:3]) for c in path[1:]]
+            self._reroute(npc, ctx, hp, L)
         if d > 0.3:
             npc.yaw = math.atan2(-dx, -dz)      # always facing whoever holds the chain
         sp = math.hypot(npc.vel[0], npc.vel[2])
