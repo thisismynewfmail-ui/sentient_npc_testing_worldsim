@@ -10,11 +10,11 @@ The same project goes on in the background when nobody is near, and every step s
 | File | What it holds |
 |------|---------------|
 | `sentient/ai/buildmind.py` | The guild's mind: materials (`material_of`, `bill`, `substitute`), the PlannerNet and StyleNet, `design()`, reach (`eye_dist`, `clear_line`, `can_reach`, `work_spots`), scaffolding (`scaffold_column`, `ground_ok`), the fallbacks' reach (`REACH_POLE`, `REACH_ANY`, `SITE_R`), additions, `why_joined` |
-| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `claim_slice`/`release_slice`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `project_tops`/`closed_over`, `depot`, `put_scaffold`, `scaffold_columns`, `_down_from_roof`, `_clear_site`, `advance_project` (background), `_complete`, `_word_signs`, `upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
+| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `order_of`, `claim_slice`/`renew_claim`/`release_slice`, `_unstick_front`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `project_tops`/`closed_over`, `_site_shape` (perches, the attic and the blocks that seal it), `depot`, `put_scaffold`, `scaffold_columns`, `_clear_site`/`_clearing_step` (taking the site down, never from under anybody), `_set_down`, `apply_constructions` (chunks arriving: progress made meanwhile and site work left for them), `advance_project` (background), `_complete`, `_word_signs`, `upgrade_cost`/`upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
 | `sentient/ai/actions.py` | `Build` (the builder's state machine) and `UpgradeStation` |
 | `sentient/ai/brain.py` | When someone answers the call (`swarm_project`) and when an owner improves their profession block |
-| `sentient/sim/npcs.py` | The builder's questions to the world (`build_claim`, `build_spot`, `build_in_reach`, `build_scaffold_plan`, `build_place`, `build_settle`, ...), the F10 debug payload `_build_view`, owners wording their shop signs (`word_sign`) |
-| `sentient/build/blueprint.py` | `Blueprint.ordered()`: the construction order, "storey" for generation 2 |
+| `sentient/sim/npcs.py` | The builder's questions to the world (`build_claim`, `build_spot`, `build_in_reach`, `build_scaffold_plan`, `build_in_the_way`, `build_step_aside`, `build_place`, `build_settle`, `build_renew`, ...), `occupies` (`living=True` for construction) and `move_dead_from`, the fall tracker `_track_fall`, the F10 debug payload `_build_view`, owners wording their shop signs (`word_sign`) |
+| `sentient/build/blueprint.py` | `Blueprint.ordered(order)`: the construction order - "storey" for generation 2, "phase" for projects begun before it (`mark_was`); `substitutes`/`substituted`: the crew's substitutes, followed to the end |
 | `web/js/debug.js` | The F10 overlay: ghost outlines of the next blocks, the work spot, lines to the crew and the depot, the BUILD readout |
 
 ## How it works
@@ -53,15 +53,26 @@ Within every layer `_supported` lays a block only once it touches something alre
 below, a neighbour laid before it; roof courses rest on the course below along an edge), so nothing hangs in the
 air while the building goes up. Version-1 blueprints keep their phase order: old saves replay unchanged.
 
+A project's `progress` is a prefix of the order it began in, so every project records it (`proj["order"]`, also in the
+chunk generator's override, which `terrain._stamp` and `apply_constructions` follow). A generation-2 project saved before
+the storey order existed has none: `order_of` finds it by its progress without an `"ahead"` list (every version since
+writes one whenever a block is laid) and gives it `"phase"`, and `Blueprint.ordered("phase")` gives that phase order
+exactly as it was then - the stairs, which the storey order moved into `PH_WALL`, back among the interiors
+(`Blueprint.mark_was`, recorded by `house_engine._plan_stairs`). Loading an old save fills `proj["order"]` in.
+
 ### Raising it (the `Build` action)
 
 A builder:
 
-1. **claims a stretch** of the order (`SLICE` = 12 blocks nobody else holds; a claim not renewed for 120 s is
-   freed for others);
-2. **ticks off** blocks that are already as designed (`build_settle`: empty air to clear) without spending time;
-3. **fetches materials** from the depot (a crate put in the front yard when work begins) when they carry none:
-   `CARRY` blocks' worth per trip;
+1. **claims a stretch** of the order (`SLICE` = 12 blocks nobody else holds). Getting on with it - a block laid, a
+   section of scaffolding put up, materials brought - renews the claim (`renew_claim`); a claim not renewed for
+   `CLAIM_TTL` = 120 s is freed for others, and a builder who finds their stretch handed on takes a new one. A builder
+   who stops (to eat, to sleep, for a break) releases it (`Build.stop`);
+2. **ticks off** blocks that are already as designed (`build_settle`: empty air to clear, the block itself or the
+   crew's substitute for it) without spending time - `place_index` looks at the world before it asks the stock, so
+   such a block is never charged for, waited for or torn out for a substitute;
+3. **fetches materials** from the depot (a crate put in the front yard when work begins, never into anybody standing
+   there) when they carry none: `CARRY` blocks' worth per trip;
 4. **finds a spot** (`build_spot`): standable, or a section of scaffolding to cling to; within arm's reach
    (`REACH` = 4.5 from the eyes to the block's middle) with a clear line to the block (`clear_line`: the middle or
    any face of the block, never through a solid block - except the old ground or rubble that their own design
@@ -80,24 +91,39 @@ A builder:
    climb down to the bottom. From the top of a column a builder steps onto the roof courses already laid and walks
    up them to the inner courses, and back onto a column to climb down (see navigation.md); everyone else only ever
    climbs down scaffolding (`path_cost`), so nobody follows a builder up;
-6. **lays** the block (`build_place` -> `place_index`): never into anybody (the player included); the material comes
-   out of the town's stock; every block leaves a `build` signal on the swarm field where they work.
+6. **lays** the block (`build_place` -> `place_index`): never into anybody living (the player included: `_body_in`,
+   `occupies(living=True)`); the dead lying there are moved aside (`move_dead_from`), never walled in, and hold nobody
+   up; the block goes in with what the design keeps in it - a sign's words, a chest (`_bp_tile`), as the chunk
+   generator writes it - so a building raised by its crew is the same as one generated; the material comes out of the
+   town's stock; every block leaves a `build` signal on the swarm field where they work.
+
+Someone standing where the next blocks go steps aside (`build_in_the_way`: their feet or head in a block still to go,
+or up where the building will close over them; a crewmate whose block they hold up asks them, `nudge`, and says which
+block). `build_step_aside` picks a cell from whose middle their body is clear of that block - never the cell they stand
+in while they are in the way from there - and on arrival they settle in its middle (the Mover stops up to 0.35 short).
 
 A block nobody can get near is counted (`proj["hard"]`): after `HARD_POLE` tries it may be laid from further off
 (`REACH_POLE`, a long pole), after `HARD_ANY` any way at all (a rope and pulley, a long ladder) - from the site,
-within `REACH_ANY` = 12 of it, never from afar - so a site never stalls. Tries of a builder who never got near the
-site (`SITE_R`: a locked door or a pocket in a hillside on the way) are not counted against the block; such a
-builder gives the work up for others.
+within `REACH_ANY` = 12 of it, never from afar - so a site never stalls; a builder whose body is in the block's own
+space walks on to their spot first (and steps aside) rather than stopping where they are. Tries of a builder who never
+got near the site (`SITE_R`: a locked door or a pocket in a hillside on the way) are not counted against the block; such
+a builder gives the work up for others. When the first block not laid (the front: progress is a prefix) has not moved
+for 150 s while a crew is at work on the site - fresh claims, not stale ones - `_unstick_front` lets the next four be
+laid any way at all.
 
 ### Materials, waiting and making do
 
-`_materials` takes the block's material from the stock. When it is missing, the crew waits
-(`proj["wait"]`); once it has been missing longer than the crew's **patience** (150 clock seconds, scaled by the
-tags of the people holding claims: patient and stubborn wait longer, impulsive and practical less) they use an
-alternative the culture accepts (`substitute`: planks of the culture's wood for stone, a window frame for glass,
-a lantern for an LED light, a straw bed for a cloth one...) for the rest of the building. Doors and furniture wait
-for the real thing. Substitutes are written to the town override (`subst`), so the chunk generator and
-`apply_constructions` build with them too, and the town's history remembers it.
+`_materials` takes the block's material from the stock. When it is missing, the crew waits - every material on its
+own clock (`proj["waits"]`, so two short at once never restart each other's wait; `proj["wait"]` says what the latest
+builder waits for). Once a material has been missing longer than the crew's **patience** (150 clock seconds, scaled by
+the tags of the people holding claims: patient and stubborn wait longer, impulsive and practical less) they use an
+alternative the culture accepts (`substitute`: planks of the culture's wood for stone, a window frame for glass, a
+lantern for an LED light, a straw bed for a cloth one...) for the rest of the building - its other blocks of that
+material too, at once, while it stays short. Doors and furniture wait for the real thing. Substitutes are written to the
+town override (`subst`), so the chunk generator and `apply_constructions` build with them too, and the town's history
+remembers it. A substitute that runs out in its turn gets a substitute of its own; every lookup follows them to the end
+(`blueprint.substitutes` / `substituted`: `_materials`, `satisfied`, `dig_through`, `build_block_of`, the F10 view,
+`apply_constructions`, `terrain._stamp`), and a new choice that would run round in a circle undoes the older one.
 
 ### Who builds
 
@@ -108,15 +134,31 @@ the town's absent builders advance the project in order (`advance_project`), mat
 
 ### Finishing
 
-`_complete` turns the lot into a building (anchors, rooms, door, beds, beauty), takes the scaffolding down (anyone
-still on it, or up on the new roof, is set down on the ground first: `_down_from_roof`) and the depot crate away,
-teaches the planner, moves homeless people in and gives a new store an owner. The sign over a new shop's door keeps
-its name and gets a line of the owner's own (`word_sign`, through the language model; "Since <year>" without one).
+`_complete` turns the lot into a building (anchors, rooms, door, beds, beauty), teaches the planner, moves homeless
+people in and gives a new store an owner. The sign over a new shop's door - laid with its tile by the crew - keeps its
+name and gets a line of the owner's own (`word_sign`, through the language model; "Since <year>" without one).
+
+The scaffolding and the depot crate come down (`_clear_site`, kept with the town as `state["clearing"]` until it is
+done), but never from under anybody. While someone is still up on the building (`_up_on`: on its roof, a wall top, in
+its attic - three blocks or more above the ground floor) or up a column, it all stays: they climb down first, the
+scaffolding being their way down (whoever's work has ended walks off down it; the path search steps from a roof onto a
+column at any height of it, see navigation.md). Every five seconds `_clearing_step` looks again; after `GRACE` looks
+(about a minute) anyone still up there is set down on the ground beside the building (`_set_down`, the last resort)
+and the site comes down. While the player is up there - on a column or on the building - it waits for them. Sections and
+the crate in chunks nobody has loaded come down when the chunk is next loaded (`apply_constructions` runs for every chunk
+that arrives, a new world's first session too). Before the last block round the attic (a space over a ceiling no stairs
+reach, under more of the building: `_site_shape`) is laid, anyone still inside is set down outside (`_seal_check`):
+nobody is ever shut in by the last roof course.
+
+An improvement (lamp, bench, flowers) has no plot the chunk generator knows: a block of it laid while its chunk is not
+loaded waits in `state["later"]` and goes in when the chunk is next loaded - never counted as laid and lost.
 
 ### Upgrading profession blocks
 
 An owner whose town has the refined materials (iron, dark planks, nails for tier 2; steel, brass, gears for tier 3)
-improves their profession block (`UpgradeStation`); the store restocks to a fuller shelf (`_station_tier`).
+improves their profession block (`UpgradeStation`); the store restocks to a fuller shelf (`_station_tier`). It is
+offered only when the stock covers what the upgrade really costs (`upgrade_cost`: what `upgrade_station` charges), and
+an upgrade that fails all the same ends in "fail" - a cooldown, not the same wasted morning over again.
 
 ### Debugging
 
@@ -154,13 +196,24 @@ substitutes and the scaffolding up. The F7 diagnostics show the planner and stre
 - A builder whose way to the site is awkward (a door into a pocket in a hillside) may never get there; they give the
   work up (their failures are not counted against the blocks) and the rest of the crew carries on.
 - A crew forced to work round the clock collapses from exhaustion: builders rest like everyone else.
+- `stuck_high` (the brain's "I'm stuck up here", GetDown) still looks only straight down to the first solid block, so it
+  is never offered to someone on a roof. Builders do not need it (the scaffolding waits for them, and `_set_down` is the
+  last resort); anyone else who got onto a roof by other means has no help from it - widening it would offer a leap from
+  a balcony or an upper window to everyone whose path search came up short.
+- Only house blueprints mark their re-tagged stairs (`mark_was`). A tower's stairwell (`mega.TowerBuilder`) moved into
+  `PH_WALL` too but carries no mark: no project builds a megastructure, so no saved progress counts in its old order.
 
 ## Pitfalls
 
 - Projects are saved with the town: never store a Blueprint or any object in a project dict (the caches in
   `towns.py` are keyed by the project's key and start time).
 - `place_index` is the only way blocks of a project enter the world; it keeps `progress` (a prefix of the order) and
-  `ahead` (blocks laid out of order) consistent and syncs the chunk-generator override.
+  `ahead` (blocks laid out of order) consistent and syncs the chunk-generator override. Never index a project's blocks
+  with `bp.ordered()`: use `project_order(proj)`, which follows the order the project began in (`order_of`).
+- Never look a substitute up one level deep (`subst[str(bid)]`): use `blueprint.substituted` (or `substitutes` for every
+  block a cell may rightly hold), or a chain of substitutes is half applied.
+- Site work in a chunk that is not loaded (`w.get` is None) is not done by skipping it: keep it with the town
+  (`state["clearing"]`, `state["later"]`) for `apply_constructions`.
 - Reach checks must use the same `dig_through` predicate everywhere (spot search, laying, the test), or builders
   stand where they cannot work.
 - `npc.clinging` must be cleared when the action stops, or the person floats.

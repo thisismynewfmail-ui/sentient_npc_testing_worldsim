@@ -12,7 +12,8 @@
   * the crew: builders claim separate stretches of the work, a builder who wanders off frees theirs;
   * a live build: a crew raises a building block by block - every block from where they stand, within reach, none
     into anybody, the roof too (from scaffolding and the courses already laid, hardly ever with a pole), nobody
-    falling off the scaffolding or the roof - until it is finished, the scaffolding and the depot crate gone, the
+    falling off the scaffolding or the roof, the crew's health about full the whole time - until it is finished, the
+    scaffolding and the depot crate gone once nobody is up there any more (nobody left up on the building), the
     planner taught;
   * the F7 debug view shows the builder's plan (next blocks, spot, crew, why), and the background advances work;
   * profession blocks are upgraded with refined materials, and fuller shelves follow;
@@ -352,6 +353,14 @@ def live(seed):
                 falls.append((n_.name, round(h_, 1), [round(v, 1) for v in n_.pos]))
             return orig_landed(n_)
         mgr._landed = landed
+        set_down = []
+        orig_set_down = reg._set_down
+
+        def watched_set_down(n_, tid_, proj_, avoid=()):
+            set_down.append((n_.name, [round(v, 1) for v in n_.pos]))
+            return orig_set_down(n_, tid_, proj_, avoid)
+        reg._set_down = watched_set_down
+        min_health = {}
         A.Build.interruptible = False
         for n in people:
             n.d["profession"] = "builder"
@@ -370,6 +379,9 @@ def live(seed):
                 break
             scaffold_seen = max(scaffold_seen, len(proj.get("scaffold") or []))
             if k % 200 == 0:
+                for n in people:
+                    if n.alive and n.d.get("bld"):
+                        min_health[n.name] = min(min_health.get(n.name, 1.0), n.body.health())
                 for kk in st["stock"]:                     # (materials and making do are checked on their own below)
                     st["stock"][kk] = max(st["stock"][kk], 300.0)
                 if s.clock.hour > 17.0:
@@ -472,20 +484,32 @@ def live(seed):
         check(not falls, "no builder fell from the scaffolding or the roof (%d falls: %s)" % (len(falls), falls[:4]))
         check(dbg_seen is not None and dbg_seen.get("done") and "spot" in dbg_seen and "crew" in dbg_seen and dbg_seen.get("why"),
               "F7 shows a builder's plan: %s" % ({k_: dbg_seen.get(k_) for k_ in ("state", "done", "next", "why", "crew")} if dbg_seen else None))
+        check(min_health and min(min_health.values()) > 0.95, "the crew stayed well through the whole build - no falls, no knocks "
+              "(lowest health %s)" % {k_: round(v, 2) for k_, v in min_health.items()})
         if done:
             # the building stands as designed, the site cleared
+            from sentient.build.blueprint import substitutes
             miss = 0
             subst = proj.get("subst") or {}
             y0 = proj.get("y")
             for (x, yy, z), v in bp.blocks.items():
                 rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
-                want = v[0]
-                if want and str(want) in subst:
-                    want = int(subst[str(want)] or 0)
                 got = w.get(plot["x0"] + rx, y0 + yy, plot["z0"] + rz)
-                if got is not None and got != want:
+                if got is not None and got not in substitutes(v[0], subst):
                     miss += 1
             check(miss == 0, "the finished building matches its design block for block (%d differ)" % miss)
+            # the scaffolding is their way down: it waits for whoever is still up on the building or a column
+            rec = next((r_ for r_ in st.get("clearing") or () if r_.get("key") == proj["key"]), None)
+            up0 = [n.name for n in people if n.alive and rec is not None and reg._up_on(tid, rec["proj"], n.pos)]
+            waited = 0
+            while any(r_.get("key") == proj["key"] for r_ in st.get("clearing") or ()) and waited < 4000:
+                s._tick(0.05)
+                waited += 1
+            check(not any(r_.get("key") == proj["key"] for r_ in st.get("clearing") or ()),
+                  "the site is cleared once nobody is up there (%.0fs after the last block; up on it then: %s)" % (waited * 0.05, up0))
+            left_up = [n.name for n in people if n.alive and rec is not None and reg._up_on(tid, rec["proj"], n.pos)]
+            check(not left_up, "nobody is left up on the building: those up there climbed down (%d) or, as the last resort, were set "
+                  "down beside it (%d: %s)" % (len(up0) - len(set_down), len(set_down), [x_[0] for x_ in set_down][:3]))
             sc = B.bid("scaffolding")
             left = sum(1 for x in range(plot["x0"] - 5, plot["x1"] + 6) for z in range(plot["z0"] - 5, plot["z1"] + 6)
                        for y in range(y0, y0 + 30) if w.get(x, y, z) == sc)
@@ -498,7 +522,8 @@ def live(seed):
             stuck = [n.name for n in people if n.alive and nav.embedded(w, n.pos)]
             check(not stuck, "no builder is stuck inside the building (%s)" % stuck)
             ticks(s, 100)
-            check(all(n.body.health() > 0.8 for n in people if n.alive), "nobody got hurt (health %s)" % [round(n.body.health(), 2) for n in people])
+            check(all(n.body.health() > 0.95 for n in people if n.alive), "nobody got hurt (health %s)" % [round(n.body.health(), 2) for n in people])
+        reg._set_down = orig_set_down
 
         # ---- waiting for a material, then making do
         st["projects"] = []
