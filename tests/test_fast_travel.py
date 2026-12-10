@@ -148,7 +148,8 @@ def main():
         load_around(s.world, p.pos[0], p.pos[2], 3)
         for g in s.explorers.guilds.values():
             g["next_t"] = 1e18                       # no expedition sets off by itself (they are sent out below)
-        # the clock to day 8, 07:00: the long journey later crosses midnight and the turn of spring into summer
+        # the clock to day 8, 07:00, the last day of spring: the long journey later sets off that evening and crosses midnight
+        # and the turn of spring into summer
         s.clock.t = ((8 + 7.0 / 24.0) - 0.25) * DAY_SECONDS
         ticks(s, 60, 0.002)
         home = s.town_by_id[s.meta["start_town"]]
@@ -362,6 +363,11 @@ def main():
             check(False, "a bed in the start town to sleep in")
 
         # ------------------------------------------------------------------ 5. the long journey: everything sees the time pass
+        # (it sets off on the evening of day 8, the last day of spring: however quick the road - a journey is never slower
+        # than your own pace on foot - it crosses midnight, a night's camp and the turn of the season)
+        t_eve = ((8 + 20.5 / 24.0) - 0.25) * DAY_SECONDS
+        check(s.clock.t <= t_eve, "the long journey can set off on the evening of the last day of spring (it is %s)" % s.clock.label())
+        s.clock.t = max(s.clock.t, t_eve)
         ticks(s, 40, 0.002)
         X = s.explorers
         econ = s.economy
@@ -539,6 +545,7 @@ def main():
         while tgt <= c_.t:
             tgt += DAY_SECONDS
         c_.t = tgt
+        p.body.energy = max(p.body.energy, 0.9)      # (the night that just went by: slept through, rested for the road)
         ticks(s, 80, 0.003)
         near_ex = X.admin_launch(near_player=True, state="travelling", ahead=24.0)
         ticks(s, 30, 0.002)

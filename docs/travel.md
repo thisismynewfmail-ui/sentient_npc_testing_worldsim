@@ -9,7 +9,7 @@ road the world waits: the journey's hours are worked through over a few ticks, t
 
 Files: `sentient/sim/travel.py` (the `Travel` subsystem), `sentient/sim/session.py` (the hooks: `_tick`, `_handle`,
 `_save_locked`, `stop`), `sentient/sim/npcs.py` (`bg_dispatch`, `bg_collect`, `BG_SPAN`), `sentient/sim/player.py`
-(`visited`, `map_view`, `marker`), `sentient/sim/explorers.py` (`materialize`, `_ground`), `web/js/map.js` (visited
+(`visited`, `map_view`, `marker`), `sentient/sim/explorers.py` (`materialize`, `_stand_spot`), `web/js/map.js` (visited
 towns, sites, the travel panel, live explorers, the marker, creative mode), `web/js/travel.js` (the screen on the road),
 `web/js/beacon.js` (the marker in the world), `tests/test_fast_travel.py`, `tests/test_map_creative.py`,
 `tools/travel_shots.mjs`, `tools/map_creative_check.mjs`.
@@ -118,8 +118,9 @@ home (`"exp:<expedition id>"`) and the map marker (`"marker"`). Town ids stay as
   the journey ends where they are by then (`_retarget`, after `_world`; if they turned for home meanwhile, where they
   were). On arrival they are brought into the world there before you are placed (`_bring_in` ->
   `Explorers.materialize`): each member once (the activation pass and the town's background life leave anyone with an
-  `exp` mark alone), on the ground (`Explorers._ground`: never up in a tree's crown, on a log or in the water - the cell
-  nearest the height their route gives), their camp set up if they are camping, in step with the live icon on the map;
+  `exp` mark alone), on the ground (`Explorers._stand_spot` -> `nav.nearest_ground`: never up in a tree's crown, on a
+  log, in the water or in a building - the place nearest them and the height their route gives), their camp set up if
+  they are camping, in step with the live icon on the map;
   you stand at least three steps from the leader and from their fire and bedrolls (`avoid`), facing them, and they go
   on with their journey.
 
@@ -174,7 +175,7 @@ direction of the next waypoint, days out and finds. The map polls it every 1.5 s
   spot leads somewhere (`_walk_away`).
 * The arrival spot must be searched only after the chunks there are loaded; `_fallback_spot` is a last resort.
 * Out in the open the top of a column is often a tree's crown (`World.surface_y` is the top non-air block): look down
-  through the leaves to the ground (`_ground_spot`, `Explorers._ground`), and never take the first standable cell as
+  through the leaves to the ground (`_ground_spot`, `nav.nearest_ground`), and never take the first standable cell as
   the ground.
 * Bring a party of explorers into the world (`_bring_in`) before choosing where the player stands, so the spot keeps
   clear of them and their camp - and only after the chunks there are loaded (`materialize` needs the leader's chunk).

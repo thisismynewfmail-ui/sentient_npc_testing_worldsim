@@ -15,6 +15,21 @@ if a person can stand (headroom >= 1.8) or duck (>= 1.45) there, else None:
 Results are cached per chunk in `world.nav_cache` and invalidated precisely when blocks change
 (`World.nav_invalidate_block`).
 
+`nearest_standable(world, x, y, z, radius)` is the nearest cell to stand in (three blocks up or down at most). A tree's
+crown is standable - leaves are full blocks - and the top of a column (`World.surface_y`) is often one, so where people
+are set down or sent out in the wild the ground itself is asked for:
+
+* `on_ground(world, x, y, z)` - what the feet stand on: 2 the land or a road, 1 something built, 0 not the ground at
+  all (the leaves or trunk of a tree, a cactus, a pole, water, lava; snow on a crown is still the crown).
+  `nearest_standable(..., ground=True)`, `NPCManager.activate(..., ground=True)` and `teleport_near(..., ground=True)`
+  pass over cells that are 0.
+* `nearest_ground(world, x, z, y_ref, radius, free)` - the nearest place to stand on the ground about a column, looking
+  down through the trees: on the ground, nothing built or water overhead (`open_above`), a way to walk off
+  (`walks_off`: not a pit or a pillar top), built floors only when nothing better is near, the height `y_ref` (a
+  route's, the map's) choosing between a ledge and the ground under it; ring by ring, stopping once no farther ring can
+  do better (well under a millisecond; a few over open water at radius 16). Expeditions coming into the world and their
+  waypoints use it (explorers.md).
+
 ## Moves (`PathSearch`)
 
 From a cell to its 8 neighbours at the same level, one up, or one to three down:
