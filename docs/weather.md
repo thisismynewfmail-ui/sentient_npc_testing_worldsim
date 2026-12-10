@@ -7,7 +7,7 @@ blocks, biome colours, ambient particles and lamp glow.
 
 | File | Job |
 |---|---|
-| `sentient/sim/weather.py` | the weather grid, snow / wetness / frost per cell, laying and melting snow and ice in the loaded chunks, `weather.json` |
+| `sentient/sim/weather.py` | the weather grid, snow / wetness / frost per cell, laying and melting snow and ice in the loaded chunks and in chunks as they arrive, `weather.json` |
 | `web/js/env.js` | per frame: sky, sun, moon, stars, light, haze and fog, rain and snow particles; feeds clouds, particles and glow |
 | `web/js/world.js` | the chunk shader: biome colours and seasons, snow cover, wet ground, cloud shadows, haze; reads the `BIOM` trailer |
 | `web/js/mesher_worker.js` | per vertex: biome look blended across borders, whether the sky reaches it; emitter lists per chunk |
@@ -62,25 +62,49 @@ after; as it shrinks the snow goes the same way. Rules:
 
 * only on the top block of a column - where the sky reaches, never inside a building - and only on a flat full top
   (ground, roofs, rock, glass); stairs, slabs, fences and lamps hold none;
+* snow something is built over goes: under anything that keeps the sky off (`ROOF`: a roof, the next storey, a block
+  set on it - builders lay floors first and roofs last) at once, the next tick (`_on_block` notes the column, `_lay_snow`
+  sees to it); under anything else (leaves grown over it, a fence) once the snow there melts. Every sync also looks
+  for such snow (`_orphans`: a quick count of the chunk's snow against the snow on top of its columns first), so a
+  building replayed into a chunk, or an older save with snow inside its houses, is cleared too;
 * the first snow is a visible layer (meta 1); meta 0 (a hairline) is only laid by version-1 world generation;
 * on leaves a thin layer only (meta 1) - white caps on the trees and bushes;
 * wild ground cover (grass, ferns, flowers, leaf litter...) goes under the snow and comes back when it melts: the
-  snow block keeps what it buried in a `buried` tile (with the flower's own tile and genes);
+  snow block keeps what it buried in a `buried` tile (with the flower's own tile and genes). A flower someone planted
+  keeps its growth entry while it is under (`Interact._grow_step`), so it breeds again once it is back. Dig the snow
+  away (or what it lies on) and what it buried drops as if dug itself (`session.buried_drops`); place a block into the
+  snow cell and a flower with genes of its own under it drops instead of being lost (`Session._knock_out` - the same for
+  such a flower standing in the open); the `buried` tile never stays on a block that replaces the snow (`World.set`);
 * hot lands never (factor 0: desert, savanna, jungle, badlands, tropical beach, bamboo forest), cold lands more
   (taiga 1.3, snowy taiga / tundra / snowy peaks 1.5), up high more (x1.5 above y 110);
 * snow the world generator laid never melts (`PERM_ALWAYS`, `PERM_HIGH`: the snowy lands, and high ground);
-* still water (source blocks) freezes to ice where the frost passes `ice_threshold`; that ice (meta 1) thaws again.
-  Ice the generator or a player placed (meta 0) is never touched.
+* still water (source blocks) freezes to ice where the frost passes `ice_threshold`; that ice (meta 1) thaws again
+  (also where water has since run over it). Ice the generator or a player placed (meta 0) is never touched;
+* never round a body: water someone or something is in (the player, a person, an animal, a fish) stays open, and so
+  does the surface over anyone who breathes air swimming under it (`UNDER_ICE` blocks down); it freezes once they have
+  gone (`_bodies`, `_in_the_way`; the chunk is looked at again after the usual pause);
+* the weather never wakes the water: its edits do not queue the fluid simulation (`Interact._on_block_change`), so
+  freezing and thawing a river - whose generated falls and steps are not at rest under the fluid rules - moves no water.
 
 The game loop does this a few milliseconds per tick (`SYNC_BUDGET`), nearest chunks first; a chunk whose depth
 has not changed is skipped, and a chunk is brought up to date at most every 3 s near the player, 7 s within 5
 chunks and 15 s farther (each update re-meshes it in the browser). Thresholds are cached per chunk.
 
+A chunk arriving - generated, or read back from disk - is laid with its snow and ice before anyone can see it
+(`prepare_chunk`, a `World.prepare` hook: the same sync, `_sync(live=False)`, straight into the chunk on whatever thread
+delivers it). `_on_chunk` (a chunk hook on the game thread) then counts it as up to date, unless it came from disk (a
+town may still replay building work into it) or water was left open round a swimmer. The live sync goes through
+`World.set` with the cause `("weather", None)`.
+
 ### Persistence
 
 `weather.json` holds every field of the grid, the snow / wetness / frost fields, the air masses and cyclones, the
 timers, the admin override and the state of the weather's random generator, and `restore` puts all of it back
-exactly (`tests/test_weather_v2.py`). Snow lying in the world is in the chunks.
+exactly (`tests/test_weather_v2.py`). The snow and ice in the world follow from these fields, so they are not what
+keeps a chunk on disk: the weather's edits do not mark a chunk touched (`world.UNTRACKED`), a chunk only the weather
+changed is generated afresh when it comes back, and `prepare_chunk` lays its snow, buried plants and ice again exactly
+as they were (ice within 0.1 of its threshold - which may or may not have frozen - comes back frozen). A chunk saved for
+other reasons keeps them in its file. See persistence.md.
 
 ### The browser
 
@@ -184,10 +208,18 @@ and fog with distance like the world does, and spread wider in fog and mist.
   same order of operations (`snow_threshold` in `weather.py`, `snowThreshold` in `world.js`).
 * Snow layers are solid, but they do not count as cover for the sky test (`COVERS` in the mesher) - otherwise the
   ground next to a snowy column would look sheltered.
+* Every change the weather makes must go through `put` in `_sync` (both modes) with the cause `("weather", None)`: a
+  change with another cause makes the chunk touched (saved for good), and one made straight into a loaded chunk is
+  never seen by the browser. `prepare_chunk` runs off the game thread: it may change only the chunk it is given, and
+  reads the game's lists only by copying them in one go (`_bodies`); the threshold cache it fills is pruned by walking
+  a list of the loaded chunks, never the cache itself.
+* Only the weather's edits are untracked: the fluid simulation, growing plants, builders and people make a chunk
+  touched, as they must (nothing else recomputes what they did).
 * Snow appearing or melting re-meshes only its own chunk (`World.set` skips the neighbours for thin layers);
   anything that changes neighbours' faces or light must still mark them.
 * Keep `env_at` cheap: people call it every tick.
-* Snow is laid and melted in many blocks at once, often right after a world loads - just while the browser streams
-  chunks in. Chunk data comes over HTTP and block edits over the socket, so an edit can overtake the data it belongs
-  to: `World.set` keeps edits for chunks still loading (`pendingEdits`) and `_ingest` replays them in order. Without
-  that, a chunk can keep showing snow that has long melted (or miss snow that fell).
+* Snow is laid and melted in many blocks at once, sometimes just while the browser streams chunks in (a chunk arrives
+  with its snow, but the depth may move on while it is on its way). Chunk data comes over HTTP and block edits over the
+  socket, so an edit can overtake the data it belongs to: `World.set` keeps edits for chunks still loading
+  (`pendingEdits`) and `_ingest` replays them in order. Without that, a chunk can keep showing snow that has long
+  melted (or miss snow that fell).

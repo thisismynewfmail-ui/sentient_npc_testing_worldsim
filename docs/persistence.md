@@ -16,7 +16,7 @@ A world lives in `<data>/saves/<name>/`:
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |
 | `weather.json` | `Weather.save` | the weather grid, snow depth, wet ground and frost per cell, air masses, cyclones, an admin override, the weather's random state (see weather.md) |
-| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks, with their tiles (a sign's `text`, its `plot`, `by`: the player's id on a sign they put up or wrote on first, `"owner"` once a shop's owner worded it) |
+| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks, with their tiles (a sign's `text`, its `plot`, `by`: the player's id on a sign they put up or wrote on first, `"owner"` once a shop's owner worded it) - see "Which chunks are saved" |
 
 Settings and the profile live in `<data>/settings.json` and `<data>/profile.json`.
 
@@ -36,6 +36,22 @@ Rules:
   `NPCManager.load_record` do).
 * Never write save files with `open(...).write` from the game thread - use the writer.
 * On exit `main.py` unloads the world and flushes before the process ends.
+
+## Which chunks are saved
+
+A chunk is saved (when the world is saved, and when it unloads) only once it is `touched`: an edit by the player, a
+person, the builders, the water or growing plants went into it (`World.set`). Every other chunk is generated afresh
+from the seed each time it loads - with the towns' newest buildings, from their overrides. The weather's edits (cause
+`("weather", ...)`, `world.UNTRACKED`) do not touch a chunk: snow, the plants it buries and the ice on still water
+follow `weather.json`, and the weather lays them on a chunk as it arrives, before anyone can see it (`World.prepare`
+hooks, `Weather.prepare_chunk`). So a long winter does not fill `chunks/` with snowed-on chunks, nor freeze them on disk
+away from the town's later building work. A chunk saved for other reasons keeps its snow, ice and buried plants in its
+file and is brought up to date the same way when it is read back. (Worlds saved before this kept every chunk the weather
+had changed; those files stay and load as they are.) A building a town finishes while one of its chunks lies saved on
+disk is written into that chunk once when it next loads (`state["replay"]`, see building.md).
+
+`World.prepare` hooks run on whatever thread delivers a chunk (the generator pool's, an HTTP thread, the game thread):
+they may change only that chunk (straight through `Chunk.set`) and must copy anything of the game's they read in one go.
 
 ## Save & quit (`App.unload`)
 

@@ -683,7 +683,7 @@ class Session:
             return []
         meta = self.world.get_meta(x, y, z)
         tile = self.world.get_tile(x, y, z)
-        drops = block_drops(bid, meta, tile, tool, self.rng)
+        drops = block_drops(bid, meta, tile, tool, self.rng) + buried_drops(bid, tile, self.rng)
         shape = B.SHAPE[bid]
         # paired blocks
         if shape == "door":
@@ -814,6 +814,7 @@ class Session:
             if self.world.get(x, y + 1, z) not in (0,) and not (self.world.get(x, y + 1, z) and B.REPLACEABLE[self.world.get(x, y + 1, z)]):
                 return False
             meta = f
+            self._knock_out(x, y, z, cur, bid)
             self.world.set(x, y, z, bid, meta, actor)
             self.world.set(x, y + 1, z, bid, meta | 16, actor)
             self._after_place(x, y, z, bid, meta, actor)
@@ -824,6 +825,8 @@ class Session:
             hcur = self.world.get(hx, y, hz)
             if hcur is None or (hcur != 0 and not B.REPLACEABLE[hcur]):
                 return False
+            self._knock_out(x, y, z, cur, bid)
+            self._knock_out(hx, y, hz, hcur, bid)
             self.world.set(x, y, z, bid, f, actor)
             self.world.set(hx, y, hz, bid, f | 4, actor)
             self._after_place(x, y, z, bid, f, actor)
@@ -847,9 +850,24 @@ class Session:
                 tile["by"] = actor[1]                     # theirs to write on (interact.py sign_write)
         if B.SHAPE[bid] == "crop":
             meta = 0
+        self._knock_out(x, y, z, cur, bid)
         self.world.set(x, y, z, bid, meta, actor, tile=tile)
         self._after_place(x, y, z, bid, meta, actor)
         return True
+
+    def _knock_out(self, x, y, z, cur, bid):
+        """Block bid is going into (x, y, z), where cur is: a flower with genes of its own standing there (planted, or
+        bred) - or lying buried under the snow there - is knocked out, not lost: it drops as if dug, on top of what goes
+        in.  (A wild flower without a genome is simply covered over, as before.)"""
+        if cur != _FLOWER and cur != _SNOW:
+            return
+        old = self.world.get_tile(x, y, z)
+        if cur == _FLOWER:
+            lost = block_drops(cur, self.world.get_meta(x, y, z), old, None, self.rng) if (old or {}).get("genome") else []
+        else:
+            lost = buried_drops(cur, old, self.rng, only=_FLOWER) if ((old or {}).get("t") or {}).get("genome") else []
+        for it in lost:
+            self.entities.drop(it, (x + 0.5, y + (1.05 if B.SOLID[bid] else 0.4), z + 0.5))
 
     def _after_place(self, x, y, z, bid, meta, actor):
         if bid == B.WAYPOINT and actor and actor[0] == "player":
@@ -1274,6 +1292,25 @@ CROP_PRODUCE = {"crop_wheat": ("wheat", "seed_wheat"), "crop_carrot": ("carrot",
                 "crop_hops": ("hops", "seed_hops"), "crop_cotton": ("cotton_boll", "seed_cotton"), "crop_barley": ("barley", "seed_barley"),
                 "crop_tomato": ("tomato", "seed_tomato"), "crop_coffee": ("coffee_beans", "seed_coffee"),
                 "crop_tobacco": ("tobacco_leaf", "seed_tobacco")}
+
+
+def buried_drops(bid, tile, rng, only=None):
+    """What a snow layer had buried (weather.py keeps it in the snow's 'buried' tile: the plant, and a flower's own tile
+    with its genes) comes out when the snow is dug away or knocked off: the plant's drops, as if it were dug itself.
+    only: just a plant of this block (else nothing)."""
+    if bid != _SNOW or not tile or tile.get("type") != "buried" or not tile.get("b"):
+        return []
+    try:
+        b0, m0 = int(tile["b"][0][0]), int(tile["b"][0][1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return []
+    if not 0 < b0 < B.NUM_BLOCKS or b0 == _SNOW or (only is not None and b0 != only):
+        return []
+    return block_drops(b0, m0, tile.get("t"), None, rng)
+
+
+_SNOW = B.bid("snow_layer")
+_FLOWER = B.bid("flower")
 
 
 def block_drops(bid, meta, tile, tool, rng):

@@ -11,6 +11,18 @@ from ..world.chunk import Chunk, CS, H, client_tile
 from ..persist import writer
 from ..core import pools
 
+_SNOW = B.bid("snow_layer")
+# edits whose cause is one of these are state a subsystem works out again by itself: the weather's snow and ice follow
+# its saved fields (weather.json) and are laid again on a chunk as it is generated or loaded (World.prepare).  They do
+# not make a chunk 'touched' - only player, NPC, builder, fluid and growth edits do - so a chunk is not saved for them
+# and keeps being generated afresh (with the towns' newest buildings) instead of being frozen on disk
+UNTRACKED = ("weather",)
+
+
+def untracked(cause):
+    """Is this edit one the world need not keep (see UNTRACKED)?"""
+    return bool(cause) and isinstance(cause, (tuple, list)) and cause[0] in UNTRACKED
+
 
 class World:
     def __init__(self, save_dir, seed, wm, towns, workers=None, use_processes=True):
@@ -27,6 +39,11 @@ class World:
         self.lock = threading.RLock()
         self.listeners = []          # callables(x, y, z, bid, meta, cause)
         self.chunk_listeners = []    # callables(chunk) when a chunk becomes available
+        # callables(chunk) run on a chunk just generated or read from disk, before anyone can see it (the weather lays its
+        # snow on it).  They run on whatever thread delivers the chunk (the generator pool's, an HTTP thread, the game
+        # thread): they may change only that chunk, straight through Chunk.set, and read nothing the game thread may be
+        # changing at that moment without care
+        self.prepare = []
         self.tile_listeners = []     # callables(x, y, z, tile) when a tile browsers show changes on its own (update_tile)
         self._cultures = (0, {})     # (towns counted, town id -> culture): the people a plot's signs are lettered for
         self.town_overrides = {}     # town id -> {plot key: change}
@@ -89,6 +106,7 @@ class World:
                     c.touched = True
                     if c.biomes is None:
                         c.biomes = self.column_biomes(cx, cz)     # saved before chunks carried their climate
+                    self._prepare(c)
                     self.chunks[key] = c
                     self._notify_chunk(c)
                     return c
@@ -141,6 +159,7 @@ class World:
         c = Chunk.from_worker(data)
         if c.biomes is None:
             c.biomes = self.column_biomes(c.cx, c.cz)    # (the version-1 generator does not record them)
+        self._prepare(c)
         with self.lock:
             t0 = self.pending.pop(key, (None, time.time()))[1]
             if key not in self.chunks:
@@ -148,6 +167,14 @@ class World:
                 self.generated_count += 1
                 self.gen_time += time.time() - t0
         self._notify_chunk(c)
+
+    def _prepare(self, c):
+        """The prepare hooks on a chunk not yet in self.chunks (see self.prepare)."""
+        for fn in list(getattr(self, "prepare", ())):
+            try:
+                fn(c)
+            except Exception as e:
+                print("chunk prepare error", e)
 
     def _notify_chunk(self, c):
         self.nav_invalidate_chunk(c.cx, c.cz)
@@ -273,11 +300,15 @@ class World:
         c = self.chunks.get((x >> 4, z >> 4))
         if c is None:
             return False
-        old = c.ids[(((x & 15) << 4) | (z & 15)) * H + y]
+        i = (((x & 15) << 4) | (z & 15)) * H + y
+        old = c.ids[i]
         c.set(x & 15, y, z & 15, bid, meta)
         if tile is not None:
             c.set_tile(x & 15, y, z & 15, tile)
-        c.touched = True
+        elif old == _SNOW and bid != _SNOW:
+            c.tiles.pop(i, None)            # what snow kept of a plant it had buried goes with the snow (never onto a new block)
+        if not untracked(cause):
+            c.touched = True
         if not (old == bid and bid and B.SHAPE[bid] == "door"):         # a door opening doesn't change where people can stand
             self.nav_invalidate_block(x, y, z)
         for fn in list(self.listeners):

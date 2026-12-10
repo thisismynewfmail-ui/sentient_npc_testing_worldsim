@@ -1859,6 +1859,7 @@ class TownRegistry:
             lot["beauty"] = self.aest.score(bp) if self.aest else 0.5
             lot["name"] = proj["spec"].get("name") or lot.get("name")
             lot["label"] = STORES[proj["store"]]["label"] if proj.get("store") else lot.get("label")
+        self._replay_later(tid, proj)           # (chunks of it saved on disk meanwhile get it when they load)
         self._clear_site(tid, proj)             # (anyone up on it climbs down first; see _clear_site)
         st["built"] += 1
         # what this building did for the town teaches the planner (a home for people who had none, a store the town
@@ -1927,38 +1928,121 @@ class TownRegistry:
         """A chunk arriving (from disk, or generated): the site work left for it while nobody had it loaded - scaffolding
         and a depot crate to take down, an improvement's blocks to put in (see _clear_site and place_index) - and for a
         saved chunk the construction progress made since it was saved, replayed (with the crew's substitutes, and what
-        the design keeps in its blocks: a sign's words, a chest)."""
+        the design keeps in its blocks: a sign's words, a chest).  A building finished while this chunk lay saved on disk
+        goes in too, once (st['replay'], see _replay_later).  Browsers that fetched the chunk before this ran (a chunk
+        is served the moment it is read) are told of every block, and path searches forget what they knew of it."""
         self._apply_later(chunk)
-        if not chunk.touched:
+        waiting = (chunk.cx, chunk.cz) in self._replay_index()
+        if not chunk.touched and not waiting:
+            return
+        key = [chunk.cx, chunk.cz]
+        here = (getattr(self.s.world, "chunks", None) or {}).get((chunk.cx, chunk.cz)) is chunk
+        changed = []
+        for tid, st in self.state.items():
+            replay = st.get("replay")
+            if waiting and replay and here:
+                for rec in list(replay):
+                    if key not in (rec.get("chunks") or ()):
+                        continue
+                    # (a chunk generated afresh has it from the town's overrides already; a project begun on the lot
+                    # since replays its own progress below)
+                    if chunk.touched and not any(p.get("key") == rec.get("key") for p in st.get("projects", ())):
+                        changed += self._replay(chunk, rec)
+                    rec["chunks"] = [k for k in rec["chunks"] if k != key]
+                    if not rec["chunks"]:
+                        replay.remove(rec)
+                    self.__dict__.pop("_replay_at", None)
+            if not chunk.touched:
+                continue
+            for proj in st.get("projects", []):
+                changed += self._replay(chunk, proj)
+        if changed:
+            self._tell(chunk, changed)
+
+    def _replay_index(self):
+        """The chunks finished buildings wait to be written into (see _replay_later), {(cx, cz)} - kept until the
+        records change, so a chunk arriving costs a look-up, not a walk through every town."""
+        idx = self.__dict__.get("_replay_at")
+        if idx is None:
+            idx = {(c[0], c[1]) for st in self.state.values() for rec in st.get("replay") or () for c in rec.get("chunks") or ()}
+            self.__dict__["_replay_at"] = idx
+        return idx
+
+    _SNOW = B.bid("snow_layer")
+
+    def _replay(self, chunk, proj):
+        """Lay the part of a project's progress that falls in this chunk straight into it, where it is not as built
+        already.  Returns the cells changed [(lx, y, lz)]."""
+        x0, z0 = chunk.cx * CS, chunk.cz * CS
+        plot = proj.get("plot")
+        if not plot or plot["x1"] + 20 < x0 or plot["x0"] - 20 > x0 + 15 or plot["z1"] + 20 < z0 or plot["z0"] - 20 > z0 + 15:
+            return []
+        y = proj.get("y")
+        if y is None:
+            return []
+        out = []
+        order, bp = self.project_order(proj)          # (in the order its progress counts in)
+        subst = proj.get("subst") or {}
+        for (x, yy, z, bid, meta) in order[:proj["progress"]]:
+            rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
+            wx, wz = plot["x0"] + rx, plot["z0"] + rz
+            if x0 <= wx < x0 + CS and z0 <= wz < z0 + CS:
+                lx, wy, lz = wx - x0, y + yy, wz - z0
+                cur = chunk.get(lx, wy, lz)
+                want = bid
+                if bid:
+                    if cur in self._accepted(bid, proj):
+                        continue                      # laid already (as designed, or with a substitute then)
+                    bid = substituted(bid, subst)
+                if cur == bid:
+                    continue
+                chunk.set(lx, wy, lz, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0)
+                td = self._bp_tile(proj, bp, x, yy, z, bid, want) if bid else None
+                if td is not None:
+                    chunk.set_tile(lx, wy, lz, td)
+                elif cur == self._SNOW:
+                    chunk.set_tile(lx, wy, lz, None)  # (what snow lying there kept of a plant it buried goes with it)
+                out.append((lx, wy, lz))
+        return out
+
+    def _tell(self, chunk, cells):
+        """Blocks laid straight into a chunk as it arrived (no World listeners heard them): browsers hear of them as
+        edits - a browser may have fetched the chunk already - and path searches drop what they cached there."""
+        w = self.s.world
+        inv = getattr(w, "nav_invalidate_chunk", None)
+        if inv is not None:
+            inv(chunk.cx, chunk.cz)
+        on = getattr(self.s, "_on_block", None)
+        if on is None:
             return
         x0, z0 = chunk.cx * CS, chunk.cz * CS
-        for tid, st in self.state.items():
-            for proj in st.get("projects", []):
-                plot = proj.get("plot")
-                if not plot or plot["x1"] + 20 < x0 or plot["x0"] - 20 > x0 + 15 or plot["z1"] + 20 < z0 or plot["z0"] - 20 > z0 + 15:
+        for (lx, y, lz) in cells:
+            on(x0 + lx, y, z0 + lz, chunk.get(lx, y, lz), chunk.get_meta(lx, y, lz), ("construction", None))
+
+    def _replay_later(self, tid, proj):
+        """The building is finished while chunks it stands in are not loaded.  A chunk nobody saved is generated afresh
+        with it (the town's overrides); one saved on disk is read back as it was saved - without the work done since -
+        so the building is written into each of those once, when it is next loaded (apply_constructions)."""
+        w = self.s.world
+        loaded, path_of = getattr(w, "chunks", None), getattr(w, "_chunk_path", None)
+        plot = proj.get("plot")
+        if loaded is None or path_of is None or not plot or proj.get("y") is None:
+            return
+        stale = []
+        for cx in range((plot["x0"] - 1) >> 4, ((plot["x1"] + 1) >> 4) + 1):
+            for cz in range((plot["z0"] - 1) >> 4, ((plot["z1"] + 1) >> 4) + 1):
+                if (cx, cz) in loaded:
                     continue
-                y = proj.get("y")
-                if y is None:
-                    continue
-                order, bp = self.project_order(proj)          # (in the order its progress counts in)
-                subst = proj.get("subst") or {}
-                for (x, yy, z, bid, meta) in order[:proj["progress"]]:
-                    rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
-                    wx, wz = plot["x0"] + rx, plot["z0"] + rz
-                    if x0 <= wx < x0 + CS and z0 <= wz < z0 + CS:
-                        lx, wy, lz = wx - x0, y + yy, wz - z0
-                        cur = chunk.get(lx, wy, lz)
-                        want = bid
-                        if bid:
-                            if cur in self._accepted(bid, proj):
-                                continue                      # laid already (as designed, or with a substitute then)
-                            bid = substituted(bid, subst)
-                        if cur == bid:
-                            continue
-                        chunk.set(lx, wy, lz, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0)
-                        td = self._bp_tile(proj, bp, x, yy, z, bid, want) if bid else None
-                        if td is not None:
-                            chunk.set_tile(lx, wy, lz, td)
+                path = path_of(cx, cz)
+                if writer.pending(path) is not None or os.path.exists(path):
+                    stale.append([cx, cz])
+        if stale:
+            rec = {k: proj[k] for k in ("key", "kind", "started", "plot", "spec", "y", "progress", "subst", "subst_was") if k in proj}
+            rec["order"] = self.order_of(proj)
+            rec = json.loads(json.dumps(rec))
+            rec["chunks"] = stale
+            self.state[tid].setdefault("replay", []).append(rec)
+            self.__dict__.pop("_replay_at", None)
 
     def _apply_later(self, chunk):
         """Site work for a chunk that nobody had loaded when it was done (see apply_constructions)."""
