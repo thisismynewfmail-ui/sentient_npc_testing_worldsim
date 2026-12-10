@@ -213,7 +213,10 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   culture, wealth, job and weather (children only ever get age-appropriate clothes); work and
   off-duty outfits; any trade or sale lowers quality one step. Each trade has recognisable work wear
   (chef's whites, butcher's and smithing aprons, scrubs, cassocks, uniforms, hi-vis vests...), grown-ups
-  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed. The Neon
+  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed and back into the day's
+  clothes on getting up. Babies wear their people's baby clothes and grow into a child's at two; whatever reaches
+  someone (lent, found, carried) goes on only if it fits their sex and age, and no garment is ever lost or doubled
+  by dressing, lending or giving. The Neon
   Prefectures dress in street fashion and tradition - yukata and kimono with an obi, haori, hakama,
   hoodies, cargo trousers, tabi and geta, shrine vestments, cafe and arcade uniforms - and the Elder
   Remnant in long robes of deep blue and teal trimmed with gold, tabards, hooded cloaks and jade circlets.

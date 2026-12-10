@@ -146,7 +146,10 @@ properly dressed" (about 0.5) or "practically naked" (0.7) - an undershirt over 
 Onlookers react through `appraise_exposed` (surprise, embarrassment, disgust or anger by persona, worry from
 the kind, a laugh from the cheeky; `ReactTo`, `OfferClothes`, a report from sticklers), and the underdressed
 look for clothes anywhere they know of (`clothes_source`: lying about, a friend right there, a clothier, home)
-- a clothier sells them what actually covers them, a top and trousers in one visit if need be.
+- a clothier sells them what actually covers them, a top and trousers in one visit if need be. Whatever the way
+(lent, found, carried, bought), only clothes right for them go on: their sex and their age (`clothing.wearable`, the
+shop's rule - no grown-up or flirtatious clothes on a child), and `pocket_clothes`, `cover_up`, `clothes_source`
+and `spare_garment` all use that one test (`NPCManager._fits_on`), so `PutOn` never starts with nothing it may put on.
 
 ## Hiding, getting dressed, and ignoring the player
 
@@ -159,8 +162,36 @@ look for clothes anywhere they know of (`clothes_source`: lying about, a friend 
   feeling has passed, or when a body need outweighs it (`Hide.pressing`: the brain doesn't start hiding just
   before the point where hiding gives up, so the two can't alternate). Body needs also lower the hide score
   gradually, so a freezing person warms up first.
-* `cover_up` / `change_outfit` only tell clients about a look when the outfit really changed - every
-  `npc_look` rebuilds the model in the browser (a stream of identical ones made people shake in place).
+* `cover_up` / `change_outfit` / `outgrow` tell clients about a look whenever, and only when, the outfit really
+  changed (every kind of change: work, everyday, nightwear, the winter layer) - `app_v` goes up, which is what makes
+  the browser fetch the look again, and every `npc_look` rebuilds the model there (a stream of identical ones made
+  people shake in place).
+* Dressing never loses or doubles a garment. The wardrobe keeps a person's own clothes (its sets: work, casual,
+  sleep, extra - `_own_seeds`, by garment seed); anything else they have (given, bought, found) is carried: worn,
+  or in their pockets. `_put_on` dresses them in a set: what they had on that is not their own goes into their
+  pockets (at their feet if those are full - `_stow`), and a garment of the set they were carrying comes out of the
+  pockets as it goes on. A garment handed to someone (`spare_garment`, `give_clothes`, to a person or the player)
+  leaves the giver's wardrobe for good (`_drop_from_wardrobe`), so it is never put on or handed over again; a
+  receiver with full pockets puts it straight on. Their own clothes taken off them go back to the wardrobe when they
+  tidy their pockets (`put_in_storage`).
+* Bed and morning: everyone going to bed for the night - in the dark, or once their own bedtime has come
+  (`nightwear_time`) - changes into their nightwear (`Sleep.on_arrive` -> `change_outfit("sleep")`; the day clothes
+  are put away in `wardrobe["_day"]`, given or found ones into their pockets); a nap by day is taken in day clothes,
+  and a nap that runs on into the night changes then (`Sleep.perform` looks every 5 s). Getting up when it is a time
+  to be dressed - their own day, or the morning before their hour with the sun already up (`dress_time`) - they go
+  straight back into the day's clothes (`Sleep.perform` ends with `get_dressed`: work clothes in working hours, else
+  everyday ones); up in the dark of their night, they stay as they are. The two rules never both say "change" while
+  someone dozes in and out of bed, so nightwear never flickers on and off. Anyone up and about in nightwear by day
+  anyway (woken in the night, back from a reload) gets a `ChangeClothes` that comes before ordinary errands
+  (`outfit_mismatch`); in a home with no wardrobe they change by the bed (`ChangeClothes(spot=...)`, from `dress_spot`).
+* The winter layer (`wardrobe["extra"]`) goes on only where it fits the kit rules (`clothing.layer_fits`: never a
+  puffer or a cap over a kimono) - both in `outfit_mismatch` and in `change_outfit("warm")`, so nobody keeps walking
+  to the wardrobe for a layer they will not put on.
+* Babies: a newborn wears their people's baby clothes (`clothing.newborn_outfit`: a little top, something over the
+  legs and an under layer - decent by `modesty_state`), and at `clothing.BABY_AGE` grows into a small child's
+  wardrobe of their people (`NPCManager.outgrow`: on activation, every 5 s of their life, and when the admin panel
+  sets an age; also school clothes on someone past their age). What they had on of the old clothes stays with the
+  old wardrobe; anything else stays on if it still goes, or goes into their pockets.
 * Underdressed and minding it (`exposed` in `Brain.candidates`: exposure above 0.25 and modesty above 0.25),
   people keep away from others even when nobody happens to be looking: no chats, no looking for company or
   calling out, no visits, outings, trips or investigating noises.

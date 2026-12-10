@@ -10,7 +10,6 @@ import random
 
 from ..world import blocks as B
 from ..items import items as I
-from ..items import clothing as C
 from . import nav
 
 b = B.bid
@@ -799,16 +798,26 @@ class Sleep(AtAnchor):
         npc.yaw = {0: 0.0, 1: -math.pi / 2, 2: math.pi, 3: math.pi / 2}.get(bed.get("f", 0), 0.0)
         npc.vel = [0.0, 0.0, 0.0]
         ctx.say(npc, None)
-        if C.outfit_formality(npc.outfit) > 0.6 or "jacket" in npc.outfit:
-            ctx.change_outfit(npc, "sleep")
+        night = getattr(ctx, "nightwear_time", None)
+        if night is None or night(npc):
+            ctx.change_outfit(npc, "sleep")        # into their pyjamas, nightgown or sleeping robe for the night
 
     def perform(self, npc, ctx, dt):
         b = npc.body
         b.energy = min(1.0, b.energy + dt * 0.0035 * ctx.time_scale)
         npc.mind.needs["comfort"] = min(1.0, npc.mind.needs["comfort"] + dt * 0.002)
+        self.night_chk = getattr(self, "night_chk", 0.0) + dt
+        if self.night_chk > 5.0:
+            self.night_chk = 0.0
+            night = getattr(ctx, "nightwear_time", None)
+            if night is not None and night(npc):
+                ctx.change_outfit(npc, "sleep")    # a nap that has turned into the night's sleep (nothing, if already changed)
         if ctx.is_night() and b.energy < 0.98:
             return "run"
         if b.energy >= 0.95 or (not ctx.is_night() and self.t > 20):
+            dress = getattr(ctx, "get_dressed", None)
+            if dress is not None:
+                dress(npc)                         # up for the day: out of their nightwear (not up in the dead of night)
             return "done"
         return "run"
 
@@ -1748,11 +1757,33 @@ class SitAt(AtAnchor):
 
 @register
 class ChangeClothes(AtAnchor):
-    """Go to the wardrobe at home and change into a fitting outfit."""
+    """Go to the wardrobe at home and change into a fitting outfit.  (spot=cell instead of an anchor: a home with no
+    wardrobe - by the bed, where the clothes came off for the night.)"""
     name = "change"
     label = "changing clothes"
     group = "dress"
     dur = (6.0, 9.0)
+
+    def start(self, npc, ctx):
+        if self.kw.get("anchor") or not self.kw.get("spot"):
+            return super().start(npc, ctx)
+        self.a = None
+        self.d = random.uniform(*self.dur)
+        return self.go(npc, ctx, tuple(self.kw["spot"]), near=0.8, max_nodes=9000)
+
+    def step(self, npc, ctx, dt):
+        if self.a is not None:
+            return super().step(npc, ctx, dt)
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            if r == "stuck":
+                return "fail"
+            if r == "arrived":
+                self.phase = "do"
+                npc.vel[0] = npc.vel[2] = 0.0
+            return "run"
+        self.t += dt
+        return self.perform(npc, ctx, dt)
 
     def perform(self, npc, ctx, dt):
         npc.anim = "dress"

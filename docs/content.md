@@ -86,8 +86,16 @@ R("honey_cake", "honey_cake", {"flour": 2, "honey": 1}, station="bakery_oven", t
 * Modesty (`modesty_state`) weighs what a public place expects covered; a region covered only by underwear
   (an inner bottom, or a chest-only inner top such as a bra or wrap) counts as mostly bare
   (`UNDERWEAR_BARE`). Inner tops that cover chest, belly and back (undershirts, camisoles) count as dressed.
-* Age rules: anything grown-up goes in `ADULT_ONLY`; children only get the inner tops in `CHILD_INNER_TOPS`.
-  Keep everything non-explicit.
+* Age rules: anything grown-up goes in `ADULT_ONLY`; children only get the inner tops in `CHILD_INNER_TOPS`;
+  school clothes (`YOUTH_ONLY`) stop at 22 and a baby's things (`BABY_ONLY`) at `BABY_AGE`. `age_ok` holds them for
+  every generated outfit, and `wearable(inst, sex, age)` (their sex and age) for every other way a garment reaches
+  someone: the shop, a loan, something found or carried. Keep everything non-explicit.
+* Newborns: `newborn_outfit` dresses a baby in a little top, something over the legs and an under layer of their
+  people (`NEWBORN`, `NEWBORN_OTHERS` for the older peoples) - decent by `modesty_state`; `grown_wardrobe` gives them
+  a child's wardrobe of their people at `BABY_AGE`. A garment made only for babies gets `ctx="baby"` (out of every
+  other outfit, shop and wardrobe) and a place in `BABY_ONLY`.
+* `layer_fits(outfit, g)` says whether a garment may go on over an outfit by the kit rules above (the winter layer
+  uses it). `in_nightwear(outfit)` tells nightwear (`ctx="sleep"`) apart.
 * Check the result with a gallery render (testing.md) - garments are painted onto the 64x64-style skin plus
   3D pieces (skirts, hoods, brims, capes, hanging sleeves, obi knots): `node tools/outfit_shots.mjs --outfits
   set.json` renders chosen outfits, `--culture neo --kind work --prof barista` generated people.

@@ -788,6 +788,7 @@ class NPCManager:
         if exact and d.get("yaw") is not None:
             npc.yaw = d["yaw"]
         npc.state = "active"
+        self.outgrow(npc)                          # grew up in the background: into clothes for their age before anyone sees them
         first = not d.get("spawned")
         if first:
             d["spawned"] = self.s.clock.t
@@ -1138,6 +1139,7 @@ class NPCManager:
             if n.age >= 25.0 and not self.s.aging:
                 n.age = 25.0
         if int(now) % 5 == 0 and int(now - dt) % 5 != 0:
+            self.outgrow(n)                       # grown out of their clothes (a newborn's at two)?  A few lookups, mostly
             ctx_flags = self._need_ctx(n)
             n.mind.tick_needs(5 * self.s.clock.scale / 50.0, ctx_flags)
             n.mind.intents.tick(now, 5 * self.s.clock.scale / 50.0)
@@ -2415,7 +2417,11 @@ class NPCManager:
         if tile is None:
             tile = {"type": "chest", "inv": [None] * 27, "owner": n.id}
         inv = tile.setdefault("inv", [None] * 27)
+        own = self._own_seeds(n)
         for i, s in enumerate(n.inv.slots):
+            if s and str(s.get("k", "")).startswith("cloth:") and s.get("seed") in own:
+                n.inv.slots[i] = None             # one of their own clothes (taken off them): back in the wardrobe it came from
+                continue
             if s and not s.get("fav") and not (I.get(s["k"]) or {}).get("food") and (I.get(s["k"]) or {}).get("cat") not in ("weapon", "tool"):
                 for j in range(len(inv)):
                     if inv[j] is None:
@@ -2540,66 +2546,234 @@ class NPCManager:
         def same(o):
             return o and all(cur.get(k, {}).get("name") == v.get("name") for k, v in o.items())
         care = 0.35 + n.tags.get("neat", 0) * 0.3 + n.tags.get("professional", 0) * 0.3 - n.tags.get("lazy", 0) * 0.2
+        # up and about in their nightwear by day (woken in the night, back from a reload...): getting dressed comes first
+        # - nobody goes about in pyjamas by day (Sleep itself ends with get_dressed; see dress_time)
+        pyjamas = not n.sleeping and C.in_nightwear(cur) and self.dress_time(n, sch)
         if sch["working"] and wd.get("work") and not same(wd["work"]) and n.profession:
-            return (care * 0.8, "work", "I should put on my work clothes")
+            return (0.95 + care * 0.3 if pyjamas else care * 0.8, "work", "I should put on my work clothes")
         if not sch["working"] and not sch["night"] and wd.get("work") and same(wd["work"]) and wd.get("casual") and not same(wd["casual"]):
             return (care * 0.45, "casual", "Work's done - time to change")
+        if pyjamas and (wd.get("casual") or wd.get("work") or wd.get("_day")):
+            return (0.95 + care * 0.3, self._day_kind(n, sch), "Time to get dressed")
         env = self.s.weather.env_at(n.pos)
+        # the winter layer only where it goes with what they have on (never a puffer or a cap over a kimono)
         if (env.get("temp_c", 15) < 4 or getattr(n.body, "cold_stress", 0) > 0.55) and C.outfit_warmth(cur) < 1.6 and wd.get("extra") \
-                and any(cur.get(g["slot"], {}).get("name") != g.get("name") for g in wd["extra"]):
+                and any(cur.get(g["slot"], {}).get("name") != g.get("name") and C.layer_fits(cur, g) for g in wd["extra"]):
             return (0.5 + getattr(n.body, "cold_stress", 0) * 0.3, "warm", "It's freezing; I need something warmer")
         if n.modesty_exposure() > 0.2 and self._wardrobe_clothes(n):
             return (0.9, "casual", "I need to get dressed")
         return None
 
+    @staticmethod
+    def _day_kind(n, sch):
+        """What to get dressed in for the day: work clothes in working hours, else everyday clothes (and into work clothes
+        when work begins, as ever)."""
+        return "work" if sch.get("working") and n.profession and (n.d.get("wardrobe") or {}).get("work") else "casual"
+
+    def _sched_now(self, n, sch=None):
+        if sch is None:
+            br = self.brains.get(n.id)
+            sch = br.schedule(self) if br is not None else None
+        return sch
+
+    def nightwear_time(self, n, sch=None):
+        """Whether going to bed now is going to bed for the night (into nightwear, Sleep.on_arrive): in the dark, or once
+        their own bedtime has come.  A nap by day - in the morning after sunrise too - is taken in day clothes."""
+        if self.is_night():
+            return True
+        sch = self._sched_now(n, sch)
+        return bool(sch and sch.get("night") and sch.get("h", 0.0) >= (n.d.get("sched") or {}).get("bed", 22.0))
+
+    def dress_time(self, n, sch=None):
+        """Whether someone up and about should be in day clothes (get_dressed, outfit_mismatch): in their own day, or in
+        the morning before their hour with the sun already up - not in the dark of their night, nor once their bedtime
+        has come.  Never both this and nightwear_time unless the night is dark and their own day has begun, when sleep
+        lasts until they are rested - so nightwear never goes on and off again while they doze in and out of bed."""
+        sch = self._sched_now(n, sch)
+        if not sch:
+            return not self.is_night()
+        if not sch.get("night"):
+            return True
+        return sch.get("h", 0.0) < (n.d.get("sched") or {}).get("bed", 22.0) and not self.is_night()
+
+    def get_dressed(self, n, sch=None):
+        """Up for the day and still in their nightwear (Sleep ends with this): into the day's clothes, right there by the
+        bed where they took them off - if it is a time to be dressed (dress_time; up in the night, they go back to bed
+        as they are).  True if they changed."""
+        if not n.alive or not C.in_nightwear(n.outfit):
+            return False
+        sch = self._sched_now(n, sch)
+        if sch is None or not self.dress_time(n, sch):
+            return False
+        before = self._outfit_key(n.outfit)
+        self.change_outfit(n, self._day_kind(n, sch))
+        return self._outfit_key(n.outfit) != before
+
     def change_outfit(self, n, kind):
+        """Change into the wardrobe's clothes of a kind: 'work' or 'casual' (the whole outfit), 'sleep' (their nightwear
+        over what they have on underneath, the day clothes put away) or 'warm' (the winter jacket and hat over what they
+        have on, where those go with it).  Nothing is lost or doubled on the way (see _put_on), and the clients are told
+        whenever the look really changed - for every kind."""
         wd = n.d.setdefault("wardrobe", {})
+        before = self._outfit_key(n.outfit)
         if kind == "sleep":
-            keep = {k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}
-            stored = {k: v for k, v in n.outfit.items() if k not in keep}
-            wd["_day"] = stored
-            # into their pyjamas or nightgown (wardrobes from older saves get some the first night)
+            # into their pyjamas or nightgown (wardrobes from older saves get some the first night) - unless they have
+            # them on already (back to sleep, or picked up asleep after a reload: the day clothes stay put away)
             if "sleep" not in wd:
                 wd["sleep"] = C.nightwear_set(self.rng, n.sex, n.age, 2, n.d.get("culture"))
-            night = dict(keep)
-            for slot, g in (wd.get("sleep") or {}).items():
-                night[slot] = g
-            n.outfit = night or n.outfit
-            return
-        if kind == "warm":
-            for g in wd.get("extra", []):
-                n.outfit[g["slot"]] = g
-            return
-        src = wd.get(kind) or wd.get("_day") or wd.get("casual")
-        before = self._outfit_key(n.outfit)
-        if src:
-            n.outfit = dict(src)
-            if kind == "work":
-                n.d["dressed_for"] = "work"
-            else:
-                n.d["dressed_for"] = "casual"
+            if wd.get("sleep") and not C.in_nightwear(n.outfit):
+                own = self._own_seeds(n)
+                worn = {g.get("seed") for g in n.outfit.values() if g}
+                # what they put away last time and that isn't theirs to keep at home stays with them (older saves)
+                for g in list((wd.get("_day") or {}).values()):
+                    if isinstance(g, dict) and g.get("seed") not in own and g.get("seed") not in worn:
+                        self._stow(n, g)
+                keep = {k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}
+                # the day clothes are put away: their own in the wardrobe; given, bought or found ones in their pockets
+                # (with nothing else to dress from in the morning, everything goes in the wardrobe, as it always did)
+                sets = bool(wd.get("work") or wd.get("casual"))
+                wd["_day"] = {k: v for k, v in n.outfit.items() if k not in keep and (not sets or v.get("seed") in own)}
+                night = dict(keep)
+                night.update(wd["sleep"])
+                self._put_on(n, night, own | {g.get("seed") for g in wd["_day"].values()})
+        elif kind == "warm":
+            out = dict(n.outfit)
+            for g in wd.get("extra") or []:
+                cur = out.get(g["slot"])
+                if (cur is None or cur.get("seed") != g.get("seed")) and C.layer_fits(out, g):
+                    out[g["slot"]] = g
+            self._put_on(n, out)
+        else:
+            src = wd.get(kind) or wd.get("_day") or wd.get("casual")
+            if src:
+                own = None
+                new = dict(src)
+                if src is wd.get("_day"):         # the day clothes put away for the night, over what they have on underneath
+                    new = dict({k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}, **src)
+                    own = self._own_seeds(n) | {g.get("seed") for g in src.values() if isinstance(g, dict)}
+                self._put_on(n, new, own)
+                if kind == "work":
+                    n.d["dressed_for"] = "work"
+                else:
+                    n.d["dressed_for"] = "casual"
         if self._outfit_key(n.outfit) != before:
             n.d["app_v"] = n.d.get("app_v", 0) + 1
             self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
 
     @staticmethod
     def _outfit_key(outfit):
-        return tuple(sorted((k, (v or {}).get("name"), (v or {}).get("q")) for k, v in (outfit or {}).items()))
+        return tuple(sorted((k, (v or {}).get("name"), (v or {}).get("q"), (v or {}).get("seed")) for k, v in (outfit or {}).items()))
+
+    # ------------------------------------------------------------------ clothes: whose they are, and where they go
+    @staticmethod
+    def _own_seeds(n):
+        """The garments their wardrobe keeps for them (its outfits, nightwear and winter layer), by seed.  Anything else
+        they have (given, bought, found) is carried: worn, or in their pockets."""
+        wd = n.d.get("wardrobe") or {}
+        out = set()
+        for key in ("work", "casual", "sleep", "extra"):
+            o = wd.get(key)
+            for g in (o.values() if isinstance(o, dict) else o if isinstance(o, list) else ()):
+                if isinstance(g, dict) and g.get("seed") is not None:
+                    out.add(g["seed"])
+        return out
+
+    def _stow(self, n, g):
+        """A garment they have taken off that is not one of their own stays with them: in their pockets, or at their feet
+        if those are full.  (Never twice: if it is in their pockets already, it stays there.)"""
+        sd = g.get("seed")
+        if sd is not None and any(x and x.get("seed") == sd and str(x.get("k", "")).startswith("cloth:") for x in n.inv.slots):
+            return
+        left = n.inv.add(g)
+        if left is not None:
+            self.s.entities.drop(left, (n.pos[0], n.pos[1] + 0.5, n.pos[2]), owner=n.id)
+
+    def _put_on(self, n, new, own=None):
+        """Dress n in `new` (slot -> garment) without losing or doubling anything: what they had on that is neither part
+        of `new` nor one of their own clothes (own: seeds - the wardrobe keeps those) goes into their pockets, and a
+        garment of `new` they were carrying is taken out of their pockets as it goes on."""
+        own = self._own_seeds(n) if own is None else own
+        on = {g.get("seed") for g in new.values() if isinstance(g, dict)} - {None}
+        for g in list(n.outfit.values()):
+            if g and g.get("seed") not in on and g.get("seed") not in own:
+                self._stow(n, g)
+        for i, g in enumerate(n.inv.slots):
+            if g and str(g.get("k", "")).startswith("cloth:") and g.get("seed") in on:
+                n.inv.slots[i] = None
+        n.outfit = new
+
+    @staticmethod
+    def _drop_from_wardrobe(n, g):
+        """g has left n for good (handed to someone): their wardrobe no longer keeps it - so they never put it on again,
+        and never hand it over twice."""
+        sd = (g or {}).get("seed")
+        if sd is None:
+            return
+        for o in (n.d.get("wardrobe") or {}).values():
+            if isinstance(o, dict):
+                for slot in [s for s, x in o.items() if isinstance(x, dict) and x.get("seed") == sd]:
+                    o.pop(slot)
+            elif isinstance(o, list):
+                o[:] = [x for x in o if not (isinstance(x, dict) and x.get("seed") == sd)]
+
+    @staticmethod
+    def _fits_on(n, g, outfit):
+        """A garment n carries that they could put on now: it covers a slot that is bare, and is right for them."""
+        return bool(g) and str(g.get("k", "")).startswith("cloth:") and bool(g.get("slot")) and g["slot"] not in outfit \
+            and C.wearable(g, n.sex, n.age)
+
+    def outgrow(self, n):
+        """Clothes they have grown out of (a newborn's first clothes at C.BABY_AGE, school clothes on a grown-up): a
+        wardrobe for their age (clothing.grown_wardrobe), and on with it - their nightwear if they are in theirs.  What
+        they had on of their old clothes is left behind with the old wardrobe; anything else they had on stays on if it
+        still goes, else into their pockets.  True if their wardrobe changed."""
+        if not n.alive:
+            return False
+        new = C.grown_wardrobe(n.d, n.age)
+        if new is None:
+            return False
+        old_own = self._own_seeds(n)
+        asleep = C.in_nightwear(n.outfit)
+        n.d["wardrobe"] = new
+        if asleep and new.get("sleep"):
+            target = dict({k: v for k, v in new["casual"].items() if k in ("inner_top", "inner_bottom")}, **new["sleep"])
+        else:
+            target = dict(new["work"] if n.d.get("dressed_for") == "work" and new.get("work") else new["casual"])
+        for slot, g in n.outfit.items():
+            if g and g.get("seed") not in old_own and slot not in target and C.wearable(g, n.sex, n.age) and C.layer_fits(target, g):
+                target[slot] = g
+        before = self._outfit_key(n.outfit)
+        self._put_on(n, target, old_own | self._own_seeds(n))
+        if self._outfit_key(n.outfit) != before:
+            n.d["app_v"] = n.d.get("app_v", 0) + 1
+            self.s.app.broadcast({"t": "npc_look", "id": n.id, "app": n.appearance()})
+        return True
 
     def cover_up(self, n):
-        """Put on whatever there is to put on: clothes in their pockets, and at home what's in their wardrobe.
-        The clients are told only when the outfit really changed (every message rebuilds the model).  Returns
-        True if they put something on."""
+        """Put on whatever there is to put on: at home, what's in their wardrobe; then, if that isn't enough or they
+        are away from home, clothes in their pockets that are right for them (their sex, their age).  Nothing they had
+        on is lost (see _put_on).  The clients are told only when the outfit really changed (every message rebuilds the
+        model).  Returns True if they put something on."""
         if n.modesty_exposure() <= 0.2:
             return False
         before = self._outfit_key(n.outfit)
-        for i, g in enumerate(n.inv.slots):
-            if g and g["k"].startswith("cloth:") and g.get("slot") and g["slot"] not in n.outfit:
-                n.outfit[g["slot"]] = g
-                n.inv.slots[i] = None
         src = self._wardrobe_clothes(n)
         if src and self.privacy_of(n) in ("private", "home") and self._in_own_home(n):
-            n.outfit = dict(src)
+            wd = n.d.get("wardrobe") or {}
+            if src is wd.get("_day"):             # the day clothes put away for the night, over what they have on underneath
+                self._put_on(n, dict({k: v for k, v in n.outfit.items() if k in ("inner_top", "inner_bottom")}, **src),
+                             self._own_seeds(n) | {g.get("seed") for g in src.values() if isinstance(g, dict)})
+            else:
+                self._put_on(n, dict(src))
+        if n.modesty_exposure() > 0.2:
+            out = None
+            for i, g in enumerate(n.inv.slots):
+                if self._fits_on(n, g, out if out is not None else n.outfit):
+                    out = dict(n.outfit) if out is None else out
+                    out[g["slot"]] = g
+                    n.inv.slots[i] = None
+            if out is not None:
+                n.outfit = out
         if self._outfit_key(n.outfit) == before:
             return False
         n.d["app_v"] = n.d.get("app_v", 0) + 1
@@ -2609,8 +2783,8 @@ class NPCManager:
     # ------------------------------------------------------------------ clothes: finding some, lending some
     def clothes_source(self, n):
         """The best way this person knows to get something on right now: (kind, data) with kind one of
-        'ground' (a garment lying near them), 'friend' (someone close they trust who's right here), 'shop'
-        (a clothier they can afford), 'home' (their wardrobe) - nearest first, or None."""
+        'ground' (a garment lying near them that is right for them), 'friend' (someone close they trust who's right
+        here), 'shop' (a clothier they can afford), 'home' (their wardrobe) - nearest first, or None."""
         options = []
         for pc in n.percepts:
             if pc["kind"] == "item" and str((pc.get("item") or {}).get("k", "")).startswith("cloth:"):
@@ -2620,7 +2794,7 @@ class NPCManager:
                 if d >= 20:
                     continue
                 g = pc["item"]
-                if g.get("slot") and g["slot"] not in n.outfit and (not pc.get("owner") or pc.get("owner") == n.id):
+                if self._fits_on(n, g, n.outfit) and (not pc.get("owner") or pc.get("owner") == n.id):
                     options.append((d * 0.6, "ground", {"item": pc["id"]}))
         for pc in n.percepts:
             if pc["kind"] != "person" or pc["dist"] > 25 or pc.get("player"):
@@ -2648,19 +2822,23 @@ class NPCManager:
 
     def spare_garment(self, giver, for_n, take=True):
         """Something the giver can hand over without being left underdressed themselves: spare clothes they carry,
-        or a coat or jacket worn over other clothes.  take=True removes it from them."""
+        or a coat or jacket worn over other clothes - and only what is right for the one it is for (their sex, their
+        age: never grown-up or flirtatious clothes for a child).  take=True removes it from them, for good: their
+        wardrobe no longer keeps it."""
         def fits(g):
-            return g and g.get("slot") and g["slot"] not in for_n.outfit
+            return self._fits_on(for_n, g, for_n.outfit)
         for i, g in enumerate(giver.inv.slots):
             if g and str(g.get("k", "")).startswith("cloth:") and fits(g):
                 if take:
                     giver.inv.slots[i] = None
+                    self._drop_from_wardrobe(giver, g)
                 return g
         for slot in ("coat", "jacket"):
             g = giver.outfit.get(slot)
             if fits(g) and any(k in giver.outfit for k in ("outer_top", "dress")):
                 if take:
-                    giver.outfit.pop(slot, None)
+                    giver.outfit = {k: v for k, v in giver.outfit.items() if k != slot}
+                    self._drop_from_wardrobe(giver, g)
                     giver.d["app_v"] = giver.d.get("app_v", 0) + 1
                     self.s.app.broadcast({"t": "npc_look", "id": giver.id, "app": giver.appearance()})
                 return g
@@ -2681,12 +2859,14 @@ class NPCManager:
                 for slot in ("coat", "jacket"):
                     x = giver.outfit.get(slot)
                     if x and any(k in giver.outfit for k in ("outer_top", "dress")):
-                        g = giver.outfit.pop(slot)
+                        g = x
+                        giver.outfit = {k: v for k, v in giver.outfit.items() if k != slot}
                         giver.d["app_v"] = giver.d.get("app_v", 0) + 1
                         self.s.app.broadcast({"t": "npc_look", "id": giver.id, "app": giver.appearance()})
                         break
             if g is None:
                 return None
+            self._drop_from_wardrobe(giver, g)            # handed over for good: never put on (or given) again
             left = p.inv.add(g)
             if left:
                 self.s.entities.drop(left, (p.pos[0], p.pos[1] + 0.5, p.pos[2]), owner=p.id)
@@ -2704,8 +2884,12 @@ class NPCManager:
         g = self.spare_garment(giver, o, take=True)
         if g is None:
             return None
-        if o.inv.add(g):
-            return None
+        if o.inv.add(g) is not None:
+            # their pockets are full: it goes straight on (it covers something they have bare, and is right for them)
+            o.outfit = dict(o.outfit)
+            o.outfit[g["slot"]] = g
+            o.d["app_v"] = o.d.get("app_v", 0) + 1
+            self.s.app.broadcast({"t": "npc_look", "id": o.id, "app": o.appearance()})
         o.mind.feel("gratitude", 0.6, giver.id, "%s gave me something to wear" % giver.d["first"], None, now)
         o.mind.adjust(giver.id, like=0.15, trust=0.1)
         o.mind.remember(now, "help", "%s gave me %s to wear when I had nothing on" % (giver.d["first"], g.get("name", "something").lower()),
@@ -2747,8 +2931,9 @@ class NPCManager:
 
     @staticmethod
     def pocket_clothes(n):
-        """Garments they carry that would cover an empty slot."""
-        return [g for g in n.inv.slots if g and g["k"].startswith("cloth:") and g.get("slot") and g["slot"] not in n.outfit]
+        """Garments they carry that would cover an empty slot and are right for them (the very ones cover_up puts on,
+        so PutOn never starts with nothing it may put on)."""
+        return [g for g in n.inv.slots if NPCManager._fits_on(n, g, n.outfit)]
 
     @staticmethod
     def _wardrobe_clothes(n):
@@ -5287,10 +5472,16 @@ class NPCManager:
         elif a == "give":
             slot = int(msg.get("slot", p.hotbar))
             it = p.inv.take_slot(slot, 1)
-            if it:
-                if it["k"].startswith("cloth:"):
-                    C.degrade_on_trade(it)
-                n.inv.add(it)
+            given = (C.degrade_on_trade(dict(it)) if it["k"].startswith("cloth:") else it) if it else None
+            if given and n.inv.add(given) is not None:
+                # their hands and pockets are full: it stays with the player (nothing given is ever lost)
+                if p.inv.add(it, prefer=[slot]) is not None:
+                    self.s.entities.drop(it, (p.pos[0], p.pos[1] + 0.5, p.pos[2]), owner=p.id)
+                self.say(n, self.rng.choice(["I can't carry any more, I'm afraid.", "My hands are full - keep it."]))
+                self.s.push_inventory(conn)
+                given = None
+            if given:
+                it = given
                 d = I.get(it["k"])
                 val = I.value_of(it) if d else 3.0
                 liked = it["k"] in ("flower_item", "bouquet", "wreath") or (d and ("gift" in d["tags"] or "luxury" in d["tags"]))
@@ -5342,6 +5533,7 @@ class NPCManager:
             n.mind.remember(now, "uncanny", "I aged from %d to %d in an instant" % (old, age), None, None, -0.5, 1.0)
             self.say(n, "What... what happened to me?!" if abs(age - old) > 5 else "Did I just... change?")
             self.index[n.id]["age"] = age
+            self.outgrow(n)                       # a baby aged into a child grows out of their newborn's clothes at once
         elif op == "god":
             n.d["god"] = bool(msg.get("on"))
             n.body.god = False                     # NPCs are hurt like anyone - they just never go down (see Body.immortal)
@@ -5390,13 +5582,14 @@ class NPCManager:
                 self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})
                 return
             if slot in n.outfit:
-                it = n.outfit.pop(slot)
-                n.inv.add(it)
+                it = n.outfit[slot]
+                n.outfit = {k: v for k, v in n.outfit.items() if k != slot}
+                self._stow(n, it)                  # into their pockets (at their feet if those are full)
                 n.mind.feel("surprise", 0.5, None, "my %s vanished off my body" % it["name"].lower(), None, now)
             else:
                 for i, s in enumerate(n.inv.slots):
                     if s and s.get("slot") == slot:
-                        n.outfit[slot] = s
+                        n.outfit = dict(n.outfit, **{slot: s})
                         n.inv.slots[i] = None
                         n.mind.feel("surprise", 0.4, None, "I'm suddenly wearing %s" % s["name"].lower(), None, now)
                         break
