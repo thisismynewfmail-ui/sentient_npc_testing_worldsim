@@ -981,7 +981,14 @@ class WorldMap2(WorldMap):
                             continue
                         rot = best[1]
                         y = hs[(0, 0)]
-                        front = hs[(((0, 1, 0, -1)[rot]) * 11, ((-1, 0, 1, 0)[rot]) * 11)]
+                        fx_, fz_ = ((0, 1, 0, -1)[rot]) * 11, ((-1, 0, 1, 0)[rot]) * 11
+                        front = hs[(fx_, fz_)]
+                        # the door opens onto dry land, not the sea or a lake: people must be able to walk up to it
+                        fh, fb, finf = self.column(x + fx_, z + fz_)
+                        nh, nb_, ninf = self.column(x + fx_ // 2, z + fz_ // 2)
+                        if front <= WATER + 1 or nh <= WATER + 1 or (finf and finf.get("water") is not None) or \
+                                (ninf and ninf.get("water") is not None):
+                            continue
                         y = min(y, front)
                     else:
                         if spread > (9 if kind in ("stone_circle", "ancient_vault") else 7):

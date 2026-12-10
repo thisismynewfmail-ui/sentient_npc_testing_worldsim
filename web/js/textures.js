@@ -1237,7 +1237,19 @@ P.potted_plant = (t) => { t.clearAll(); const pot = rampOf('#a8583a', 4, 0.4, 8)
 P.ladder = (t) => { t.clearAll(); const w = WOODR('#8a6a3a'); t.rect(4, 0, 6, S - 1, w[3]); t.vline(6, 0, S - 1, w[1]); t.rect(25, 0, 27, S - 1, w[3]); t.vline(27, 0, S - 1, w[1]); for (let y = 3; y < S; y += 8) { t.rect(4, y, 27, y + 2, w[4]); t.hline(4, 27, y + 2, w[1]); } return t; };
 P.torch = (t) => { t.clearAll(); t.rect(15, 13, 16, 31, C('#6a4a2a')); t.vline(16, 13, 31, C('#4a321c')); t.rect(14, 8, 17, 12, C('#ffb030')); t.rect(15, 5, 16, 9, C('#fff0a0')); t.px(15, 4, C('#ffe080')); t.px(17, 10, C('#ff7020')); return t; };
 P.lantern = (t) => { t.clearAll(); const m = C('#26262a'); t.rect(8, 8, 23, 27, m); t.rect(10, 10, 21, 25, C('#ffcc50')); t.rect(12, 12, 19, 23, C('#fff0b0')); t.rect(12, 2, 19, 6, m); t.rect(14, 0, 17, 2, m); t.rect(7, 27, 24, 29, m); return t; };
-P.hanging_lantern = (t) => { t.clearAll(); const m = C('#22242a'), b = C('#c09a44'); t.rect(6, 4, 25, 28, m); t.rect(8, 6, 23, 26, C('#ffc850')); t.rect(10, 9, 21, 23, C('#fff2b8')); t.vline(15, 6, 26, m); t.vline(16, 6, 26, m); t.hline(6, 25, 4, b); t.hline(6, 25, 28, b); return t; };
+// a square iron lantern with amber glass panes and a glowing heart (hangs on its chain from the ceiling)
+P.hanging_lantern = (t) => {
+  t.clearAll();
+  const iron = C('#1c1d22'), rim = C('#3a3328');
+  t.rect(5, 3, 26, 29, iron);
+  for (let y = 6; y <= 26; y++) for (let x = 8; x <= 23; x++) {
+    const d = Math.hypot((x - 15.5) / 8, (y - 16) / 10.5);
+    t.px(x, y, mixc(C('#fff3c4'), mixc(C('#ffb43c'), C('#d86a18'), clamp((d - 0.35) / 0.65)), clamp(d * 1.6)));
+  }
+  t.vline(15, 6, 26, iron); t.vline(16, 6, 26, iron); t.hline(8, 23, 16, iron);
+  t.rect(4, 2, 27, 4, rim); t.rect(4, 28, 27, 30, rim); t.rect(13, 0, 18, 2, iron);
+  return t;
+};
 P.paper_lantern = (t) => { t.clearAll(); for (let y = 2; y < 30; y++) { const half = 12 * Math.sin((y - 2) / 28 * Math.PI) + 2; for (let x = 16 - half; x < 16 + half; x++) t.px(x, y, mixc(C('#c82a1c'), C('#ff7a4a'), clamp(1 - Math.abs(x - 15) / half))); } for (let y = 6; y < 28; y += 5) t.hline(2, 29, y, C('#8a1a10')); t.rect(10, 0, 21, 2, C('#1a1a1a')); t.rect(10, 29, 21, 31, C('#1a1a1a')); return t; };
 P.candle = (t) => { t.clearAll(); t.rect(13, 12, 18, 31, C('#efe6cc')); t.vline(18, 12, 31, C('#d0c6aa')); t.rect(15, 8, 16, 11, C('#202020')); t.rect(14, 4, 17, 8, C('#ffc040')); t.rect(15, 2, 16, 5, C('#fff4b0')); return t; };
 P.brazier = (t) => { t.clearAll(); const m = rampOf('#3a3a40', 4, 0.4, 4); t.rect(4, 16, 27, 31, m[1]); t.hline(4, 27, 16, m[3]); t.vline(4, 16, 31, m[2]); for (let x = 6; x < 26; x++) { const h = 4 + Math.abs(Math.sin(x * 0.9)) * 10; for (let y = 0; y < h; y++) t.px(x, 15 - y, mixc(C('#ff4a10'), C('#ffe080'), y / h)); } return t; };

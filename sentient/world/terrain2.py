@@ -552,7 +552,7 @@ def generate(ctx, cx, cz):
     _caves(ctx, ch, x0, z0, surf_y, water_lv, town_col)
     _ores(ctx, ch, cx, cz, biome_n)
     _vegetation(ctx, ch, x0, z0, col, cols, surf_y, water_lv, biome_n, town_col)
-    T1._towns(ctx, ch, x0, z0)
+    _towns(ctx, ch, x0, z0)
     _pois(ctx, ch, x0, z0)
     _wild(ctx, ch, x0, z0)
     _snow(ctx, ch, x0, z0, biome_n, water_lv)
@@ -771,6 +771,126 @@ def _snow(ctx, ch, x0, z0, biome_n, water_lv):
 
 
 # ================================================================================================ ancient sites, wild structures
+# ================================================================================================ towns
+STREET_TREE = {"cherry": ("cherry", "blossom"), "maple_red": ("maple", "maple"), "maple_gold": ("maple", "golden"),
+               "palm": ("palm", "palm"), "birch": ("birch", "birch"), "spruce": ("pine", "spruce"), "oak": ("oak", "oak"),
+               "jungle": ("jungle", "jungle"), "willow": ("oak", "willow")}
+
+
+def _towns(ctx, ch, x0, z0):
+    """Towns of generation 2: streets and buildings exactly as generation 1 stamps them, and the street furniture of the
+    new planner - lamps by culture (paper-lantern posts, rune posts), benches, trees in planters, vending machines,
+    traffic lights, torii gates and trees on empty lots.  Pieces wider than one block are clipped at chunk borders, so
+    a torii or a street tree that straddles two chunks is whole once both exist."""
+    x1, z1 = x0 + CS - 1, z0 + CS - 1
+    for t in ctx.towns:
+        R = t["r"] * 1.12 + 40
+        if t["x"] + R < x0 or t["x"] - R > x1 or t["z"] + R < z0 or t["z"] - R > z1:
+            continue
+        plan, plots = T1.town_plot_list(ctx, t["id"])
+        y = plan["y"]
+        streets = plan["streets"]
+        for lx in range(CS):
+            for lz in range(CS):
+                mat = streets.get((x0 + lx, z0 + lz))
+                if mat is None:
+                    continue
+                ch.set(lx, y, lz, mat)
+                for yy in range(y + 1, y + 5):
+                    cur = ch.get(lx, yy, lz)
+                    if cur != AIR and (B.REPLACEABLE[cur] or cur in LEAF_IDS or cur in B.LOG.values()):
+                        ch.set(lx, yy, lz, AIR)
+                for yy in range(y - 1, y - 4, -1):
+                    if ch.get(lx, yy, lz) in (AIR, WATER_B, LAVA):
+                        ch.set(lx, yy, lz, DIRT)
+        for pl in plots:
+            if not pl.get("spec") or pl.get("demolished"):
+                continue
+            if pl["x0"] - 30 > x1 or pl["x1"] + 30 < x0 or pl["z0"] - 30 > z1 or pl["z1"] + 30 < z0:
+                continue
+            bp = ctx.blueprint(pl["key"], pl)
+            if bp is None:
+                continue
+            wb = bp.meta["wbox"]
+            if wb[0] > x1 or wb[3] < x0 or wb[2] > z1 or wb[5] < z0:
+                continue
+            T1._stamp(ch, bp, pl["x0"], y, pl["z0"], pl["rot"], x0, z0, pl.get("progress"), owner_key=pl["key"])
+        for f in plan["features"]:
+            if f["x"] < x0 - 8 or f["x"] > x1 + 8 or f["z"] < z0 - 8 or f["z"] > z1 + 8:
+                continue
+            _town_feature(ch, x0, z0, y, f)
+
+
+def _town_feature(ch, x0, z0, y, f):
+    def put(wx, wy, wz, bid, meta=0, soft=False):
+        lx, lz = wx - x0, wz - z0
+        if 0 <= lx < CS and 0 <= lz < CS and 1 <= wy < H:
+            if soft and ch.get(lx, wy, lz) not in (AIR,) and not B.REPLACEABLE[ch.get(lx, wy, lz)]:
+                return
+            ch.set(lx, wy, lz, bid, meta)
+    k = f["type"]
+    fx, fz = f["x"], f["z"]
+    if k == "street_lamp":
+        put(fx, y + 1, fz, B.bid("street_lamp"))
+        put(fx, y + 2, fz, B.bid("street_lamp"))
+    elif k == "lantern_post":
+        put(fx, y + 1, fz, B.FENCE["oak"])
+        put(fx, y + 2, fz, B.FENCE["oak"])
+        put(fx, y + 3, fz, B.bid("lantern"))
+    elif k == "paper_post":
+        put(fx, y + 1, fz, B.FENCE["dark"])
+        put(fx, y + 2, fz, B.FENCE["dark"])
+        put(fx, y + 3, fz, B.bid("paper_lantern"), 4)          # meta 4: standing on its post, not hanging
+    elif k == "rune_post":
+        put(fx, y + 1, fz, B.bid("ancient_pillar"))
+        put(fx, y + 2, fz, B.bid("ancient_pillar"))
+        put(fx, y + 3, fz, B.bid("rune_lamp"))
+    elif k == "well":
+        put(fx, y + 1, fz, B.bid("well"))
+    elif k == "bench":
+        put(fx, y + 1, fz, B.bid("bench"), f.get("face", 0))
+    elif k == "vending":
+        put(fx, y + 1, fz, B.bid("vending_machine"), f.get("face", 0))
+    elif k == "traffic_light":
+        for yy in range(y + 1, y + 4):
+            put(fx, yy, fz, B.bid("traffic_light"), f.get("face", 2))
+    elif k == "planter_tree":
+        wood, leaf = STREET_TREE.get(f.get("tree"), ("oak", "oak"))
+        log, lv = B.LOG[wood], B.LEAVES[leaf]
+        put(fx, y + 1, fz, B.bid("planter"))
+        put(fx, y + 2, fz, log)
+        put(fx, y + 3, fz, log)
+        # the crown starts at y + 4: three blocks of headroom under it on the pavement
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                put(fx + dx, y + 4, fz + dz, lv, soft=True)
+        for dx, dz in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+            put(fx + dx, y + 5, fz + dz, lv, soft=True)
+    elif k == "torii":
+        # two lacquered posts astride the path, a tie beam and the black-capped lintel reaching past them
+        along_x = f.get("rot", 0) in (0, 2)
+        red, cap = B.bid("lacquer_red"), B.PLANKS["dark"]
+
+        def at(o, yy, bid):
+            put(fx + (o if along_x else 0), yy, fz + (0 if along_x else o), bid)
+        # posts five high; the tie beam (nuki) through them at y + 4 leaves three blocks of headroom; a plaque between it
+        # and the lintel (kasagi) at y + 6, capped in black, whose ends lift
+        for o in (-2, 2):
+            for yy in range(y + 1, y + 6):
+                at(o, yy, red)
+        for o in range(-3, 4):
+            at(o, y + 4, red)
+            at(o, y + 6, red)
+            at(o, y + 7, cap)
+        at(0, y + 5, cap)
+        at(-4, y + 7, cap)
+        at(4, y + 7, cap)
+    elif k == "tree":
+        rng = random.Random(f.get("seed", 0))
+        for (dx, dy, dz, blk, meta) in flora.tree(f.get("tree", "oak"), rng, 12):
+            put(fx + dx, y + 1 + dy, fz + dz, blk, meta, soft=blk in LEAF_IDS)
+
+
 def _pois(ctx, ch, x0, z0):
     pois = getattr(ctx.wm, "pois", None)
     if not pois:
@@ -799,10 +919,12 @@ def _pois(ctx, ch, x0, z0):
                     ctx.bps[key] = bp
                 if bp is None:
                     continue
-                ox, oz = p["x"] - bp.w // 2, p["z"] - bp.d // 2
-                if ox - 4 > x1 or ox + bp.w + 4 < x0 or oz - 4 > z1 or oz + bp.d + 4 < z0:
+                # the footprint as rotated into the world (a site need not be square)
+                fw, fd = (bp.d, bp.w) if p["rot"] & 1 else (bp.w, bp.d)
+                ox, oz = p["x"] - fw // 2, p["z"] - fd // 2
+                if ox - 4 > x1 or ox + fw + 4 < x0 or oz - 4 > z1 or oz + fd + 4 < z0:
                     continue
-                _level(ch, x0, z0, ox, oz, bp.w, bp.d, p["y"], bp.meta.get("clear", 10), bp.meta.get("ground", GRASS),
+                _level(ch, x0, z0, ox, oz, fw, fd, p["y"], bp.meta.get("clear", 10), bp.meta.get("ground", GRASS),
                        bp.meta.get("no_level"))
                 T1._stamp(ch, bp, ox, p["y"], oz, p["rot"], x0, z0, owner_key=p["id"])
                 if x0 <= p["x"] <= x1 and z0 <= p["z"] <= z1:

@@ -23,6 +23,8 @@ from collections import deque
 from ..world import blocks as B
 from .blueprint import Blueprint, PH_FOUND, PH_FLOOR, PH_WALL, PH_ROOF, PH_OPEN, PH_INTERIOR, PH_FURNISH
 from .palettes import palette
+from .interiors import Interiors
+from .ruins import collapse
 
 b = B.bid
 N_, E_, S_, W_ = 0, 1, 2, 3
@@ -52,16 +54,27 @@ PROGRAMS = {
     "music_hall": {"ground": ["stage_hall"], "upper": [], "public": True, "tall": True},
     "barn": {"ground": ["barn"], "upper": [], "public": False, "tall": True},
     "shack": {"ground": ["cottage"], "upper": [], "public": False},
+    # generation 2
+    "cafe": {"ground": ["cafe"], "upper": ["bedroom", "living", "bath"], "public": True},
+    "noodle": {"ground": ["noodle"], "upper": ["bedroom", "living"], "public": True},
+    "arcade": {"ground": ["arcade"], "upper": ["office", "storage"], "public": True},
+    "konbini": {"ground": ["konbini", "storage"], "upper": ["bedroom", "living"], "public": True},
+    "museum": {"ground": ["gallery"], "upper": ["gallery", "archive"], "public": True},
+    "lodge": {"ground": ["lodge_hall", "storage"], "upper": ["bunks", "bunks"], "public": True},
 }
 
 PUBLIC_ROOMS = {"shop", "workshop", "banking", "trading", "guild", "taproom", "ward", "library", "classroom", "nave",
-                "guardroom", "hall", "stage_hall", "office", "barn"}
+                "guardroom", "hall", "stage_hall", "office", "barn",
+                "cafe", "noodle", "arcade", "konbini", "gallery", "lodge_hall"}
 BIG_ROOMS = {"shop", "taproom", "nave", "hall", "library", "ward", "banking", "trading", "guild", "classroom",
-             "workshop", "living", "stage_hall", "warehouse"}
-BED_ROOMS = ("bedroom", "cottage", "inn", "barracks")
+             "workshop", "living", "stage_hall", "warehouse",
+             "cafe", "noodle", "arcade", "konbini", "gallery", "lodge_hall"}
+BED_ROOMS = ("bedroom", "cottage", "inn", "barracks", "bunks")
 PRIVACY = {"bedroom": "private", "bath": "private", "inn": "private", "cottage": "home", "living": "home",
            "kitchen": "home", "dining": "home", "vault": "staff", "storage": "staff", "office": "staff",
-           "archive": "staff", "armory": "staff", "barracks": "staff", "surgery": "staff"}
+           "archive": "staff", "armory": "staff", "barracks": "staff", "surgery": "staff", "bunks": "staff"}
+LOG_IDS = set(B.LOG.values())
+WARM_CULTURES = ("hearth", "frost", "stone", "aurelian", "verdant", "sun", "iron")
 
 
 def _choose_window_cols(length, style, rng):
@@ -289,13 +302,16 @@ class Furnisher:
 
 
 
-class HouseEngine(Furnisher):
+class HouseEngine(Furnisher, Interiors):
     def __init__(self, spec):
         self.spec = spec
         self.rng = random.Random(spec.get("seed", 1))
         self.cult = spec.get("culture", "hearth")
         self.tier = max(0, min(4, int(spec.get("tier", 1))))
         self.p = palette(self.cult, self.tier, spec.get("variant", 0), spec.get("tech", 0.5))
+        self.kind = spec.get("kind", "house")
+        if spec.get("gen", 2) >= 2:
+            self._finish(spec.get("tech", 0.5))
         for k, v in (spec.get("overrides") or {}).items():
             self.p[k] = v
         self.w = max(5, int(spec["w"]))
@@ -328,6 +344,55 @@ class HouseEngine(Furnisher):
             else:
                 self.beds_needed = max(1, residents - (1 if residents >= 2 else 0))
         self.beds_placed = 0
+
+    def _finish(self, tech):
+        """Some places have an interior finish of their own whatever the street looks like: a café is dark wood and brick
+        with big steel-framed windows, a beamed plank ceiling and lanterns hanging low; a noodle bar is timber and paper
+        lanterns; an explorers' lodge a timber hall; arcades and convenience stores are bright and hard-floored.  Upper
+        storeys keep the street's own walls."""
+        p = self.p
+        kind = self.kind
+        cult = self.cult
+
+        def glassy(v):
+            return bool(v) and B.BLOCKS[v]["name"].startswith(("glass", "facade", "concrete", "steel"))
+        if kind == "cafe":
+            warm = {"neo": B.PLANKS["dark"], "meridian": b("bricks"), "iron": b("bricks"), "elder": b("ancient_bricks"),
+                    "sun": b("sandstone_bricks"), "aurelian": b("bricks"), "ashen": b("dirty_bricks")}.get(cult)
+            if warm and (glassy(p["wall"]) or cult in ("neo", "meridian", "iron")):
+                p["wall2"] = p.get("wall2") or p["wall"]
+                p["wall"] = warm
+            p["floor"] = B.PLANKS["dark"] if self.tier < 3 else b("parquet")
+            p["ceil"] = B.PLANKS["dark"]
+            p["beam"] = B.LOG["dark"]
+            p["window"] = b("steel_window") if tech > 0.45 else b("window_frame")
+            p["win_style"] = "band"
+            p["light_in"] = b("hanging_lantern")
+            p["chair"] = b("chair")
+            p["table"] = b("cafe_table")
+        elif kind == "noodle":
+            p["wall2"] = p.get("wall2") or p["wall"]
+            p["wall"] = B.PLANKS["dark"]
+            p["floor"] = B.PLANKS["dark"]
+            p["ceil"] = B.PLANKS["dark"]
+            p["beam"] = B.LOG["dark"]
+            p["window"] = b("paper_screen") if (cult == "neo" and self.tier <= 2) else b("steel_window")
+            p["light_in"] = b("paper_lantern") if cult == "neo" else b("hanging_lantern")
+        elif kind == "lodge":
+            if glassy(p["wall"]):
+                p["wall2"] = p.get("wall2") or p["wall"]
+                p["wall"] = B.PLANKS["dark"]
+            p["floor"] = B.PLANKS["oak"]
+            p["ceil"] = B.PLANKS["dark"]
+            p["beam"] = B.LOG["dark"]
+            p["light_in"] = b("hanging_lantern")
+        elif kind in ("arcade", "konbini"):
+            p["light_in"] = b("led_panel")
+            p["floor"] = b("checker_tiles") if kind == "arcade" else b("terrazzo")
+        elif kind == "museum":
+            p["floor"] = b("marble_tiles") if self.tier >= 2 else p["floor"]
+            if B.SHAPE[p["light_in"]] != "cube":
+                p["light_in"] = b("hanging_lantern")
 
     # ------------------------------------------------------------------
     def build(self):
@@ -379,6 +444,7 @@ class HouseEngine(Furnisher):
         if p.get("corner"):
             for (x, z) in ((0, 0), (w - 1, 0), (0, d - 1), (w - 1, d - 1)):
                 bp.fill(x, self.base + 1, z, x, top, z, p["corner"], 0)
+        self._beams(storey_h)
         bp.phase = PH_OPEN
         self._windows(storey_h)
         self._door(self.door_x, self.base + 1, 0, N_, main=True)
@@ -484,6 +550,8 @@ class HouseEngine(Furnisher):
         elif kind == "dome":
             self._roof_flat(top)
             self._dome(top)
+        elif kind == "eave":
+            self._roof_eave(top)
         else:
             self._roof_flat(top)
 
@@ -568,6 +636,55 @@ class HouseEngine(Furnisher):
                 bp.set(x1, y, z, st, W_)
             i += 1
 
+    def _roof_eave(self, top):
+        """A hip roof whose eaves reach out and turn up at the corners (temples, machiya, the halls of the old age):
+        the bottom course overhangs by one more block and each corner lifts a tile; a ridge cap crowns the top."""
+        bp = self.bp
+        p = self.p
+        w, d = self.w, self.d
+        st = p["roof_st"]
+        rb = p["roof"]
+        ov = max(1, p["overhang"])
+        i = 0
+        last = None
+        while True:
+            x0, z0 = -ov + i, -ov + i
+            x1, z1 = w - 1 + ov - i, d - 1 + ov - i
+            yy = top + 1 + i
+            if x0 > x1 or z0 > z1:
+                break
+            if x1 - x0 <= 1 or z1 - z0 <= 1:
+                bp.fill(x0, yy, z0, x1, yy, z1, rb)
+                last = (x0, z0, x1, z1, yy)
+                break
+            for x in range(x0, x1 + 1):
+                bp.set(x, yy, z0, st, S_)
+                bp.set(x, yy, z1, st, N_)
+            for z in range(z0 + 1, z1):
+                bp.set(x0, yy, z, st, E_)
+                bp.set(x1, yy, z, st, W_)
+            if i == 0:
+                # turned-up corners: a full tile at the corner with a step rising outward on top of it
+                for (cx, cz, f) in ((x0, z0, S_), (x1, z0, S_), (x0, z1, N_), (x1, z1, N_)):
+                    bp.set(cx, yy, cz, rb)
+                    bp.set(cx, yy + 1, cz, st, f)
+            i += 1
+        if last is not None:
+            x0, z0, x1, z1, yy = last
+            wx, wz = x1 - x0 + 1, z1 - z0 + 1
+            long_x = wx >= wz
+            if min(wx, wz) == 2:
+                # a peaked ridge cap over the last two courses
+                for x in range(x0, x1 + 1):
+                    for z in range(z0, z1 + 1):
+                        f = (S_ if z == z0 else N_) if long_x else (E_ if x == x0 else W_)
+                        if bp.get(x, yy + 1, z) in (None, 0):
+                            bp.set(x, yy + 1, z, st, f)
+            # ridge-end ornaments standing up at both ends of the ridge
+            ends = ((x0, z0), (x1, z0)) if long_x else ((x0, z0), (x0, z1))
+            for (cx, cz) in ends:
+                bp.set(cx, yy + 1, cz, rb)
+
     def _roof_shed(self, top):
         """Single slope rising toward the front."""
         bp = self.bp
@@ -644,6 +761,9 @@ class HouseEngine(Furnisher):
                 floors_rooms[0] = ["hall", "bedroom", "kitchen"]
             elif self.kind in ("shop", "workshop", "guildhall", "clinic"):
                 floors_rooms[0] = floors_rooms[0][:1] + ["bedroom"]
+            elif self.kind in ("cafe", "noodle", "konbini", "arcade", "lodge", "museum"):
+                # a one-storey café is all café: whoever runs it lives elsewhere (nobody walks through a bedroom for coffee)
+                self.beds_needed = 0
         if self.kind == "tavern" and self.floors == 1:
             floors_rooms[0] = ["taproom", "inn"]
         if self.floors > 1:
@@ -682,6 +802,12 @@ class HouseEngine(Furnisher):
         for (k, y, plan, (name, x0, z0, x1, z1)) in bed_rects:
             if name == "inn":
                 self._place_bed(plan, x0, z0, x1, z1, y, name, owner_slot=10 + k * 3 + x0 % 3)
+                continue
+            if name == "bunks":
+                # the lodge's shared beds for explorers between journeys (nobody's home)
+                area = (x1 - x0 + 1) * (z1 - z0 + 1)
+                for i in range(1 if area < 14 else (2 if area < 26 else 3)):
+                    self._place_bed(plan, x0, z0, x1, z1, y, name, owner_slot=10 + k * 4 + i)
                 continue
             area = (x1 - x0 + 1) * (z1 - z0 + 1)
             cap = 1 if area < 14 else (2 if area < 30 else 3)
@@ -1067,6 +1193,18 @@ class HouseEngine(Furnisher):
                         continue
                     self._put(plan, x, z, y + 1, b("bench"), S_)
                     bp.anchor("seat", x, y + 1, z, face=S_, block=b("bench"), audience=True)
+        elif name == "cafe":
+            self._cafe_room(x0, z0, x1, z1, y, plan, stations)
+        elif name == "noodle":
+            self._noodle_room(x0, z0, x1, z1, y, plan, stations)
+        elif name == "arcade":
+            self._arcade_room(x0, z0, x1, z1, y, plan, stations)
+        elif name == "konbini":
+            self._konbini_room(x0, z0, x1, z1, y, plan, stations)
+        elif name == "gallery":
+            self._gallery_room(x0, z0, x1, z1, y, plan, stations)
+        elif name == "lodge_hall":
+            self._lodge_room(x0, z0, x1, z1, y, plan, stations)
         elif name == "barn":
             for st in list(stations):
                 self._place_station(st, x0, z0, x1, z1, y, plan, stations)
@@ -1122,29 +1260,54 @@ class HouseEngine(Furnisher):
             self._place_item(plan, x0, z0, x1, z1, y, b("crate"), kind="display")
 
     def _lights(self, rects, y, storey_h, plan):
+        """Lamps that are blocks of light (lamp, LED panel, rune lamp) are set into the ceiling; lanterns hang from it -
+        on a chain in a tall hall.  Big rooms get a grid of them, warm and low like a tavern's."""
         p = self.p
         bp = self.bp
         light = p["light_in"]
         k = (y - self.base) // storey_h
+        ceil_y = y + storey_h
+        embedded = B.SHAPE[light] == "cube" and B.LIGHT[light] > 0
+        if B.SHAPE[light] == "hanging":
+            lamp = light
+        elif light in (b("lantern"), b("torch"), b("brazier"), b("lamp_block")):
+            lamp = b("hanging_lantern") if (self.cult in WARM_CULTURES and self.tier >= 1) else b("lantern")
+        else:
+            lamp = light                                  # candles: only on a surface (below)
         for (name, x0, z0, x1, z1) in rects:
-            cx = (x0 + x1) // 2
-            cz = (z0 + z1) // 2
-            if (cx, k, cz) in self.stair_cells or (cx, k + 1, cz) in self.stair_cells:
-                continue
-            if light == b("lamp_block"):
-                ceil_y = y + storey_h
-                v = bp.get(cx, ceil_y, cz)
-                if v not in (None, 0) and B.SHAPE[v] == "cube":
-                    bp.set(cx, ceil_y, cz, light)
+            pts = self._light_points(name, x0, z0, x1, z1)
+            for (cx, cz) in pts:
+                if any((cx, kk, cz) in self.stair_cells for kk in (k, k + 1)):
+                    continue
+                if embedded:
+                    v = bp.get(cx, ceil_y, cz)
+                    if v not in (None, 0) and B.SHAPE[v] == "cube":
+                        bp.set(cx, ceil_y, cz, light)
+                elif lamp == b("candle"):
+                    continue                              # a candle needs a table to stand on: none hangs in the air
+                else:
+                    self._hang_light(cx, y, cz, lamp, ceil_y)
+
+    def _beams(self, storey_h):
+        """Exposed timber beams set into the ceilings of wooden houses (the same logs as the corner posts), across the
+        short span every third row - the ceiling height is untouched."""
+        p = self.p
+        log = p.get("beam") or p.get("corner")
+        if log not in LOG_IDS or (self.tier < 1 and not p.get("beam")) or self.prog.get("tall") or self.spec.get("gen", 2) < 2:
+            return
+        bp = self.bp
+        w, d = self.w, self.d
+        along_x = w <= d
+        for k in range(1, self.floors + 1):
+            yy = self.base + k * storey_h
+            if along_x:
+                for z in range(2, d - 2, 3):
+                    for x in range(1, w - 1):
+                        bp.set(x, yy, z, log, 1)
             else:
-                if bp.get(cx, y + 3, cz) in (None, 0):
-                    lamp = b("lantern") if light in (b("lantern"), b("lamp_block"), b("torch")) else light
-                    if lamp == b("brazier"):
-                        lamp = b("lantern")
-                    if lamp == b("candle") and plan.get(cx, cz) != "used":
-                        # a candle needs a surface: put it on the floor of a corner instead
-                        continue
-                    bp.set(cx, y + 3, cz, lamp, 0)
+                for x in range(2, w - 2, 3):
+                    for z in range(1, d - 1):
+                        bp.set(x, yy, z, log, 2)
 
     def _exterior_details(self, top):
         p = self.p
@@ -1159,7 +1322,7 @@ class HouseEngine(Furnisher):
                 if 0 < x < w - 1 and v not in (None, 0) and B.SHAPE[v] == "cube" and bp.get(x, y + 1, -1) in (None, 0):
                     bp.set(x, y + 1, -1, lo, N_)
         if self.kind in ("shop", "workshop", "tavern", "bank", "exchange", "clinic", "library", "guildhall", "townhall",
-                         "school", "temple", "guardhouse", "music_hall"):
+                         "school", "temple", "guardhouse", "music_hall", "cafe", "noodle", "arcade", "konbini", "museum", "lodge"):
             sx = self.door_x + (1 if self.door_x + 1 < w - 1 else -1)
             if bp.get(sx, y + 2, -1) in (None, 0):
                 bp.set(sx, y + 2, -1, b("sign"), N_)
@@ -1181,26 +1344,83 @@ class HouseEngine(Furnisher):
             for x in range(1, w - 1):
                 if abs(x - self.door_x) > 1 and bp.get(x, y + 1, 0) == p["window"] and bp.get(x, y, -1) in (None, 0):
                     bp.set(x, y, -1, b("potted_plant"))
+        if self.spec.get("gen", 2) >= 2 and self.base == 0:
+            self._facade_v2(top, y)
+
+    # ------------------------------------------------------------------ generation-2 shopfronts and street faces
+    def _front_free(self, x, yy):
+        return self.bp.get(x, yy, -1) in (None, 0)
+
+    def _facade_v2(self, top, y):
+        """The street face of a building, by culture: the Neon Prefectures' canopies, paper lanterns, noren and neon blade
+        signs; the Elder Remnant's rune lamps and gilded lintels; café awnings and a terrace table out front."""
+        p = self.p
+        bp = self.bp
+        w = self.w
+        dx0 = self.door_x
+        shop = self.kind in ("shop", "workshop", "tavern", "cafe", "noodle", "arcade", "konbini")
+        if self.cult == "neo" and self.tier <= 2:
+            # a kawara canopy over the ground floor of a two-storey machiya, lanterns hanging under it by the door
+            if self.floors > 1:
+                for x in range(0, w):
+                    if self._front_free(x, y + 3):
+                        bp.set(x, y + 3, -1, p["roof_st"], S_)
+            lantern_y = y + 2 if self.floors > 1 else y + 3
+            for ddx in (-1, 1):
+                x = dx0 + ddx
+                if 0 <= x < w and self._front_free(x, lantern_y) and bp.get(x, lantern_y + 1, -1) not in (None, 0):
+                    bp.set(x, lantern_y, -1, b("paper_lantern"))
+            if shop:
+                # the noren: a short cloth curtain over the door
+                ny = y + 2 if self.floors > 1 else y + 3
+                if ny == y + 2:
+                    ny = None                             # (the canopy is right above the door: no room for a curtain)
+                if ny is not None and self._front_free(dx0, ny):
+                    bp.set(dx0, ny, -1, p["awning"])
+        if self.cult in ("neo", "meridian") and shop and (self.tier >= 2 or self.p.get("tech", 0) > 0.7) and self.floors > 1:
+            # a neon blade sign on the corner of the facade, two or three storeys of light
+            neon = [B.NEON[c] for c in ("pink", "cyan", "amber", "red", "blue", "purple", "green") if c in B.NEON]
+            col = self.rng.choice(neon)
+            sx = w - 1 if self.rng.random() < 0.5 else 0
+            if abs(sx - dx0) > 1:
+                for yy in range(y + 2, min(top, y + 2 + 2 * self.floors)):
+                    if self._front_free(sx, yy):
+                        bp.set(sx, yy, -1, col)
+        if self.cult == "elder":
+            for ddx in (-1, 1):
+                x = dx0 + ddx
+                v = bp.get(x, y + 1, 0)
+                if 0 < x < w - 1 and v is not None and B.SHAPE[v] == "cube" and v != p["window"]:
+                    bp.set(x, y + 1, 0, b("rune_lamp"))
+            for x in range(max(0, dx0 - 1), min(w, dx0 + 2)):
+                v = bp.get(x, y + 2, 0)
+                if v is not None and B.SHAPE[v] == "cube" and v != p["window"]:
+                    bp.set(x, y + 2, 0, b("ancient_trim"))
+        if self.kind == "cafe":
+            # a striped awning over the windows (not over the sign) and, in a good street, a table out front
+            for x in range(0, w):
+                if abs(x - dx0) <= 1:
+                    continue
+                if self._front_free(x, y + 3) and bp.get(x, y + 2, 0) not in (None, 0):
+                    bp.set(x, y + 3, -1, p["awning"])
+            if self.tier >= 2:
+                cand = [x for x in range(1, w - 1) if abs(x - dx0) >= 3]
+                if cand:
+                    tx = self.rng.choice(cand)
+                    if all(self._front_free(xx, y) and self._front_free(xx, y + 1) for xx in (tx - 1, tx, tx + 1)):
+                        bp.set(tx, y, -2, b("cafe_table"))
+                        bp.set(tx, y + 1, -2, b("coffee_cup"))
+                        for ddx, f in ((-1, E_), (1, W_)):
+                            bp.set(tx + ddx, y, -2, p["chair"], f)
+                            bp.anchor("seat", tx + ddx, y, -2, face=f, block=p["chair"], table=(tx, y, -2), terrace=True)
+        if self.kind == "museum":
+            for ddx in (-2, 2):
+                x = dx0 + ddx
+                if 0 < x < w - 1 and bp.get(x, y + 2, -1) in (None, 0):
+                    bp.set(x, y + 2, -1, b("banner"), N_)
 
     def _ruin(self):
-        bp = self.bp
-        rng = self.rng
-        for key in list(bp.blocks.keys()):
-            bid_, meta, ph = bp.blocks[key]
-            if bid_ == 0:
-                continue
-            x, y, z = key
-            r = rng.random()
-            height_factor = max(0.0, y) / max(1, self.top)
-            if y > 0 and r < 0.15 + height_factor * 0.55:
-                bp.blocks[key] = (0, 0, ph)
-            elif bid_ in (b("stone_bricks"), b("cobblestone")) and r < 0.6:
-                bp.blocks[key] = (b("mossy_stone_bricks") if bid_ == b("stone_bricks") else b("mossy_cobblestone"), 0, ph)
-            elif B.FURNITURE[bid_] is not None or B.IS_STATION[bid_] or B.IS_DOOR[bid_] or B.SHAPE[bid_] in ("bed", "torch", "lantern", "sign"):
-                bp.blocks[key] = (0, 0, ph) if r < 0.8 else (b("crate"), 0, ph)
-        bp.tiles = {}
-        bp.anchors = [a for a in bp.anchors if a["kind"] == "door"]
-        bp._ordered = None
+        collapse(self.bp, self.rng, self.top)
 
 
 def build_house(spec):

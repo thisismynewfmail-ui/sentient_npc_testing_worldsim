@@ -22,6 +22,8 @@ from ..world import blocks as B
 from .blueprint import Blueprint, PH_FOUND, PH_FLOOR, PH_WALL, PH_ROOF, PH_OPEN, PH_INTERIOR, PH_FURNISH
 from .palettes import palette
 from .house_engine import Furnisher, Plan, NEIGH, N_, E_, S_, W_, DOOR_UPPER, STOREY
+from .interiors import Interiors
+from .ruins import collapse
 
 b = B.bid
 
@@ -68,7 +70,7 @@ def box_walls(bp, x0, y0, z0, x1, y1, z1, mat):
             bp.set(x1, y, z, mat)
 
 
-class MegaBase(Furnisher):
+class MegaBase(Furnisher, Interiors):
     """Common state for megastructure builders."""
 
     def __init__(self, spec):
@@ -133,23 +135,7 @@ class MegaBase(Furnisher):
 
 
 def ruin_blueprint(bp, rng):
-    top = max(1, bp.top)
-    for key in list(bp.blocks.keys()):
-        bid_, meta, ph = bp.blocks[key]
-        if bid_ == 0:
-            continue
-        x, y, z = key
-        r = rng.random()
-        if y > 0 and r < 0.12 + 0.6 * (y / top):
-            bp.blocks[key] = (0, 0, ph)
-        elif bid_ in (b("stone_bricks"), b("cobblestone")) and r < 0.55:
-            bp.blocks[key] = (b("mossy_stone_bricks") if bid_ == b("stone_bricks") else b("mossy_cobblestone"), 0, ph)
-        elif B.FURNITURE[bid_] is not None or B.IS_STATION[bid_] or B.IS_DOOR[bid_] or \
-                B.SHAPE[bid_] in ("bed", "torch", "lantern", "sign", "chair", "table", "stool", "bench", "pew", "sofa"):
-            bp.blocks[key] = (0, 0, ph) if r < 0.85 else (b("crate"), 0, ph)
-    bp.tiles = {}
-    bp.anchors = [a for a in bp.anchors if a["kind"] == "door"]
-    bp._ordered = None
+    collapse(bp, rng, max(1, bp.top))
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +238,9 @@ class TowerBuilder(MegaBase):
         for z in range(d):
             bp.set(0, top + 1, z, wall)
             bp.set(w - 1, top + 1, z, wall)
-        if kind in ("office", "bank_hq") and modern:
+        if modern and self.spec.get("gen", 2) >= 2 and floors >= 3:
+            self._facade_v2(floors, top)
+        elif kind in ("office", "bank_hq") and modern:
             for yy in range(top + 2, top + 8):
                 bp.set(w // 2, yy, d // 2, b("steel_beam"))
             bp.set(w // 2, top + 8, d // 2, b("lamp_block"))
@@ -264,6 +252,117 @@ class TowerBuilder(MegaBase):
         if name:
             self.sign(self.door_x + 1, 3, -1, name)
         return self.finish(floors=floors, top=top, units=units, door=(self.door_x, 1, 0), storey_h=STOREY)
+
+    def _facade_v2(self, floors, top):
+        """The face of a modern tower: a podium of stone and shop glass with a canopy over the door, then one of three
+        curtain walls (glass with steel fins, banded spandrels, a concrete grid), a crown of light, and on the roof a
+        helipad and spire for an office tower or a garden and water tank for an apartment block.  Only the outer
+        wall changes: every room, door and stair stays as it was."""
+        bp = self.bp
+        rng = random.Random(self.spec.get("seed", 1) * 31 + 7)
+        w, d = self.w, self.d
+        kind = self.kind
+        glass = rng.choice([b("glass_teal"), b("glass_tinted"), b("glass_blue"), b("glass_teal")])
+        frame = rng.choice([b("facade_panel"), B.CONCRETE["white"], B.CONCRETE["dark"], b("facade_panel")])
+        fin = rng.choice([b("steel_beam"), frame])
+        style = rng.choice(["curtain", "banded", "grid"]) if kind != "apartment" else rng.choice(["banded", "grid", "grid"])
+        podium = b("polished_granite") if rng.random() < 0.6 else B.CONCRETE["dark"]
+        sx, zc = self.sx, self.zc
+
+        def wall_cells():
+            for x in range(1, w - 1):
+                yield (x, 0)
+                yield (x, d - 1)
+            for z in range(1, d - 1):
+                yield (0, z)
+                yield (w - 1, z)
+
+        def along(x, z):
+            return x if z in (0, d - 1) else z
+        for k in range(floors):
+            y0 = k * STOREY
+            for (x, z) in wall_cells():
+                for yy in range(y0, y0 + STOREY):
+                    cur = bp.get(x, yy, z)
+                    if cur is None or cur == 0 or B.IS_DOOR[cur] or B.SHAPE[cur] in ("sign",):
+                        continue
+                    if k == 0 and z == 0 and abs(x - self.door_x) <= 1:
+                        continue                                  # the entrance and its frame
+                    a = along(x, z)
+                    if k < 2 and kind != "apartment":
+                        # the podium: stone piers between tall shop windows
+                        v = podium if (a % 3 == 0 or yy == y0) else glass
+                    elif yy == y0:
+                        v = frame                                 # spandrel at every floor
+                    elif style == "curtain":
+                        v = fin if a % 4 == 0 else glass
+                    elif style == "banded":
+                        v = frame if (a % 6 == 0 or yy == y0 + 3) else glass
+                    else:
+                        v = frame if a % 3 == 0 else glass
+                    bp.set(x, yy, z, v)
+        for (x, z) in ((0, 0), (w - 1, 0), (0, d - 1), (w - 1, d - 1)):
+            bp.fill(x, 1, z, x, top, z, fin if style == "curtain" else frame)
+        # a canopy over the way in (at the second floor's slab: three blocks of headroom under it)
+        for x in range(max(0, self.door_x - 2), min(w, self.door_x + 3)):
+            for z in (-1, -2):
+                bp.set(x, STOREY, z, b("slab_concrete"))
+        # the crown: the top floor all glass, a band of light round the parapet
+        y0 = (floors - 1) * STOREY
+        if kind in ("office", "bank_hq", "hotel"):
+            for (x, z) in wall_cells():
+                for yy in range(y0 + 1, y0 + STOREY):
+                    if bp.get(x, yy, z) not in (None, 0) and not B.IS_DOOR[bp.get(x, yy, z)]:
+                        bp.set(x, yy, z, glass)
+        for (x, z) in wall_cells():
+            bp.set(x, top + 1, z, b("led_panel") if along(x, z) % 2 == 0 else frame)
+        for (x, z) in ((0, 0), (w - 1, 0), (0, d - 1), (w - 1, d - 1)):
+            bp.set(x, top + 1, z, frame)
+        # the roof
+        if kind in ("office", "bank_hq") and w >= 13 and d >= 11:
+            # a helipad: a pale square with a yellow ring and an H
+            cx, cz = 2 + 3, d // 2
+            for x in range(cx - 3, cx + 4):
+                for z in range(cz - 3, cz + 4):
+                    if 1 <= x < w - 1 and 1 <= z < d - 1:
+                        ring = max(abs(x - cx), abs(z - cz)) == 3
+                        h = (abs(x - cx) == 1 and abs(z - cz) <= 2) or (x == cx and z == cz)
+                        bp.set(x, top, z, b("asphalt_line_yellow") if (ring or h) else B.CONCRETE["gray"])
+            mx, mz = w - 4, d // 2
+        else:
+            mx, mz = w // 2, d // 2
+        if kind in ("office", "bank_hq"):
+            tall = 10 if kind == "bank_hq" else 6
+            for yy in range(top + 1, top + tall):
+                bp.set(mx, yy, mz, b("steel_beam"))
+            bp.set(mx, top + tall, mz, b("lamp_block"))
+            for yy in range(top + 2, top + tall, 3):
+                for (dx, dz) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    bp.set(mx + dx, yy, mz + dz, b("iron_bars"))
+        elif kind == "apartment":
+            # a roof garden: lawn, two trees in planters, a bench; and the water tank on its legs
+            for x in range(2, w - 2):
+                for z in range(2, d - 2):
+                    if bp.get(x, top + 1, z) in (None, 0):
+                        bp.set(x, top, z, b("grass"))
+            for (tx, tz) in ((3, 3), (w - 7, d - 4)):
+                if 2 <= tx < w - 2 and 2 <= tz < d - 2:
+                    bp.set(tx, top + 1, tz, b("planter"))
+                    bp.set(tx, top + 2, tz, B.LOG["oak"])
+                    for dx in (-1, 0, 1):
+                        for dz in (-1, 0, 1):
+                            if bp.get(tx + dx, top + 3, tz + dz) in (None, 0):
+                                bp.set(tx + dx, top + 3, tz + dz, B.LEAVES["oak"])
+                    bp.set(tx, top + 4, tz, B.LEAVES["oak"])
+            bx, bz = w // 2, 2
+            if bp.get(bx, top + 1, bz) in (None, 0):
+                bp.set(bx, top + 1, bz, b("bench"), S_)
+            tx, tz = w - 4, 2
+            for (lx, lz) in ((tx, tz), (tx + 1, tz), (tx, tz + 1), (tx + 1, tz + 1)):
+                bp.set(lx, top + 1, lz, b("iron_bars"))
+                bp.set(lx, top + 2, lz, b("iron_block"))
+                bp.set(lx, top + 3, lz, b("iron_block"))
+                bp.set(lx, top + 4, lz, b("metal_plate"))
 
     def _storey(self, k, y, double):
         """Rooms for one storey; returns unit descriptors."""
@@ -945,8 +1044,99 @@ class SpecialBuilder(MegaBase):
     def build(self):
         fn = {"mine": self._mine, "docks": self._docks, "windmill": self._windmill, "lighthouse": self._lighthouse,
               "deep_hall": self._deep_hall, "watermill": self._watermill, "crypt": self._crypt, "shrine": self._shrine,
-              "watchtower": self._watchtower}[self.kind]
+              "watchtower": self._watchtower, "pagoda": self._pagoda}[self.kind]
         return fn()
+
+    def _pagoda(self):
+        """The Prefectures' landmark: a stone plinth, a shrine room on the ground floor and three to five storeys of
+        lacquered posts, paper screens and kawara eaves that reach out and turn up at the corners, narrowing to a spire."""
+        bp = self.bp
+        w = d = self.w = self.d = 9
+        bp.w = bp.d = 9
+        self.door_x = 4
+        red, dark, screen = b("lacquer_red"), B.PLANKS["dark"], b("paper_screen")
+        tile, step = B.ROOF["kawara"], B.STAIRS["kawara"]
+        storeys = 5 if self.tier >= 3 else (4 if self.tier >= 2 else 3)
+        bp.phase = PH_FOUND
+        bp.air(0, 1, 0, w - 1, 6 * storeys + 12, d - 1)
+        bp.fill(0, -1, 0, w - 1, -1, d - 1, b("stone_bricks"))
+        bp.fill(0, 0, 0, w - 1, 0, d - 1, b("polished_granite"))
+        bp.fill(1, 0, 1, w - 2, 0, d - 2, b("tatami") if self.tier < 3 else b("parquet"))
+        # the ground storey: walls of timber and screen between red posts, a door in front, 3 blocks of headroom
+        bp.phase = PH_WALL
+        for y in range(1, 4):
+            for x in range(1, 8):
+                for z in (1, 7):
+                    bp.set(x, y, z, screen if (y in (2, 3) and x not in (1, 7) and x % 2 == 0) else (red if x % 2 else dark))
+            for z in range(1, 8):
+                for x in (1, 7):
+                    bp.set(x, y, z, screen if (y in (2, 3) and z not in (1, 7) and z % 2 == 0) else (red if z % 2 else dark))
+        for (x, z) in ((1, 1), (7, 1), (1, 7), (7, 7)):
+            bp.fill(x, 1, z, x, 3, z, red)
+        bp.fill(1, 4, 1, 7, 4, 7, dark)
+        bp.phase = PH_OPEN
+        self.door(4, 1, 1, N_, main=True)
+        bp.phase = PH_ROOF
+        lo, hi = 0, 8                  # the first eave reaches the edge of the plinth
+        y = 4
+
+        def eave(lo, hi, yy):
+            for x in range(lo, hi + 1):
+                bp.set(x, yy, lo, step, S_)
+                bp.set(x, yy, hi, step, N_)
+            for z in range(lo + 1, hi):
+                bp.set(lo, yy, z, step, E_)
+                bp.set(hi, yy, z, step, W_)
+            for (cx, cz, f) in ((lo, lo, S_), (hi, lo, S_), (lo, hi, N_), (hi, hi, N_)):
+                bp.set(cx, yy, cz, tile)
+                bp.set(cx, yy + 1, cz, step, f)
+            for x in range(lo + 1, hi):
+                for z in range(lo + 1, hi):
+                    if bp.get(x, yy, z) in (None, 0):
+                        bp.set(x, yy, z, tile)
+        eave(lo, hi, y)
+        # the upper storeys narrow: 5x5 walls with 7x7 eaves, then 3x3 with 5x5 eaves
+        for k in range(1, storeys):
+            inset = 2 if k < storeys - 1 else 3
+            a, c = inset, 8 - inset
+            y0 = y + 1
+            for yy in range(y0, y0 + 3):
+                for x in range(a, c + 1):
+                    for z in (a, c):
+                        bp.set(x, yy, z, screen if (yy > y0 and a < x < c) else red)
+                for z in range(a, c + 1):
+                    for x in (a, c):
+                        bp.set(x, yy, z, screen if (yy > y0 and a < z < c) else red)
+            # a railing round the balcony this storey stands on
+            for x in range(a - 1, c + 2):
+                for z in (a - 1, c + 1):
+                    if bp.get(x, y0, z) in (None, 0):
+                        bp.set(x, y0, z, B.FENCE["dark"])
+            for z in range(a, c + 1):
+                for x in (a - 1, c + 1):
+                    if bp.get(x, y0, z) in (None, 0):
+                        bp.set(x, y0, z, B.FENCE["dark"])
+            y = y0 + 3
+            eave(a - 1, c + 1, y)
+        # the spire: a gilded finial on a mast of rings
+        for yy in range(y + 1, y + 5):
+            bp.set(4, yy, 4, b("iron_bars") if yy < y + 4 else b("gold_block"))
+        bp.set(4, y + 1, 4, b("gold_block") if self.tier >= 2 else tile)
+        # inside: an altar under paper lanterns, candles, a place to kneel
+        bp.phase = PH_FURNISH
+        bp.set(4, 1, 6, b("altar"), N_)
+        bp.anchor("altar", 4, 1, 6, face=N_, stand=(4, 1, 5))
+        for x in (2, 6):
+            bp.set(x, 1, 6, b("candle"))
+        bp.set(4, 3, 4, b("paper_lantern"))
+        for (x, z) in ((2, 3), (6, 3)):
+            bp.set(x, 1, z, b("potted_plant"))
+        bp.anchor("kneel", 4, 1, 4, face=S_, worship=True)
+        bp.room("shrine", 2, 2, 6, 6, 1, "public")
+        name = self.spec.get("name")
+        if name:
+            self.sign(3, 3, 0, name)
+        return self.finish(top=y + 5, door=(4, 1, 1), storey_h=4)
 
     def _crypt(self):
         """Mausoleum over a two-level descent into a burial hall where the dead rest (and sometimes rise)."""
@@ -1844,7 +2034,7 @@ class OpenBuilder(MegaBase):
 
 TOWER_KINDS = {"apartment", "office", "bank_hq", "hotel", "hospital", "barracks"}
 HALL_KINDS = {"factory", "cathedral", "palace", "longhall", "market_hall", "warehouse_big", "stables"}
-SPECIAL_KINDS = {"mine", "docks", "windmill", "lighthouse", "deep_hall", "watermill", "crypt", "shrine", "watchtower"}
+SPECIAL_KINDS = {"mine", "docks", "windmill", "lighthouse", "deep_hall", "watermill", "crypt", "shrine", "watchtower", "pagoda"}
 OPEN_KINDS = {"plaza", "graveyard", "field", "camp", "garden"}
 MEGA_KINDS = TOWER_KINDS | HALL_KINDS | SPECIAL_KINDS | OPEN_KINDS
 

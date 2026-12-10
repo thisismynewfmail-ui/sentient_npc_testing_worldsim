@@ -435,6 +435,14 @@ class Interact:
             for _ in range(rng.randint(1, 4)):
                 add(rng.choice(["bone", "bone", "gold_nugget", "ring_silver", "ring_gold", "necklace", "candle", "rusty_sword", "skull"]))
             return out
+        if loot == "ancient":
+            # a chest of the lost age: the relic the chronicle gave this site (once), and what its builders left
+            if (tile or {}).get("relic"):
+                add(tile["relic"])
+            for _ in range(rng.randint(2, 5)):
+                add(rng.choice(["gold_nugget", "gold_nugget", "gem_sapphire", "gem_emerald", "gem_ruby", "gem_amethyst",
+                                "glyph_tablet", "ring_gold", "necklace", "map_scroll", "ancient_relic", "book"]))
+            return out
         if furn == "wardrobe":
             wealth = min(4, tier)
             sex = rng.choice("mf")
