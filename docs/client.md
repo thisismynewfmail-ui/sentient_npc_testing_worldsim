@@ -9,6 +9,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `env.js` | sky, sun, moon, stars, haze, rain and snow, and the light shared by world and people |
 | `clouds.js`, `cloudfield.js`, `particles.js`, `emitters.js`, `glow.js`, `biomes.js` | blocky clouds and their shadows, ambient particles, lamp glow, biome colours (weather.md) |
 | `entities.js` | NPCs, creatures and items from snapshots: interpolation, models, labels, speech bubbles |
+| `sight.js` | lines of sight through the blocks (what hides a face, what does not), for name tags and speech bubbles |
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
@@ -144,7 +145,37 @@ loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown 
 
 Nothing is written under the crosshair for blocks or things on the ground; people and creatures still show
 their name and what they are doing. What people say appears centre-screen with their name ("NPC World
-Subtitles" in Settings > Gameplay > Display, `gameplay.subtitles`; every line goes through `UI.say`).
+Subtitles" in Settings > Gameplay > Display, `gameplay.subtitles`; every line goes through `UI.say`) - heard, so
+also through walls.
+
+**Name tags and speech bubbles** (`Entities._labels`, DOM elements in `#labels`, placed over the head each frame) are
+for people only: animals, monsters and things on the ground carry none (look at one to read its name under the
+crosshair; F7 and F10 show creature information). Name tags show within 14 m (`gameplay.show_names`; party members
+in green, anyone marked hostile in red, a star for your favourite), speech bubbles within 28 m - and both only while the camera can
+see the person's head. `Entities._seen` tests two lines through the blocks, to the top of the head and to the mouth
+(taken from the model's head joint, so a sitting, kneeling or lying person is looked at where their head really is),
+and the person is seen if either is clear. `sight.js` `lineClear` walks the cells along the line (Amanatides & Woo):
+
+* opaque cubes and work stations hide the whole cell; so does a paper screen (a cut-out texture painted opaque);
+* glass of every kind, window frames, ice, leaves, grates and crystal (cut-out or blended cubes), water, iron bars,
+  ladders, scaffolding, torches, lamps, candles, chains, signs, paintings, banners, vines, flowers, crops and potted
+  plants never hide a face;
+* everything else (slabs, stairs, doors, fences, walls, gates, beds, chests, tables, chairs, benches, carpets, snow,
+  floodgates, cactus, lava...) hides only where its boxes are (`visualBoxes`): a half slab under the line or an open
+  door beside it hides nothing, a closed door does, the window in the upper half of a glass door does not, and a
+  fence (1.5 high) hides a child's face but not a grown-up's;
+* nothing loaded counts as clear, the cell the camera is in is skipped, and in the admin view nothing above the
+  cutaway (which is not drawn) hides anyone.
+
+Each person's line of sight is tested again about four times a second (each at their own moment, so the tests spread
+over the frames; a 28-block line costs a few microseconds) and at once when they come back into view or the camera
+jumps (respawn, a teleport, fast travel); the tag and bubble fade in and out over 150 ms so an edge going by does not
+make them flicker. A name tag stays while the person's head is within 2.5 m (right beside you, through a door frame).
+The person you are talking to follows the same rule: their words are in the conversation window anyway.
+
+To add a block that looks see-through but is not (a cut-out texture painted opaque all over) put its name in
+`SOLID_CUTOUT` in `sight.js`; a new small decorative shape goes in `DECOR`; a new partial shape needs nothing (its
+`visualBoxes` are used). Run `tests/test_labels.py`.
 
 ## People's looks
 
@@ -168,6 +199,26 @@ for the seed and options (`GET /api/preview.png?seed=&size=&opts=`, redrawn half
 starts with a random number so the sketch and the world agree), and what creating it will take (`SIZES`: time, memory, disk,
 towns). The favourite person steps aside while it is open. `POST /api/new` sends `world: {...}` with the options. The Load
 list shows each world's type and size. If the server cannot describe the options, the old short form is shown.
+
+Name tags, speech bubbles and the entities themselves (`entities.js`):
+
+* `Entities._remove` takes everything of an entity away whatever happens on the way (a model whose `dispose()`
+  throws is still taken out of the scene, its tag and bubble still go), and an entity gone from a snapshot leaves the
+  list before it is removed. (The walking dead, skeletons, ghouls and night stalkers are person models inside a
+  creature: `CreatureModel.dispose` called `dispose()` on their heads' material array and threw. That one throw left
+  every entity after it in the list for good - ghost items, frozen animals and people with their tags - and on
+  leaving the world it stopped `clear()`, so their tags stayed on the screen over the menu and the next game.)
+* each entity's frame runs on its own (`Entities.update` -> `_step`, `_labels`, each guarded): one that fails is
+  reported once (`Entities._fail`) and shows nothing until it works again; a model that cannot be built is tried
+  again only every few seconds;
+* every frame ends with a sweep: a tag or bubble not placed this frame is hidden, so nothing can stay where it was
+  drawn last;
+* with no snapshot for 3 s (connection lost, server stopped) no tags or bubbles show;
+* leaving a world (`Entities.clear`) and the server's clock going back (another world - or the same one - loaded
+  under a running game) forget everything: entities, appearances and pending requests, speech (ids repeat from world
+  to world: "n12" is someone in every world). There is one `#labels` layer: a new game removes any left by another;
+* one game at a time: `Boot.startGame` does nothing while a game is starting or running (a double click on
+  Continue started two games side by side, the hidden one drawing its tags fixed on the screen and never stopped).
 
 ## Leaving a world
 

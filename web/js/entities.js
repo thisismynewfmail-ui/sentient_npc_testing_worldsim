@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { HumanModel, CreatureModel, makeItemMesh } from './models.js';
 import { h, clamp, lerp, lerpAngle } from './util.js';
 import { topHeight } from './shapes.js';
+import { lineClear } from './sight.js';
 
 // Snapshots carry the server tick; positions are interpolated on the server's clock (not on packet
 // arrival times, which bunch up when the network or the browser hiccups). A render clock runs a
@@ -13,6 +14,16 @@ const DELAY_MIN = 0.12; // render at least this far behind the newest server tim
 const DELAY_MAX = 0.4;  // the buffer grows with the measured delivery jitter, up to this
 const EXTRAP = 0.12;    // an entity may be drawn at most this far past its newest snapshot
 const KEEP = 10;        // snapshots kept per entity
+
+// Name tags and speech bubbles (people only): shown while the camera can see the person's head - tested along
+// two lines (to the top of the head and to the mouth) through the blocks (sight.js), a few times a second per
+// person, and faded in or out so an edge going by does not make them flicker.
+const TAG_DIST = 14;    // name tags within this distance
+const BUBBLE_DIST = 28; // speech bubbles within this distance
+const TAG_NEAR = 2.5;   // a name tag stays, seen or not, while the head is this close (a person right beside you)
+const SIGHT_DT = 0.25;  // each person's line of sight is tested again after about this long
+const FADE = 0.15;      // fade in / out (s)
+const STALE = 3;        // no snapshot for this long: the world isn't live (link lost, server stopped) - no labels
 
 export class Entities {
   constructor(game) {
@@ -37,18 +48,31 @@ export class Entities {
 
   init(scene) {
     scene.add(this.group);
+    // one labels layer: one left behind by an earlier game goes (with whatever it still held)
+    for (const old of document.querySelectorAll('#labels')) old.remove();
     this.labels = h('div', { id: 'labels', style: { position: 'fixed', inset: '0', pointerEvents: 'none' } });
     document.getElementById('ui').appendChild(this.labels);
   }
 
+  // leaving the world (or a new one): nothing of it may stay - no body, no tag, no bubble, and no remembered look or
+  // words either, since ids repeat from world to world ("n12" is someone in every world)
   clear() {
+    this._forgetAll();
+    if (this.labels) this.labels.replaceChildren();
+    this._resetClock();
+    this.lastSnap = undefined;
+    this._camAt = undefined;
+  }
+
+  _forgetAll() {
     for (const e of this.map.values()) this._remove(e);
     this.map.clear();
-    this._resetClock();
-    // a new world: people's ids repeat from world to world ("n12" is someone else there) - forget every look,
-    // every question still open and every word said
-    this.apps.clear(); this.appKeys.clear(); this.appVersion.clear();
-    this.pendingApp.clear(); this.appAsked.clear();
+    this.apps.clear();
+    this.appKeys.clear();
+    this.appVersion.clear();
+    this.pendingApp.clear();
+    this.appAsked.clear();
+    this.lastAppReq = 0;
     this.speech.clear();
   }
 
@@ -57,9 +81,9 @@ export class Entities {
   // server clock bookkeeping for one snapshot packet; returns its server time
   _clock(m, now) {
     const st = (m.tick ?? 0) * TICK;
-    if (this.lastST !== undefined && st < this.lastST - 1) {   // a new world or a restarted server
+    if (this.lastST !== undefined && st < this.lastST - 1) {   // a new world or a restarted server: start afresh
+      this._forgetAll();
       this._resetClock();
-      for (const e of this.map.values()) e.snaps.length = 0;
     }
     if (this.lastST === undefined || st > this.lastST) this.lastST = st;
     // offset of this delivery; the smallest recent one is the best guess of the true clock offset
@@ -89,6 +113,7 @@ export class Entities {
   onSnapshot(m) {
     const now = performance.now() / 1000;
     const st = this._clock(m, now);
+    this.lastSnap = now;
     const seen = new Set();
     for (const s of m.list) {
       seen.add(s.id);
@@ -109,7 +134,8 @@ export class Entities {
         if (s.speech) this.speech.set(s.id, { text: s.speech, until: now + 4 });
       }
     }
-    for (const [id, e] of this.map) if (!seen.has(id)) { this._remove(e); this.map.delete(id); this.pendingApp.delete(id); this.appAsked.delete(id); }
+    // gone from the snapshot: gone from the screen (out of the list first, so nothing can keep it there)
+    for (const [id, e] of this.map) if (!seen.has(id)) { this.map.delete(id); this.pendingApp.delete(id); this.appAsked.delete(id); this._remove(e); }
     this._askLooks(now);
   }
 
@@ -142,14 +168,15 @@ export class Entities {
     this.apps.set(id, app);
     this.appKeys.set(id, key);
     const e = this.map.get(id);
-    if (e && (!same || !e.model)) this._rebuild(e);
+    if (e && (!same || !e.model)) { e.modelFail = undefined; this._rebuild(e); }
   }
 
   onApps(apps) {
     for (const id in apps) {
       this.pendingApp.delete(id);
       this.appAsked.delete(id);
-      if (apps[id]) this._setApp(id, apps[id]);   // (null: not in the world any more - asked again if seen again)
+      if (!apps[id]) continue;   // (null: not in the world any more - asked again if seen again)
+      try { this._setApp(id, apps[id]); } catch (err) { this._fail('look', this.map.get(id) || { id }, err); }   // one bad look can't stop the rest
     }
     // looks of people long gone are kept for a while (they may come back), but not without end
     if (this.apps.size > 800) {
@@ -161,23 +188,43 @@ export class Entities {
     }
   }
 
-  onLook(m) { this._setApp(m.id, m.app); }
+  onLook(m) { try { this._setApp(m.id, m.app); } catch (err) { this._fail('look', this.map.get(m.id) || { id: m.id }, err); } }
 
   say(id, text, name) {
     this.speech.set(id, { text, until: performance.now() / 1000 + Math.min(9, 2.5 + text.length * 0.06), name });
   }
 
   // rebuild every person (e.g. after the Skinnier display option changes)
-  rebuildAll() { for (const e of this.map.values()) if (e.last && e.last.type === 'npc') this._rebuild(e); }
+  rebuildAll() {
+    for (const e of this.map.values()) {
+      if (!e.last || e.last.type !== 'npc') continue;
+      e.modelFail = undefined;
+      try { this._rebuild(e); } catch (err) { this._fail('rebuild', e, err); }
+    }
+  }
 
   _rebuild(e) {
-    if (e.model) { e.model.dispose(); e.model = null; }
+    this._dropModel(e);
     this._ensureModel(e);
+  }
+
+  _dropModel(e) {
+    const m = e.model;
+    e.model = null;
+    if (!m) return;
+    try { m.dispose(); } catch (err) { this._fail('dispose', e, err); }
+    if (m.group && m.group.parent) m.group.parent.remove(m.group);      // (gone from view even if freeing it failed)
   }
 
   _ensureModel(e) {
     if (e.model) return;
     const s = e.last;
+    // a model that could not be built is tried again only now and then (building one is costly)
+    if (e.modelFail !== undefined && performance.now() / 1000 - e.modelFail < 5) return;
+    try { this._buildModel(e, s); } catch (err) { e.modelFail = performance.now() / 1000; this._dropModel(e); throw err; }
+  }
+
+  _buildModel(e, s) {
     if (s.type === 'npc') {
       const app = this.apps.get(e.id);
       if (!app) return;
@@ -193,11 +240,27 @@ export class Entities {
     }
   }
 
+  // everything of one entity goes, whatever happens on the way: a model that fails to free itself must never leave its
+  // body, name tag or speech bubble behind, nor keep the others from being removed (that is how a skeleton's model,
+  // whose dispose() threw, left ghost items, frozen people and their name tags stuck on the screen - even over the menu
+  // and the next game)
   _remove(e) {
-    if (e.model) e.model.dispose();
+    this._dropModel(e);
     this.group.remove(e.obj);
-    if (e.label) e.label.remove();
-    if (e.bubble) e.bubble.remove();
+    if (e.label) { e.label.remove(); e.label = null; }
+    if (e.bubble) { e.bubble.remove(); e.bubble = null; }
+  }
+
+  // an entity's frame failed: say so once (not sixty times a second) and show nothing of it until it works again
+  _fail(where, e, err) {
+    const s = e && e.last;
+    const key = where + ' ' + (s ? s.sp || s.type : '?') + ' ' + (err && err.message);
+    this._errs = this._errs || new Map();
+    const n = (this._errs.get(key) || 0) + 1;
+    this._errs.set(key, n);
+    if (n === 1 && this._errs.size <= 50) console.error('entities: ' + where + ' failed for ' + (e && e.id) + ' (' + (s ? s.sp || s.type : '?') + ')', err);
+    if (e && e.label) e.label.style.display = 'none';
+    if (e && e.bubble) e.bubble.style.display = 'none';
   }
 
   // interpolated state at render time (server clock)
@@ -239,78 +302,107 @@ export class Entities {
     const now = performance.now() / 1000;
     this._tickClock(now);
     this._placed = [];
-    const world = this.game.world;
+    const frame = this.frame || 0;
     const cam = camera.position;
     const w2 = window.innerWidth / 2, h2 = window.innerHeight / 2;
     const v = new THREE.Vector3();
-    const daylight = this.game.env ? this.game.env.daylight : 1;
-    const bright = this.game.env && this.game.env.clock && this.game.env.clock.bright_night;
+    // what the labels need this frame: whether the world is live, whether the camera jumped (respawn, teleport, fast
+    // travel: every line of sight is looked at again at once, no fading), the admin view's cutaway
+    const adm = this.game.admin;
+    const lc = { now, dt, frame, w2, h2, v, camera,
+      live: this.lastSnap !== undefined && now - this.lastSnap < STALE,
+      jumped: !this._camAt || cam.distanceToSquared(this._camAt) > 16,
+      cutY: adm && adm.active && adm.cut ? adm.cutLevel : Infinity };
+    (this._camAt || (this._camAt = new THREE.Vector3())).copy(cam);
     // nearest first (last frame's distances), so close speakers keep their bubble in place
     const list = [...this.map.values()].sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
     for (const e of list) {
-      this._ensureModel(e);
-      // an animal's winter coat came in (or it grew up): draw it again
-      if (e.model && e.model.coatKey !== undefined && e.last && (e.last.coat !== e.model.coatKey || Math.abs((e.last.size || 1) - e.model.sizeKey) > 0.06)) this._rebuild(e);
-      const st = this._state(e);
-      e.pos = st.pos;
-      e.obj.position.set(st.pos[0], st.pos[1], st.pos[2]);
-      e.obj.rotation.y = st.yaw;
-      // smoothed ground speed drives the gait; it settles quickly to zero so nobody walks on the spot
-      e.speed = e.speed === undefined ? st.speed : lerp(e.speed, st.speed, 1 - Math.exp(-dt * (st.speed < e.speed ? 12 : 7)));
-      if (e.speed < 0.05) e.speed = 0;
-      const dist = Math.hypot(st.pos[0] - cam.x, st.pos[1] - cam.y, st.pos[2] - cam.z);
-      e.dist = dist;
-      if (!e.model) continue;
-      // light at the entity
-      const L = world.lightAt(st.pos[0], st.pos[1] + 1.0, st.pos[2]);
-      const sky = Math.pow(L[0] / 15, 1.6) * (0.12 + daylight * 0.98), blk = Math.pow(L[1] / 15, 1.5);
-      const torch = blk > 0.05 ? clamp(blk / (blk + sky * 1.3 + 0.05)) : 0;     // share of the light from lamps and fires
-      e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15), torch);
-      if (e.model.setRot) e.model.setRot(e.last && e.last.dead ? (e.last.rot || 0) : 0);
-      if (e.model.setPregnancy) e.model.setPregnancy(e.last && e.last.preg ? e.last.preg : 0);
-      if (e.model.setCollar) e.model.setCollar(!!(e.last && e.last.collar));
-      const s = st.s;
-      if (s.type === 'item') {
-        e.obj.rotation.y = now * 1.5 + (e.created % 7);
-        e.obj.position.y += 0.25 + Math.sin(now * 2 + e.created) * 0.06;
-        continue;
-      }
-      const far = dist > 36;
-      if (far && (this.frame || 0) % 3 !== (e.id.length % 3)) continue;
-      const ctx = { worldPos: new THREE.Vector3(st.pos[0], st.pos[1], st.pos[2]), far,
-        ground: (side) => {
-          // height of the ground under one foot relative to the body's feet
-          const fx = st.pos[0] + Math.cos(st.yaw) * side * 0.12, fz = st.pos[2] - Math.sin(st.yaw) * side * 0.12;
-          const by = Math.floor(st.pos[1] - 0.01), bx = Math.floor(fx), bz = Math.floor(fz);
-          let hgt = null;
-          for (const yy of [by + 1, by]) {
-            const id = world.get(bx, yy, bz);
-            if (id > 0) { const t = topHeight(id, world.getMeta(bx, yy, bz)); if (t !== null) { hgt = yy + t; break; } }
-          }
-          return hgt === null ? 0 : hgt - st.pos[1];
-        } };
-      e.model.update(dt, Object.assign({}, s, { speed: e.speed, yaw: st.yaw, speech: this.speech.has(e.id) ? 1 : 0 }), ctx);
-      // labels: name tag and speech bubble
-      this._labels(e, s, st, dist, v, camera, w2, h2, now);
+      // each entity on its own: one that fails (a model that can't be built or animated) can't stop the others
+      let st = null;
+      try { st = this._step(e, dt, now, frame, cam); } catch (err) { this._fail('update', e, err); }
+      if (!st || !lc.live) continue;
+      try { this._labels(e, st.s, st, e.dist, lc); } catch (err) { this._fail('labels', e, err); }
     }
-    this.frame = (this.frame || 0) + 1;
+    // nothing may stay where it was drawn last: a tag or bubble not placed this frame is hidden
+    for (const e of this.map.values()) {
+      if (e.label && e.labelFrame !== frame && e.label.style.display !== 'none') e.label.style.display = 'none';
+      if (e.bubble && e.bubbleFrame !== frame && e.bubble.style.display !== 'none') e.bubble.style.display = 'none';
+    }
+    this.frame = frame + 1;
     for (const [id, sp] of this.speech) if (sp.until < now) this.speech.delete(id);
   }
 
-  _labels(e, s, st, dist, v, camera, w2, h2, now) {
-    const headY = s.type === 'npc' ? (this.apps.get(e.id)?.h || 1.7) + 0.35 : (s.h || 1) + 0.3;
-    v.set(st.pos[0], st.pos[1] + headY, st.pos[2]);
-    v.project(camera);
-    const vis = v.z < 1 && v.z > -1 && Math.abs(v.x) < 1.2 && Math.abs(v.y) < 1.2;
-    const showTag = vis && dist < 14 && !s.dead && this.game.settings.gameplay.show_names !== false;
-    const sx = (v.x * w2 + w2) + 'px', sy = (-v.y * h2 + h2) + 'px';
-    if (showTag) {
+  // one entity's frame: place it, light it, animate it; returns its state when its labels are to be looked at
+  _step(e, dt, now, frame, cam) {
+    const world = this.game.world;
+    this._ensureModel(e);
+    // an animal's winter coat came in (or it grew up): draw it again
+    if (e.model && e.model.coatKey !== undefined && e.last && (e.last.coat !== e.model.coatKey || Math.abs((e.last.size || 1) - e.model.sizeKey) > 0.06)) this._rebuild(e);
+    const st = this._state(e);
+    e.pos = st.pos;
+    e.obj.position.set(st.pos[0], st.pos[1], st.pos[2]);
+    e.obj.rotation.y = st.yaw;
+    // smoothed ground speed drives the gait; it settles quickly to zero so nobody walks on the spot
+    e.speed = e.speed === undefined ? st.speed : lerp(e.speed, st.speed, 1 - Math.exp(-dt * (st.speed < e.speed ? 12 : 7)));
+    if (e.speed < 0.05) e.speed = 0;
+    const dist = Math.hypot(st.pos[0] - cam.x, st.pos[1] - cam.y, st.pos[2] - cam.z);
+    e.dist = dist;
+    if (!e.model) return null;
+    // light at the entity
+    const daylight = this.game.env ? this.game.env.daylight : 1;
+    const bright = this.game.env && this.game.env.clock && this.game.env.clock.bright_night;
+    const L = world.lightAt(st.pos[0], st.pos[1] + 1.0, st.pos[2]);
+    const sky = Math.pow(L[0] / 15, 1.6) * (0.12 + daylight * 0.98), blk = Math.pow(L[1] / 15, 1.5);
+    const torch = blk > 0.05 ? clamp(blk / (blk + sky * 1.3 + 0.05)) : 0;     // share of the light from lamps and fires
+    e.model.setLight && e.model.setLight(clamp(Math.max(sky * 1.12, blk * 0.95, bright ? 0.5 : 0.06), 0.06, 1.15), torch);
+    if (e.model.setRot) e.model.setRot(e.last && e.last.dead ? (e.last.rot || 0) : 0);
+    if (e.model.setPregnancy) e.model.setPregnancy(e.last && e.last.preg ? e.last.preg : 0);
+    if (e.model.setCollar) e.model.setCollar(!!(e.last && e.last.collar));
+    const s = st.s;
+    if (s.type === 'item') {
+      e.obj.rotation.y = now * 1.5 + (e.created % 7);
+      e.obj.position.y += 0.25 + Math.sin(now * 2 + e.created) * 0.06;
+      return null;
+    }
+    const far = dist > 36;
+    if (far && frame % 3 !== (e.id.length % 3)) return null;
+    const ctx = { worldPos: new THREE.Vector3(st.pos[0], st.pos[1], st.pos[2]), far,
+      ground: (side) => {
+        // height of the ground under one foot relative to the body's feet
+        const fx = st.pos[0] + Math.cos(st.yaw) * side * 0.12, fz = st.pos[2] - Math.sin(st.yaw) * side * 0.12;
+        const by = Math.floor(st.pos[1] - 0.01), bx = Math.floor(fx), bz = Math.floor(fz);
+        let hgt = null;
+        for (const yy of [by + 1, by]) {
+          const id = world.get(bx, yy, bz);
+          if (id > 0) { const t = topHeight(id, world.getMeta(bx, yy, bz)); if (t !== null) { hgt = yy + t; break; } }
+        }
+        return hgt === null ? 0 : hgt - st.pos[1];
+      } };
+    e.model.update(dt, Object.assign({}, s, { speed: e.speed, yaw: st.yaw, speech: this.speech.has(e.id) ? 1 : 0 }), ctx);
+    return st;
+  }
+
+  // a person's name tag and speech bubble: over their head while the camera can see it. Animals and things have none
+  // (the crosshair still names what you look at, and F7 / F10 show the creatures).
+  _labels(e, s, st, dist, lc) {
+    if (s.type !== 'npc' || !e.obj.visible) return;            // (the admin cutaway hides people above the cut)
+    const sp = this.speech.get(e.id);
+    const wantTag = dist < TAG_DIST && !s.dead && this.game.settings.gameplay.show_names !== false;
+    const wantBubble = !!sp && dist < BUBBLE_DIST;
+    if (!wantTag && !wantBubble) return;
+    const { v, w2, h2, now } = lc;
+    v.set(st.pos[0], st.pos[1] + (this.apps.get(e.id)?.h || 1.7) + 0.35, st.pos[2]);
+    v.project(lc.camera);
+    if (!(v.z < 1 && v.z > -1 && Math.abs(v.x) < 1.2 && Math.abs(v.y) < 1.2)) return;
+    const seen = this._seen(e, st, lc);
+    const tagA = wantTag ? clamp(1.4 - dist / TAG_DIST, 0, 1) * (e.headDist < TAG_NEAR ? 1 : seen) : 0;
+    if (tagA > 0.01) {
       if (!e.label) {
         e.label = h('div', { class: 'nametag' });
         this.labels.appendChild(e.label);
       }
-      const name = s.name || (s.type === 'creature' ? s.sp.replace(/_/g, ' ') : '');
-      const key = name + (s.hp ?? '') + (s.party ? 'p' : '') + (s.hostile ? 'h' : '') + (s.act || '');
+      const name = s.name || '';
+      const key = name + (s.hp ?? '') + (s.party ? 'p' : '') + (s.hostile ? 'h' : '') + (s.act || '') + (dist < 8 ? 'n' : '') + (s.fav ? 'f' : '');
       if (e.labelKey !== key) {
         e.labelKey = key;
         e.label.className = 'nametag' + (s.party ? ' party' : '') + (s.hostile ? ' hostile' : '');
@@ -319,12 +411,13 @@ export class Entities {
         if (s.act && dist < 8) e.label.appendChild(h('div', { style: { fontSize: '10px', color: '#aaa' } }, s.act));
         if (s.hp !== undefined && s.hp < 0.999) e.label.appendChild(h('div', { class: 'hp' }, h('div', { style: { width: (s.hp * 100) + '%' } })));
       }
-      e.label.style.left = sx; e.label.style.top = sy;
-      e.label.style.opacity = clamp(1.4 - dist / 14, 0, 1);
+      e.label.style.left = (v.x * w2 + w2) + 'px'; e.label.style.top = (-v.y * h2 + h2) + 'px';
+      e.label.style.opacity = tagA;
       e.label.style.display = '';
-    } else if (e.label) e.label.style.display = 'none';
-    const sp = this.speech.get(e.id);
-    if (sp && vis && dist < 28) {
+      e.labelFrame = lc.frame;
+    }
+    const bubA = wantBubble ? clamp((sp.until - now) * 1.5, 0, 1) * seen : 0;
+    if (bubA > 0.01) {
       if (!e.bubble) { e.bubble = h('div', { class: 'bubble' }); this.labels.appendChild(e.bubble); }
       if (e.bubble.textContent !== sp.text) e.bubble.textContent = sp.text;
       // keep bubbles of people standing together from covering each other: nearest first, push others up
@@ -339,8 +432,44 @@ export class Entities {
       e.bubble.style.left = bx + 'px';
       e.bubble.style.top = by + 'px';
       e.bubble.style.display = '';
-      e.bubble.style.opacity = clamp((sp.until - now) * 1.5, 0, 1);
-    } else if (e.bubble) e.bubble.style.display = 'none';
+      e.bubble.style.opacity = bubA;
+      e.bubbleFrame = lc.frame;
+    }
+  }
+
+  // can the camera see this person's head? 0..1, faded. Two lines through the blocks - to the top of the head and to
+  // the mouth - and seen if either is clear. Tested again every SIGHT_DT or so (each person at their own moment, so the
+  // tests spread over the frames), at once after a camera jump or when they come back into view.
+  _seen(e, st, lc) {
+    const back = e.sightFrame !== lc.frame - 1;               // not looked at last frame (out of view, out of range)
+    e.sightFrame = lc.frame;
+    if (back || lc.jumped || !(lc.now < e.sightAt)) {
+      const c = lc.camera.position, [a, b] = this._headPoints(e, st), w = this.game.world;
+      e.seen = lineClear(w, c.x, c.y, c.z, a.x, a.y, a.z, lc.cutY) || lineClear(w, c.x, c.y, c.z, b.x, b.y, b.z, lc.cutY);
+      e.headDist = c.distanceTo(a);
+      e.sightAt = lc.now + SIGHT_DT * (0.75 + Math.random() * 0.5);
+      if (back || lc.jumped || e.seenF === undefined) e.seenF = e.seen ? 1 : 0;   // (no fading from a stale state)
+    }
+    const k = Math.min(1, lc.dt / FADE);
+    e.seenF = e.seen ? Math.min(1, e.seenF + k) : Math.max(0, e.seenF - k);
+    return e.seenF;
+  }
+
+  // the top of a person's head and their mouth, in the world (from the head joint, so sitting, kneeling or lying
+  // people are looked at where their head really is)
+  _headPoints(e, st) {
+    const out = this._hp || (this._hp = [new THREE.Vector3(), new THREE.Vector3()]);
+    const head = e.model && e.model.j && e.model.j.head;
+    if (head) {
+      head.updateWorldMatrix(true, false);
+      head.localToWorld(out[0].set(0, 7.4, 0));               // (skin pixels: the head is 8 high, its face at -z)
+      head.localToWorld(out[1].set(0, 2.4, -4.3));
+    } else {
+      const hgt = this.apps.get(e.id)?.h || 1.7;
+      out[0].set(st.pos[0], st.pos[1] + hgt * 0.97, st.pos[2]);
+      out[1].set(st.pos[0], st.pos[1] + hgt * 0.86, st.pos[2]);
+    }
+    return out;
   }
 
   // pick the entity under the crosshair (ray vs capsule)
