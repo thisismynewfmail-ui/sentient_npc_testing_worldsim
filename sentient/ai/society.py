@@ -207,11 +207,12 @@ def landmarks(mgr, tid):
             seat = next((a for a in e.get("anchors", []) if a["k"] == "seat"), None)
             if seat:
                 out.append(("company", seat, e["key"]))
-    # the town's wells stand in the street (plan features, not buildings): everyone knows where to draw water
+    # the town's wells stand in the street (plan features, not buildings): everyone knows where to draw water - in towns
+    # of generation 2 (a version-1 hamlet has a well too, but its people never drew from it: old worlds stay as they were)
+    from ..build.city_engine import plan_town, town_gen
     t = mgr.s.town_by_id.get(tid) if hasattr(mgr.s, "town_by_id") else None
-    if t is not None and not t.get("destroyed"):
+    if t is not None and not t.get("destroyed") and town_gen(t) >= 2:
         try:
-            from ..build.city_engine import plan_town
             plan = plan_town(t, mgr.s.seed)
             y = plan["y"]
             for f in plan.get("features", []):

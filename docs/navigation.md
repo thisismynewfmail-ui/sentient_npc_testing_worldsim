@@ -30,11 +30,12 @@ From a cell to its 8 neighbours at the same level, one up, or one to three down:
 Ladders and the builders' scaffolding (`B.CLIMB`; scaffolding is not solid on the server) are climbed straight up
 and down their column, one cell past the top. From a ladder node the next move may be up onto a ledge of any shape
 (they climb over: the side of a roof's stairs too), a level step, or a step down - never a drop: nobody lets go
-of a ladder above the ground. From somewhere to stand, a builder may take hold of scaffolding beside them, level
-with their feet or a step down (`scaffold_at`: off a roof onto the top of a column), so a roof reached from a column
-is never a dead end. The cost function applies to ladder moves too: `NPCManager.path_cost` keeps everyone who is not
-at work on a site (no `n.d["bld"]`) off scaffolding above where they stand - they may climb down it, never up - and
-keeps a builder out of the places inside their building that the rest of it will close over (`closed_over`, see
+of a ladder above the ground. From somewhere to stand, anyone may take hold of scaffolding or a ladder beside them,
+level with their feet or a step down, at any height of the column (`scaffold_at`: off a roof onto a column - its top or
+a section part-way up; never a vine), so a roof reached from a column is never a dead end. The cost function applies to
+ladder moves too: `NPCManager.path_cost` keeps everyone who is not at work on a site (no `n.d["bld"]`) off scaffolding
+above where they stand - they may climb down it, never up - and keeps a builder out of the places inside their building
+that the rest of it will close over (`closed_over`, unless they are in one already: then any way out will do; see
 building.md).
 A search that starts on a ladder or scaffolding marks its first node `ladder`.
 
@@ -62,7 +63,8 @@ A hop of less than `HOP_V` falls short of a full block (`move_entity` only steps
 Stepping off a ladder or scaffolding, a body holds on (`holding_on`: in a climbable cell or right above the top of
 one, nothing under its feet; or just come off a `ladder` waypoint and not yet `standing`): no gravity, it climbs to
 the next waypoint's height and steps across onto the ledge, instead of sliding down the rungs. The NPC manager
-does not count climbing down as a fall (`fall_start` is cleared while someone clings or is in a climbable cell),
+does not count climbing down as a fall (`NPCManager._track_fall`: `fall_start` is cleared while someone clings or is in
+a climbable cell, whatever they are doing and whatever `on_ground` last said - the Mover's ladder moves never touch it),
 and `society.separate` never shoves anyone holding on.
 
 ## Locked doors
@@ -104,3 +106,6 @@ seats, wardrobes, stoves, taps...). They are kept true to the world, live:
 
 When you add a furniture kind that NPCs should use, add it to both tables in `sim/towns.py`.
 
+From a roof or a floor, the path search steps sideways onto a scaffolding section at any height of its column (and climbs
+down), never onto a ladder that way: a ladder's panel faces one way and a body coming across onto a ladder's back can't take
+hold (the Mover gets on a ladder from its open side); a ladder whose top is level with the floor is walked onto as before.

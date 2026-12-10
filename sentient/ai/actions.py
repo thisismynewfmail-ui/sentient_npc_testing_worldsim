@@ -1305,13 +1305,13 @@ class Build(Action):
             npc.clinging = False
         else:
             self._cling(npc, ctx)
-            # never stand where the building's next blocks go: step aside first
+            # never stand where the building's next blocks go: step aside first (asked by a crewmate, told which block)
             self.way_t = getattr(self, "way_t", 0.0) + dt
-            nudged = bool((npc.d.get("bld") or {}).pop("nudge", False))
+            nudged = (npc.d.get("bld") or {}).pop("nudge", None)
             if (self.way_t > 1.0 or nudged) and not npc.clinging:
                 self.way_t = 0.0
                 if nudged or ctx.build_in_the_way(npc, self.tid, self.proj):
-                    spot = ctx.build_step_aside(npc, self.tid, self.proj)
+                    spot = ctx.build_step_aside(npc, self.tid, self.proj, blocked=tuple(nudged) if isinstance(nudged, (list, tuple)) else None)
                     if spot and self.go(npc, ctx, spot, near=0.0, max_nodes=600):
                         self.phase = "aside"
                         self._dbg(npc, state="stepping out of the way", spot=list(spot))
@@ -1380,6 +1380,11 @@ class Build(Action):
                     self.phase, self.t = "fetch", 0.0
                 elif self.phase == "aside":
                     self.phase, self.t = "plan", 0.0
+                    # settle in the middle of the cell they stepped to: the Mover stops up to 0.35 short of it, and from
+                    # there their body can still be in the way of the block they made room for
+                    cxp, czp = math.floor(npc.pos[0]) + 0.5, math.floor(npc.pos[2]) + 0.5
+                    if not nav.embedded(ctx.world, [cxp, npc.pos[1], czp]):
+                        npc.pos[0], npc.pos[2] = cxp, czp
                 elif self.phase in ("scaffold_go", "climb"):
                     self.phase, self.t = "scaffold", 0.0
                 else:
@@ -1403,6 +1408,7 @@ class Build(Action):
                 up = self.target is not None and dep is not None and self.target[1][1] - dep[1] >= 3
                 self.carry = self.CARRY * (2 if up else 1)
                 self._dbg(npc, state="carrying materials")
+                ctx.build_renew(npc, self.tid, self.proj)        # (getting on with their stretch: it stays theirs)
                 self.phase = "plan"
                 # they walk back with what the next block is made of in their arms
                 bid = ctx.build_block_of(self.tid, self.proj, self.target[0]) if self.target else 0
@@ -1523,6 +1529,8 @@ class Build(Action):
         if self.away > 4:
             ctx.build_release(npc, self.tid, self.proj)
             return "fail"                        # no way to the site from here: someone else will take the work
+        if self.queue and self.slice is not None and getattr(npc, "id", None) not in (self.proj.get("claims") or {}):
+            self.queue = []                      # their stretch went to someone else while they were away from it: a new one
         if not self.queue:
             c = ctx.build_claim(npc, self.tid, self.proj)
             if not c:
@@ -1604,6 +1612,8 @@ class Build(Action):
         npc.held = None
         npc.clinging = False                     # (off a scaffold they climb down; see the NPC manager)
         npc.d.pop("bld", None)
+        if getattr(self, "proj", None) and getattr(self, "tid", None):
+            ctx.build_release(npc, self.tid, self.proj)    # their stretch is free for the rest of the crew (off to eat, to bed)
 
 
 @register
@@ -1621,10 +1631,11 @@ class UpgradeStation(AtAnchor):
         if self.t < self.d:
             return "run"
         ok = ctx.upgrade_station(npc, self.a)
-        if ok:
-            npc.mind.feel("pride", 0.4, None, "upgraded my %s" % (self.a.get("station") or "station").replace("_", " "), None, ctx.now())
-            npc.mind.think(ctx.now(), "That's better. The new %s will serve us well." % (self.a.get("station") or "station").replace("_", " "))
         npc.held = None
+        if not ok:
+            return "fail"                        # (the stock fell short meanwhile: not again for a while)
+        npc.mind.feel("pride", 0.4, None, "upgraded my %s" % (self.a.get("station") or "station").replace("_", " "), None, ctx.now())
+        npc.mind.think(ctx.now(), "That's better. The new %s will serve us well." % (self.a.get("station") or "station").replace("_", " "))
         return "done"
 
 
