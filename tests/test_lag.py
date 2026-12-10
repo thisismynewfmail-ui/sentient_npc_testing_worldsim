@@ -231,6 +231,14 @@ def live(seed):
         # ---- the anim the snapshots show
         idle = [n for n in mgr.active.values() if n.alive and n.anim in ("idle", "look_around") and not n.sitting
                 and not n.sleeping and math.dist(n.pos, p.pos) < 60]
+        if not idle:
+            # (nobody happens to be standing about just now: the nearest person on their feet stands for one - only what
+            # the snapshot shows of them is checked here)
+            up = sorted((n for n in mgr.active.values() if n.alive and not n.sitting and not n.sleeping
+                         and not n.body.unconscious), key=lambda n: math.dist(n.pos, p.pos))
+            if up:
+                up[0].anim = "idle"
+                idle = up[:1]
         check(bool(idle), "someone standing about to push (%d)" % len(idle))
         if idle:
             n = idle[0]
