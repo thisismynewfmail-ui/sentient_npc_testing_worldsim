@@ -11,6 +11,35 @@ REP_TAGS = ["hero", "friend", "soldier", "enemy", "thug", "musician", "merchant"
             "benefactor", "outsider", "noble_ally", "traitor", "builder", "farmer", "scholar"]
 SKILLS = ["melee", "knife", "firearm", "bow", "unarmed", "stealth", "speech", "trade", "crafting", "smithing", "cooking", "farming",
           "medicine", "music", "building", "mining", "woodcutting", "fishing", "alchemy", "animal_handling", "survival"]
+MAP_SCALE = (0.01, 8.0)       # the world map's zoom, pixels per block (the largest worlds zoom out furthest)
+
+
+def _num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def clean_map_view(v):
+    """The world map's saved view {"cx", "cz", "scale"} - or None for anything else (an older save, a damaged value)."""
+    if not isinstance(v, dict):
+        return None
+    cx, cz, sc = _num(v.get("cx")), _num(v.get("cz")), _num(v.get("scale"))
+    if cx is None or cz is None or sc is None:
+        return None
+    return {"cx": round(cx, 1), "cz": round(cz, 1), "scale": round(max(MAP_SCALE[0], min(MAP_SCALE[1], sc)), 4)}
+
+
+def clean_marker(v):
+    """The map marker {"x", "z", "y"} - or None."""
+    if not isinstance(v, dict):
+        return None
+    x, z, y = _num(v.get("x")), _num(v.get("z")), _num(v.get("y"))
+    if x is None or z is None:
+        return None
+    return {"x": round(x, 1), "z": round(z, 1), "y": int(y) if y is not None else None}
 
 
 class Player:
@@ -59,6 +88,9 @@ class Player:
         self.waypoint = None      # [x, y, z] of the waypoint block set down last: respawn there, L to go back
         self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint)
         self.visited = None       # ids of the towns the player has been inside (fast travel, sim/travel.py); None until known
+        self.map_view = None      # the world map's view when last closed: {"cx", "cz", "scale"} (sim/travel.py)
+        self.marker = None        # the map marker set with a right-click: {"x", "z", "y"} (y from the world map) or None
+        self.flying = False       # flying in creative mode (a double-press of Space in the browser); never saved
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -158,7 +190,8 @@ class Player:
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
                 "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit,
-                "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None}
+                "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None,
+                "map_view": self.map_view, "marker": self.marker}
 
     @classmethod
     def from_json(cls, d):
@@ -176,6 +209,8 @@ class Player:
                 setattr(p, k, d[k])
         if isinstance(d.get("visited"), list):
             p.visited = [str(v) for v in d["visited"]]   # (a save from before fast travel has none: sim/travel.py fills it in)
+        p.map_view = clean_map_view(d.get("map_view"))   # (older saves have neither: the map opens on you, no marker)
+        p.marker = clean_marker(d.get("marker"))
         for s in SKILLS:
             p.skills.setdefault(s, 0.15)     # skills added since the save was made
         if getattr(p, "kit", 1) < 2:

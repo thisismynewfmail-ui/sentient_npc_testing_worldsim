@@ -40,6 +40,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | NPC Collar (hotbar 8): on / off | right mouse on a person | Yank the collar chain | left mouse (collar in hand) |
 | Hook the chain to a block / take it back | right mouse on the block | Waypoint: show marker / go back | O / L |
 | Map & fast travel (click a visited town) | M | Party & reputation | P |
+| Map marker: set / remove (on the map) | right mouse | Fly / land (creative) | Space twice |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
 | Hotbar | 1–9, wheel | Drop item | Q |
@@ -51,8 +52,17 @@ there, like placing a block. They come out dazed, with no idea how they got ther
 themselves set down somewhere strange (more so among strangers dressed exactly like them, or shut in) starts
 to wonder whether they are being held.
 
+In creative mode a quick **double-press of Space** takes off and flies (Space up, crouch down, sprint faster); another
+double-press - or coming down onto the ground - lands, and a flight ended in mid-air never hurts.
+
 **Waypoint**: you start with one. Set it down and it is your respawn point, with a beam and a marker (and the
 distance) you can see through walls; O shows or hides the marker, L takes you straight back to it.
+
+**Map marker**: right-click the world map to set a marker there (right-click again, anywhere, to take it away). It stands
+in the world as a brass-and-ember beacon - a pillar of light from the ground, a turning ring, a floating compass-star with
+the distance under it, readable near or far - and shows on the compass at the top of the screen; it is kept with your
+save. The map remembers where it was looking and how far it was zoomed, between opening it and across saves. Escape
+closes the map (or any other window) and nothing else.
 
 **Creative palette**: in creative mode the inventory's right-hand panel is a searchable, grouped palette of every
 block and item - click for a stack, right-click for one.
@@ -87,6 +97,12 @@ from your pack. Your party comes with you (anyone told to wait stays), and so do
 can't set off with something dangerous close by, a guard after you, while swimming, falling, bleeding or shut in. While
 the map is open, every party of explorers away from home moves on it, live - hover one to see who they are and where
 they are going.
+
+In **creative mode** the map shows everything - every town (the hidden peoples' too) and every site of the lost age -
+and every place on it is a destination: click any town, visited or not, any site, any party of explorers (you arrive
+wherever they have got to, beside them and their camp, and they walk on) or your marker. The journey still takes its
+time and the world lives through it, unless you tick "Arrive at once". You arrive on open ground - never in a wall, in
+water, on a roof, up a tree or in a pit - with the land loaded and the people there awake.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
@@ -388,6 +404,18 @@ A few minutes (Node.js, and Playwright for the browser part): the lettering's la
 Node; a shop sign's words and people in the chunk payload, the player's signs and the sign editor, a crew-built shop's
 sign from laying it to its owner's line, all through a reload; and in headless Chromium the words really on screen on a
 generated shop's sign, the crew's and the player's, with no console errors.
+
+```bash
+python tests/test_map_creative.py
+```
+
+About a minute: in creative mode every town (an unvisited one, a hidden one), every site of the lost age, a party of
+explorers far away and the map marker are destinations, survival refuses them; you arrive on standable open ground
+(never in a block, water, a building, a tree or the air) with the chunks loaded; an expedition is brought into the world
+once, at its place, on the ground, with its camp if it is camping, and walks on; "arrive at once" passes no time, an
+ordinary journey does; the map's view and marker are saved and restored (and an older save has neither); flight is
+accepted only in creative mode and a creative fall never hurts. `node tools/map_creative_check.mjs` checks the browser
+side (Escape, zoom kept, the marker and its beacon, flying) and takes screenshots.
 
 ```bash
 python tests/test_collision.py

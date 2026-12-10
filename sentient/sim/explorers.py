@@ -47,6 +47,7 @@ from ..core import errors
 from ..core.rng import hash64, clamp
 from ..persist import writer
 from ..world import blocks as B
+from ..world.chunk import H
 from ..items import items as I
 from ..ai import routes as R
 from ..ai import landscape as L
@@ -451,6 +452,31 @@ class Explorers:
         if top is not None and 0 < top < 250:
             return top + 1
         return R.landmap(self.s.wm).surface(x, z)
+
+    def _ground(self, x, z, y_ref=None):
+        """The feet height of a place to stand on the ground in column (x, z) - never up in a tree's crown, on a log or
+        under water - the one nearest y_ref (the height the route or the map gives) when there are several (a ledge, a
+        cave), else the highest; None when the column is not loaded or has none."""
+        w = self.s.world
+        xi, zi = int(math.floor(x)), int(math.floor(z))
+        top = w.surface_y(xi, zi)
+        if top is None or top == 255:
+            return None
+        best = None
+        for y in range(min(H - 3, top + 1), max(1, top - 32), -1):
+            ok = nav.node_ok(w, xi, y, zi)
+            if ok is None or ok[1] < nav.STAND_H:
+                continue
+            f = w.get(xi, y, zi)
+            g = f if (f and B.SOLID[f] and B.SHAPE[f] in ("slab", "farmland", "stairs")) else w.get(xi, y - 1, zi)
+            if not g or B.IS_LEAVES[g] or B.IS_LIQUID[g] or "log" in B.BLOCKS[g]["tags"] or g == B.bid("lava"):
+                continue
+            if y_ref is None:
+                return ok[0]
+            d = abs(ok[0] - y_ref)
+            if best is None or d < best[0]:
+                best = (d, ok[0])
+        return best[1] if best else None
 
     def name_of(self, nid):
         return self.s.npcs.name_of(nid)
@@ -1202,8 +1228,8 @@ class Explorers:
             for dx in range(-r, r + 1):
                 for dz in (-r, r) if abs(dx) != r else range(-r, r + 1):
                     c = self._camp_cell(bx + dx, by, bz + dz)
-                    if c and self._ring_free(c):
-                        fire = c
+                    if c and self._ring_free(c) and not self._stood_on(c):
+                        fire = c                            # (never where someone stands - the leader's own spot)
                         break
                 if fire:
                     break
@@ -1252,14 +1278,22 @@ class Explorers:
                 continue
             below = w.get(x, yy - 1, z)
             here = w.get(x, yy, z)
-            if below is None or not below or not B.SOLID[below] or B.IS_LIQUID[below] or B.SHAPE[below] != "cube":
-                continue
+            if below is None or not below or not B.SOLID[below] or B.IS_LIQUID[below] or B.SHAPE[below] != "cube" \
+                    or B.IS_LEAVES[below] or "log" in B.BLOCKS[below]["tags"]:
+                continue                                    # (never up in a tree's crown or on a stump)
             if here not in (0,) and not (here and B.REPLACEABLE[here]):
                 continue
             if self.s.townreg.building_at(x, z) is not None:
                 continue
             return (x, yy, z)
         return None
+
+    def _stood_on(self, c):
+        """Someone - a person in the world or the player - stands in cell c (no campfire there)."""
+        p = self.s.player.pos
+        if abs(p[0] - (c[0] + 0.5)) < 0.8 and abs(p[2] - (c[2] + 0.5)) < 0.8 and p[1] - 0.1 < c[1] + 1 and p[1] + 1.8 > c[1]:
+            return True
+        return self.s.npcs.occupies(*c)
 
     def _ring_free(self, c):
         w = self.s.world
@@ -2048,7 +2082,9 @@ class Explorers:
         if w.get_chunk(cx, cz) is None:
             return False
         npcs = self.s.npcs
-        y = self._surface(pos[0], pos[2])
+        y = self._ground(pos[0], pos[2], pos[1] if len(pos) > 2 and pos[1] else None)      # (on the ground, not in the trees)
+        if y is None:
+            y = self._surface(pos[0], pos[2])
         lead = self._activate_member(ex, ex["leader"], at=[pos[0], y, pos[2]])
         if lead is None:
             return False
@@ -2087,8 +2123,10 @@ class Explorers:
             base = near or ex["pos"]
             at = [base[0] + math.cos(ang) * 1.6, base[1], base[2] + math.sin(ang) * 1.6]
         x, z = at[0], at[2]
-        top = self.s.world.surface_y(int(math.floor(x)), int(math.floor(z)))
-        y = (top + 1) if top is not None and 0 < top < 250 else at[1]
+        y = self._ground(x, z, at[1])                      # beside the leader on the ground - never up a tree beside them
+        if y is None:
+            top = self.s.world.surface_y(int(math.floor(x)), int(math.floor(z)))
+            y = (top + 1) if top is not None and 0 < top < 250 else at[1]
         sm["pos_valid"] = False
         n = npcs.activate(nid, at=[x, y, z])
         if n is None:
