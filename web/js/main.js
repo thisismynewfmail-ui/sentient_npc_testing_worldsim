@@ -82,16 +82,24 @@ class Boot {
   }
 
   async startGame() {
-    this.menu.hide();
-    const g = new Game(this);
-    this.game = g;
+    // one game at a time: a double click on Continue (or Play) started a second game beside the first - its frame
+    // loop ran on unseen, its name tags stayed fixed on the screen, and it was never stopped when you left the world
+    if (this._starting || (this.game && this.game.running)) return;
+    this._starting = true;
     try {
-      await g.start();
-    } catch (e) {
-      console.error(e);
-      alert('Could not start the game: ' + e.message);
-      this.game = null;
-      await this.showMenu();
+      this.menu.hide();
+      const g = new Game(this);
+      this.game = g;
+      try {
+        await g.start();
+      } catch (e) {
+        console.error(e);
+        alert('Could not start the game: ' + e.message);
+        this.game = null;
+        await this.showMenu();
+      }
+    } finally {
+      this._starting = false;
     }
   }
 }

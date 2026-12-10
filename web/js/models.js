@@ -80,7 +80,15 @@ export class CreatureModel {
     this.build(snap);
   }
   dispose() {
-    this.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+    // the walking dead, skeletons, ghouls and night stalkers are person models: those free themselves (their heads
+    // carry two materials, skin and face - an array, which has no dispose(): calling it threw, and the throw stopped
+    // the entity list from ever removing anything after them - see entities.js _remove)
+    if (this.human) this.human.dispose();
+    this.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of ms) { if (m.map && !m.map.isShared) m.map.dispose(); m.dispose(); }
+    });
     if (this.group.parent) this.group.parent.remove(this.group);
   }
   _mat(c) { return shadedMaterial({ color: new THREE.Color(c) }); }
