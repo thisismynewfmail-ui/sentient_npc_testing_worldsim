@@ -6,8 +6,10 @@ before fast travel starts with the start town, the town the player stands in, th
 
 The journey (plan).  The way is planned over the world map as any long journey is (ai/routes.py: roads and bridges
 preferred, rivers forded only where calm, lakes and the sea walked round; a stretch no road can cross is crossed by
-boat).  Its walking time is routes.walk_time at the pace of the world's travellers - explorers.WALK, the pace an
-expedition walks the same road; the slowest companion sets it (the old, children, someone dragged on a chain, the
+boat).  Its walking time is routes.walk_time at your own sustained pace on foot - WALK, about seven tenths of the
+4.3 blocks a second you walk in the world (the ground, the climbs and the way through towns cost the rest), so a
+journey never takes longer than walking it yourself would; an expedition (explorers.WALK) is slower, laden and
+scouting as it goes.  The slowest companion sets the pace (the old, children, someone dragged on a chain, the
 exhausted), and a mount of your own carries you RIDE_K times faster when nobody walks beside you.  The days are laid
 out as an expedition lays them out (schedule): a short rest every REST_EVERY of walking, a camp from dusk to dawn -
 unless the rest of the way is shorter than PRESS_ON, when they press on in the dark.  The clock moves on by exactly
@@ -67,7 +69,7 @@ from . import explorers as XP
 from .clock import Clock, DAY_SECONDS
 
 GAME_HOUR = 50.0
-WALK = XP.WALK                 # blocks per game second over open grassland (an expedition's pace)
+WALK = 3.0                     # blocks per game second over open grassland: your sustained pace on foot (you walk 4.3)
 RIDE_K = 2.3                   # on a mount of your own
 FERRY = 2.2                    # blocks per game second by boat, where no way over land goes on
 FERRY_WAIT = 0.75 * GAME_HOUR  # finding a boat
@@ -461,7 +463,7 @@ class Travel:
         return {"come": come, "wait": wait, "gone": gone, "chain": chain, "hooked": hooked, "pets": pets, "mount": mount}
 
     def _pace(self, comp):
-        """The pace of the slowest walker (1.0 = an expedition's), and whether you ride."""
+        """The pace of the slowest walker (1.0 = your own, WALK), and whether you ride."""
         p = self.s.player
         k = 1.0
         if p.body.health() < 0.5 or p.body.energy < 0.15:

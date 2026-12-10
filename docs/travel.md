@@ -28,8 +28,10 @@ player stands in, their home's town and their bed's (`_init_visited`).
   hall, the town hall, the temple...
 * **The way**: `routes.plan_route` over the world map from the player to that point; a gap the land route cannot close
   (an island) is crossed by boat (`FERRY` blocks per second after `FERRY_WAIT`).
-* **The pace**: `explorers.WALK` (an expedition's pace on open grass; `routes.walk_time` weighs the ground and the
-  climbing) times the slowest companion's factor (the old, children, the exhausted, someone dragged on a chain); a
+* **The pace**: `travel.WALK`, your own sustained pace on foot over open grass (3 blocks a second, about seven tenths
+  of the 4.3 you walk in the world, so a journey never takes longer than walking it yourself; an expedition's
+  `explorers.WALK` is slower, laden and scouting; `routes.walk_time` weighs the ground and the climbing) times the
+  slowest companion's factor (the old, children, the exhausted, someone dragged on a chain); a
   following mount of your own (a tamed horse or camel) gives `RIDE_K` when nobody walks beside you.
 * **The days** (`schedule`): as an expedition lays them out - a rest of `REST_FOR` every `REST_EVERY` of walking, a
   camp from dusk to dawn unless less than `PRESS_ON` of the way is left (then they press on in the dark); a departure in
