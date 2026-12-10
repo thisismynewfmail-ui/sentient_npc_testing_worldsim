@@ -91,7 +91,15 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
 
 * **World** — continents drained by real rivers (waterfalls, lakes, deltas), 28 biomes from cherry groves
   and bamboo forests to volcanic ground, snowy taiga and badlands, caves and depths, ores; regions,
-  continents or vast lands up to 8192 blocks across. A history simulation from the year 1500 founds,
+  continents, vast lands, huge (16384) and immense (32768 blocks across) worlds, whose far towns wake as you
+  travel. The New World screen sets the terrain - Continents, Pangaea, Archipelago, Highlands, Canyonlands
+  (mesas, banded canyon walls, natural arches, hoodoos), Fjords, Great Rivers, a Frozen World of ice sheets and
+  sea ice, a Tropical World, Volcanic Isles with lava in their craters - and sliders for the sea, mountains,
+  ruggedness, rivers, climate and biome size; the era (Ancient, Medieval, Age of Sail, Industrial, Modern,
+  Future, or mixed ages), which decides the peoples, their inventions, towns, stores and building styles; how
+  dense the settlements are and of which kinds, the sites of the lost age, ruins and the hidden people; and
+  where you wake. A quick sketch of the land and what creating it will take are shown before you create it.
+  A history simulation from the year 1500 founds,
   grows, ruins and rebuilds hundreds of towns across a dozen civilisations - wars, alliances, plagues,
   dynasties, inventions, trade roads between friendly realms - after a lost age of precursor peoples
   whose vaults, ziggurats, temples, gates and stone circles still stand in the wild, and with a hidden
@@ -260,7 +268,20 @@ Generates a world, plans every town and builds every plot (about 4,500 buildings
 with the NPC movement rules (`tests/walkcheck.py`): doors, beds, seats, counters, chests and profession
 stations must be reachable, every store must have its stations, and plots must fill their lots without
 overlapping each other or the streets. Wilderness crypts, shrines, watchtowers and camps are checked too
-(about 30 seconds; pass a seed and map size to try another world).
+(about 30 seconds; pass a seed and map size to try another world, and world options as JSON, e.g.
+`python tests/test_buildings.py 777 2048 '{"era": "future", "terrain": "canyonlands"}'`).
+
+```bash
+python tests/test_world_options.py          # add "slow" for a 16384-block world as well
+```
+
+About three minutes: the default options make exactly the world no options make; every terrain type and era
+generates and is what it says (one landmass, islands, canyons with arches and hoodoos, ice sheets, lava in the
+craters; each era's peoples, inventions, technology, towns and stores, glass and neon in the future); same seed
+and options, same world; the sliders and site options change what they should; worlds reload with their
+options and regenerate the same chunks. `slow`: a 16384-block world is created with its far towns dormant,
+walking up to one wakes and peoples it (its survey in a worker process, never on the game thread), fast travel
+home leaves the sleeping towns asleep, and it survives a reload.
 
 ```bash
 python tests/test_stores.py

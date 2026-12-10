@@ -89,7 +89,58 @@ PRECURSOR_ARTS = ["star-charts cut in gold", "great water-gardens", "bronze serv
                   "halls lit by the blue fire of the Core", "roads of fitted jade", "songs that could split stone",
                   "towers that rang like bells in the wind", "libraries written on plates of copper"]
 SURVIVING_FATES = ("the Sealing", "the Long Winter", "the Sleep")
+MORE_COLORS = ["#b8860b", "#6a5acd", "#2e8b57", "#cd5c5c", "#4682b4", "#9acd32"]     # peoples past the twelfth (the largest worlds)
 DIRS8 = ["east", "south-east", "south", "south-west", "west", "north-west", "north", "north-east"]
+
+# ---- eras (world option "era", sentient/world/options.py).  The calendar is the same in every era (the chronicle runs
+# from 1500 to the present, 2020, and the clock goes on from there): each world counts the years of its own reckoning,
+# and the era decides what those centuries hold - which peoples rise, what they invent, and how far their technology has
+# come (town "tech", which the city and building engines read: streets, lamps, stores, materials, towers).  Mixed is the
+# world as it was before eras existed.
+ERA_CULTURES = {          # the first four always rise (where the land allows); then some of the rest
+    "ancient": ["sun", "aurelian", "verdant", "stone", "hearth", "frost"],
+    "medieval": ["aurelian", "hearth", "frost", "stone", "sun", "verdant"],
+    "renaissance": ["aurelian", "hearth", "sun", "iron", "frost", "stone", "verdant"],
+    "industrial": ["iron", "hearth", "aurelian", "meridian", "frost", "stone", "sun", "verdant", "ashen"],
+    "modern": ["meridian", "neo", "iron", "hearth", "aurelian", "sun", "frost", "stone", "verdant"],
+    "future": ["meridian", "neo", "iron", "aurelian", "hearth", "sun", "frost", "stone"],
+}
+# the range town technology is mapped into (0 a bronze-age village .. 1 the far future)
+ERA_TECH = {"ancient": (0.04, 0.27), "medieval": (0.14, 0.45), "renaissance": (0.32, 0.6), "industrial": (0.5, 0.8),
+            "modern": (0.8, 0.97), "future": (0.93, 1.0)}
+ERA_INVENTIONS = {
+    "ancient": [("the potter's wheel", "wheel"), ("bronze casting", "bronze"), ("writing on clay", "writing"), ("the plough", "plough"),
+                ("the sailing ship", "sail"), ("iron smelting", "iron"), ("the true arch", "arch"), ("coined money", "coins"),
+                ("the aqueduct", "aqueduct"), ("the star calendar", "calendar"), ("glassmaking", "glass"), ("the water clock", "clock"),
+                ("the crane", "crane"), ("concrete of lime and ash", "concrete"), ("the lighthouse", "lighthouse"),
+                ("the screw pump", "pump"), ("the codex", "codex")],
+    "medieval": [("the heavy plough", "plough"), ("the horse collar", "collar"), ("the windmill", "windmill"), ("the waterwheel", "waterwheel"),
+                 ("crop rotation", "agriculture"), ("the stirrup", "stirrup"), ("the longbow", "longbow"), ("the mechanical clock", "clock"),
+                 ("the compass", "compass"), ("eyeglasses", "optics"), ("the blast furnace", "steel"), ("double-entry bookkeeping", "banking"),
+                 ("gunpowder", "gunpowder"), ("the printing press", "printing"), ("the spinning wheel", "spinning")],
+    "renaissance": [("the printing press", "printing"), ("the astrolabe", "navigation"), ("the galleon", "galleon"), ("the telescope", "optics"),
+                    ("the musket", "gunpowder"), ("the joint-stock company", "stocks"), ("paper money", "banknotes"),
+                    ("the microscope", "microscope"), ("the pendulum clock", "clock"), ("the bank", "banking"), ("the barometer", "barometer"),
+                    ("the chronometer", "chronometer"), ("vaccination", "medicine"), ("the steam pump", "steam"), ("the flying shuttle", "loom")],
+    "industrial": [("the steam engine", "steam"), ("the blast furnace", "steel"), ("the railway", "railway"), ("the telegraph", "telegraph"),
+                   ("the power loom", "loom"), ("vaccination", "medicine"), ("the photograph", "camera"), ("reinforced concrete", "concrete"),
+                   ("the rifled barrel", "rifles"), ("electric light", "electric"), ("the dynamo", "dynamo"), ("the telephone", "telephone"),
+                   ("clockwork automatons", "automaton"), ("the analytical engine", "computing"), ("the combustion engine", "engine"),
+                   ("the airship", "airship")],
+    "modern": [("electric light", "electric"), ("the telephone", "telephone"), ("the motor car", "car"), ("the aeroplane", "aeroplane"),
+               ("radio", "radio"), ("antibiotics", "medicine"), ("the computer", "computing"), ("the jet engine", "jet"),
+               ("the transistor", "transistor"), ("the satellite", "satellite"), ("the internet", "internet"), ("the mobile phone", "phone"),
+               ("solar panels", "solar"), ("the bullet train", "maglev"), ("gene therapy", "genes"), ("thinking machines", "automaton")],
+    "future": [("the internet", "internet"), ("thinking machines", "automaton"), ("fusion power", "fusion"), ("quantum computing", "quantum"),
+               ("the maglev line", "maglev"), ("nano-fabrication", "nano"), ("the orbital elevator", "elevator"),
+               ("longevity therapy", "longevity"), ("holographic light", "holo"), ("weather control", "weather"), ("arcologies", "arcology"),
+               ("the neural link", "neural"), ("antimatter cells", "antimatter")],
+}
+# when a kind of settlement is left out of a world, the nearest kind allowed takes its place
+KIND_FALLBACK = {"metropolis": ["city", "town"], "city": ["town", "metropolis", "village"], "town": ["village", "city", "farm"],
+                 "industrial": ["town", "city", "mining"], "village": ["town", "hamlet", "farm", "fishing"], "hamlet": ["village", "camp", "farm"],
+                 "farm": ["village", "hamlet", "town"], "fishing": ["village", "town", "hamlet"], "mining": ["village", "town", "hamlet"],
+                 "fortress": ["town", "village", "city"], "monastery": ["hamlet", "village"], "camp": ["hamlet", "village"]}
 
 
 def compass(dx, dz):
@@ -125,10 +176,15 @@ def _tidy(name):
 
 
 class History2(History):
-    def __init__(self, seed, worldmap, years=520, n_civs=None):
+    def __init__(self, seed, worldmap, years=520, n_civs=None, opts=None):
         if n_civs is None:
-            n_civs = 6 if worldmap.size < 4096 else (9 if worldmap.size <= 4096 else 11)
+            n_civs = 6 if worldmap.size < 4096 else (9 if worldmap.size <= 4096 else (11 if worldmap.size <= 8192 else
+                                                                                      (13 if worldmap.size <= 16384 else 15)))
         super().__init__(seed, worldmap, years, n_civs)
+        from .options import hist_opts
+        self.opts = hist_opts(opts) if opts else {}       # world options the history depends on (none: as before options)
+        self.era = self.opts.get("era", "mixed")
+        self.inventions = ERA_INVENTIONS.get(self.era, N.INVENTIONS)
         self.precursors = []
         self.trade_routes = []
         self.version = 2
@@ -222,8 +278,13 @@ class History2(History):
             if progress and (y - START_YEAR) % 25 == 0 and y - self._last_told >= 25:
                 self._last_told = y
                 progress("Writing history (year %d)" % y, (y - START_YEAR) / float(self.years))
-        self._finalize()
+        if self.opts:
+            self._finalize_opts()
+        else:
+            self._finalize()
         self._finalize2()
+        if self.era != "mixed":
+            self._era_tech()
         self._contacts()
         self._trade()
         self._progress = None
@@ -264,8 +325,10 @@ class History2(History):
 
     def _found_hidden(self):
         """The Elder Remnant: heirs of one precursor, hidden in the most remote valleys of the world."""
+        if not self.opts.get("hidden", True):
+            return                                       # (world option: no hidden people)
         r = random.Random(hash64(self.seed, "hidden"))
-        n = 1 if self.wm.size <= 2048 else (2 if self.wm.size <= 4096 else 4)
+        n = 1 if self.wm.size <= 2048 else (2 if self.wm.size <= 4096 else (4 if self.wm.size <= 8192 else 6))
         sites = self.wm.sites
         cands = [t for t in self.towns if sites[t["site"]].get("remote", 0) > 0.2 and t["biome"] not in ("beach", "tropical_beach", "wasteland")]
         cands.sort(key=lambda t: -(sites[t["site"]].get("remote", 0) + r.random() * 0.15))
@@ -317,10 +380,28 @@ class History2(History):
         rest = ["sun", "verdant", "frost", "stone", "ashen"]
         r.shuffle(rest)
         order = order + rest
+        if self.era != "mixed":
+            era_c = list(ERA_CULTURES.get(self.era, order))
+            head, tail = era_c[:4], era_c[4:]
+            r.shuffle(tail)
+            order = head + tail
+        terrain = (getattr(self.wm, "opts", None) or {}).get("terrain")
+        if terrain and terrain != "continents":
+            # a world of one kind of land (ice, canyons, islands...): the peoples at home in it rise first
+            fit = {c: sum(1 for t in towns if t["biome"] in V2_CULTURE_BIOMES.get(c, ())) / float(max(1, len(towns))) for c in order}
+            keep = order[:2] if self.era == "mixed" else order[:3]
+            rest_c = sorted(order[len(keep):], key=lambda c: -(fit[c] + r.random() * 0.12))
+            order = keep + rest_c
+            if self.era == "mixed":
+                order = sorted(order, key=lambda c: -(fit[c] + (0.25 if c in keep else 0.0) + r.random() * 0.1))
+        if self.n_civs > len(order) and self.wm.size > 8192:
+            order = order + [c for c in order if c not in ("neo",)]   # (the largest worlds: kindred peoples rise apart)
         caps = []
         used = []
         min_d = self.wm.size * 0.2
         flexible = ("meridian", "hearth", "aurelian", "iron", "neo")
+        if self.era != "mixed" or (terrain and terrain != "continents"):
+            flexible = tuple(order)          # (a world of one age or one land: its peoples settle where they must)
         for cult in order:
             if len(caps) >= self.n_civs:
                 break
@@ -349,8 +430,12 @@ class History2(History):
             cult = used[k]
             info = N.CULTURES[cult]
             vals = {kk: clamp(v + r.uniform(-0.12, 0.12)) for kk, v in info["values"].items()}
-            civ = {"id": "c%d" % (base + k), "culture": cult, "color": CIV_COLORS[k % len(CIV_COLORS)], "capital": towns[ti]["id"],
-                   "government": r.choice(H1.GOVERNMENTS[cult]), "values": vals, "tech": TECH0[cult] + r.uniform(-0.03, 0.03),
+            civ = {"id": "c%d" % (base + k), "culture": cult, "capital": towns[ti]["id"],
+                   "color": CIV_COLORS[k] if k < len(CIV_COLORS) else MORE_COLORS[(k - len(CIV_COLORS)) % len(MORE_COLORS)],
+                   "government": r.choice(H1.GOVERNMENTS[cult]), "values": vals,
+                   # (an era world: every people starts near the middle - growth and expansion as in a mixed world - and the
+                   # whole range is mapped into the era's at the end, _era_tech)
+                   "tech": (TECH0[cult] if self.era == "mixed" else 0.34 + (TECH0[cult] - 0.3) * 0.4) + r.uniform(-0.03, 0.03),
                    "techs": [], "relations": {}, "wars": {}, "founded": START_YEAR - r.randint(20, 300), "fallen": False,
                    "ruler": None, "treasury": 100.0, "dynasty": N.surname(r, cult), "towns": [towns[ti]["id"]]}
             towns[ti]["name"] = self._name(r, cult)
@@ -412,9 +497,10 @@ class History2(History):
                 gain *= 1.0 + 0.12 * sum(1 for o in self.civs if not o["fallen"] and not o.get("hidden")
                                          and civ["relations"].get(o["id"], 0) > 0.3)
                 civ["tech"] = clamp(civ["tech"] + gain * (1.0 - civ["tech"]) ** 0.5, 0, 1.0)
-                idx = int(civ["tech"] * len(N.INVENTIONS) * 1.1)
-                while len(civ["techs"]) < min(idx, len(N.INVENTIONS)):
-                    inv = N.INVENTIONS[len(civ["techs"])]
+                invs = self.inventions
+                idx = int(civ["tech"] * len(invs) * 1.1)
+                while len(civ["techs"]) < min(idx, len(invs)):
+                    inv = invs[len(civ["techs"])]
                     civ["techs"].append(inv[1])
                     town = r.choice(ct)
                     inventor = self.person(civ["culture"], civ["id"], town["id"], y - r.randint(25, 55), "inventor")
@@ -540,6 +626,183 @@ class History2(History):
             self.towns, self.civs = towns, civs
 
     # ------------------------------------------------------------------ the world as it stands now
+    def _finalize_opts(self):
+        """History's last word for a world with options (history.History._finalize, extended): unclaimed sites become
+        camps, ruins, monasteries or hamlets (more or fewer ruins as the world asks), towns take their kind by size and
+        people - as the era allows (no metropolis in the ancient world, factory towns in the industrial age, towers in the
+        modern and future ones) and only of the kinds the world has (the nearest kind allowed stands in for one left out)."""
+        r = self.rng
+        py = self.present_year
+        o = self.opts
+        era = self.era
+        rf = float(o.get("ruins", 1.0))
+        kinds = set(o.get("kinds") or KIND_FALLBACK.keys())
+        BC = H1.BIOME_CULTURE
+
+        def allowed(k):
+            if k in kinds or k == "ruins":
+                return k
+            for alt in KIND_FALLBACK.get(k, ()):
+                if alt in kinds:
+                    return alt
+            for alt in ("village", "town", "hamlet", "city", "farm", "fishing", "mining", "fortress", "monastery", "camp",
+                        "industrial", "metropolis"):
+                if alt in kinds:
+                    return alt
+            return k
+        cult_ok = set(ERA_CULTURES.get(era, [])) or None
+        # unclaimed sites: camps, ruins of the lost age, monasteries, hamlets (before the machine age fewer camps, more hamlets)
+        c0 = 0.25 if era not in ("ancient", "medieval", "renaissance") else 0.12
+        p_camp, p_ruin, p_mon = c0, c0 + 0.2 * rf, c0 + 0.15 + 0.2 * rf + (0.08 if c0 < 0.25 else 0.0)
+        for t in self.towns:
+            if t["civ"] is None:
+                b = t["biome"]
+                roll = r.random()
+                choices = [c for c in BC.get(b, ["hearth"]) if cult_ok is None or c in cult_ok]
+                if not choices:
+                    choices = [c for c in ("hearth", "aurelian", "sun") if cult_ok is None or c in cult_ok] or ["hearth"]
+                if b == "wasteland" or roll < p_camp:
+                    t["culture"] = "ashen" if (cult_ok is None or "ashen" in cult_ok) else r.choice(choices)
+                    t["type"] = "camp"
+                    t["independent"] = True
+                elif roll < p_ruin:
+                    t["culture"] = r.choice(choices)
+                    t["type"] = "ruins"
+                    t["destroyed"] = True
+                    t["destroyed_year"] = START_YEAR - r.randint(50, 900)
+                    t["precursor"] = True
+                elif roll < p_mon:
+                    t["culture"] = r.choice(choices)
+                    t["type"] = "monastery"
+                    t["independent"] = True
+                else:
+                    t["culture"] = r.choice(choices)
+                    t["type"] = "hamlet"
+                    t["independent"] = True
+                t["name"] = N.place_name(r, t["culture"])
+                t["founded"] = START_YEAR + r.randint(0, self.years - 20)
+                t["pop"] = 20 + r.random() * 40
+                t["tech"] = 0.2 + r.random() * 0.2
+                t["wealth"] = 0.15 + r.random() * 0.25
+        # fewer ruins: some towns razed in the wars were raised again; many: more of the small places were abandoned
+        for t in self.towns:
+            if t.get("hidden"):
+                continue
+            if t["destroyed"] and not t.get("precursor") and rf < 1.0 and t.get("civ") and r.random() < (1.0 - rf) * 0.8:
+                t["destroyed"] = False
+                t.pop("destroyed_year", None)
+                t["type"] = None
+                t["pop"] = max(t.get("pop", 0.0), 30.0 + r.random() * 50)
+            elif not t["destroyed"] and rf > 1.0 and not t.get("capital") and not t.get("independent") and t.get("civ") \
+                    and t.get("pop", 0) < 160 and r.random() < (rf - 1.0) * 0.18:
+                t["destroyed"] = True
+                t["destroyed_year"] = py - r.randint(15, 200)
+        # warlike ages can leave half the world in ruins: past the share the world asked for, the people came back to the
+        # places razed in the wars (the ruins of the lost age stay as they are)
+        most = int(len(self.towns) * (0.12 * rf + 0.04))
+        ruined = [t for t in self.towns if t["destroyed"]]
+        if len(ruined) > most:
+            living_civs = [c for c in self.civs if not c["fallen"] and not c.get("hidden")]
+            back = [t for t in ruined if not t.get("precursor") and not t.get("hidden") and t.get("civ")]
+            r.shuffle(back)
+            for t in back[:len(ruined) - most]:
+                civ = self.civ(t["civ"])
+                if (civ is None or civ["fallen"]) and living_civs:
+                    civ = min(living_civs, key=lambda c: math.hypot(self.towns[int(c["capital"][1:])]["x"] - t["x"],
+                                                                     self.towns[int(c["capital"][1:])]["z"] - t["z"]))
+                    t["civ"], t["culture"] = civ["id"], civ["culture"]
+                t["destroyed"] = False
+                t.pop("destroyed_year", None)
+                t["type"] = None
+                t["rebuilt"] = py - r.randint(5, 60)
+                t["pop"] = max(t.get("pop", 0.0), 40.0 + r.random() * 80)
+                if civ is not None and t["id"] not in civ["towns"]:
+                    civ["towns"].append(t["id"])
+        for t in self.towns:
+            if t["destroyed"]:
+                t["type"] = "ruins"
+        # (as history.History._finalize: the towns still without a kind - the hidden people's keep theirs - by size)
+        civ_towns = [t for t in self.towns if not t["destroyed"] and not t["type"]]
+        civ_towns.sort(key=lambda q: -q["pop"])
+        n = len(civ_towns)
+        for rank, t in enumerate(civ_towns):
+            civ = self.civ(t["civ"])
+            cult = t["culture"]
+            q = rank / max(1, n - 1)
+            bio = t["biome"]
+            ctech = civ["tech"] if civ else 0.3
+            if t.get("capital"):
+                if era in ("modern", "future"):
+                    k = "metropolis"
+                elif era in ("ancient", "medieval", "renaissance"):
+                    k = "city"
+                else:
+                    k = "metropolis" if (cult == "meridian" or ctech > 0.8) else "city"
+            elif q < 0.07:
+                k = "metropolis" if (era == "future" or (era == "modern" and r.random() < 0.5)) else "city"
+            elif q < 0.32:
+                if era == "industrial":
+                    k = "industrial" if (cult == "iron" or r.random() < 0.35) else "town"
+                elif era in ("ancient", "medieval", "renaissance"):
+                    k = "town"
+                else:
+                    k = "industrial" if cult == "iron" and r.random() < 0.6 else "town"
+            elif q < 0.88:
+                if bio in ("mountains", "snowy_peaks") or (cult == "stone" and r.random() < 0.7):
+                    k = "mining"
+                elif t["coast"] and r.random() < 0.4:
+                    k = "fishing"
+                elif bio in ("plains", "meadow", "savanna", "river", "birch_forest") and r.random() < 0.45:
+                    k = "farm"
+                elif (cult in ("aurelian", "frost") and r.random() < 0.12) or (era in ("ancient", "medieval") and r.random() < 0.08):
+                    k = "fortress"
+                else:
+                    k = "village"
+            else:
+                k = "hamlet"
+            t["type"] = allowed(k)
+        for t in self.towns:
+            if not t["destroyed"] and (t.get("independent") or t.get("hidden")):
+                t["type"] = allowed(t["type"] or "hamlet")
+        for t in self.towns:
+            civ = self.civ(t["civ"]) if t["civ"] else None
+            if civ:
+                t["tech"] = clamp(civ["tech"] * 0.85 + t["tech"] * 0.15 + (0.08 if t.get("capital") else 0))
+            if t["culture"] == "meridian" and not t["destroyed"]:
+                t["tech"] = max(t["tech"], 0.82)
+            t["r"] = TOWN_RADIUS[t["type"]]
+            lo, hi = SIM_NPCS[t["type"]]
+            t["sim_npcs"] = 0 if t["destroyed"] else r.randint(lo, hi)
+            if not t["families"]:
+                t["families"] = [N.surname(r, t["culture"]) for _ in range(3 + r.randint(0, 5))]
+            else:
+                t["families"] += [N.surname(r, t["culture"]) for _ in range(2 + r.randint(0, 4))]
+            t["age"] = py - (t["founded"] or START_YEAR)
+            t["wealth"] = clamp(t["wealth"] * 0.7 + (0.25 if t.get("capital") else 0) + (0.1 if t["coast"] else 0) +
+                                (-0.15 if t["type"] in ("camp", "hamlet") else 0) + r.uniform(-0.08, 0.08))
+        for p in self.persons:
+            if p["died"] is None and py - p["born"] > 95:
+                p["died"] = p["born"] + r.randint(60, 95)
+
+    def _era_tech(self):
+        """Every people's technology mapped into the range of the world's era (the city and building engines read the
+        towns' "tech"); every town remembers its era (the planners and builders read it too)."""
+        lo, hi = ERA_TECH[self.era]
+
+        def remap(v, bonus=0.0):
+            f = clamp((float(v) - 0.12) / 0.88)
+            return round(clamp(lo + (hi - lo) * f + bonus * (hi - lo)), 4)
+        for c in self.civs:
+            c["tech"] = remap(c["tech"], 0.25 if c.get("hidden") else 0.0)
+        for t in self.towns:
+            t["tech"] = remap(t["tech"], 0.25 if t.get("hidden") else 0.0)
+            t["era"] = self.era
+            if self.era in ("ancient", "medieval", "renaissance") and t.get("type") in ("metropolis", "industrial"):
+                t["type"] = "city" if t["type"] == "metropolis" else "town"
+                t["r"] = TOWN_RADIUS[t["type"]]
+                lo_n, hi_n = SIM_NPCS[t["type"]]
+                t["sim_npcs"] = min(t.get("sim_npcs", lo_n), hi_n) if not t["destroyed"] else 0
+
     def _finalize2(self):
         r = random.Random(hash64(self.seed, "finalize2"))
         for t in self.towns:
@@ -552,7 +815,8 @@ class History2(History):
                 t["r"] = TOWN_RADIUS[t["type"]]
                 t["tech"] = max(t["tech"], 0.45)
             civ = self.civ(t["civ"]) if t["civ"] else None
-            if civ and civ["culture"] == "neo" and t.get("capital") and not t["destroyed"]:
+            if civ and civ["culture"] == "neo" and t.get("capital") and not t["destroyed"] and \
+                    "metropolis" in (self.opts.get("kinds") or ("metropolis",)):
                 t["type"] = "metropolis"                 # the prefecture's capital is a city of towers and lanterns
                 t["r"] = TOWN_RADIUS["metropolis"]
                 lo, hi = SIM_NPCS["metropolis"]
@@ -661,11 +925,33 @@ class History2(History):
             p["fame"] = round(r.random() * 0.6 + (0.4 if p["kind"] in ("ancient_vault", "mountain_gate", "ziggurat") else 0.1), 2)
         hidden = [t for t in self.towns if t.get("hidden")]
         reach = 650.0 if self.wm.size <= 4096 else 900.0
+        # a site is told of only if it is among the four with the lowest (distance - fame x 200) and within reach; every
+        # site that could rank above one within reach lies within reach + 200 - so looking only there changes nothing
+        big = self.wm.size > 8192
+        bucket = int(reach + 200) + 1
+        p_idx = {}
+        if big:
+            for p in pois:
+                p_idx.setdefault((p["x"] // bucket, p["z"] // bucket), []).append(p)
+
+        def pois_near(x, z):
+            bx, bz = int(x) // bucket, int(z) // bucket
+            out = []
+            for ox in (-1, 0, 1):
+                for oz in (-1, 0, 1):
+                    out.extend(p_idx.get((bx + ox, bz + oz), ()))
+            out.sort(key=lambda p: int(p["id"][1:]))           # (in the sites' own order, as the full list)
+            return out
         for t in self.towns:
             if t["destroyed"] or t.get("hidden"):
                 continue
             tales = []
-            near = sorted(((math.hypot(p["x"] - t["x"], p["z"] - t["z"]), p) for p in pois), key=lambda q: q[0] - q[1]["fame"] * 200)
+            if big:
+                # (the largest worlds: only the sites that could be among the nearest - exactly the same choice, see below)
+                cand = [p for p in pois_near(t["x"], t["z"])]
+            else:
+                cand = pois
+            near = sorted(((math.hypot(p["x"] - t["x"], p["z"] - t["z"]), p) for p in cand), key=lambda q: q[0] - q[1]["fame"] * 200)
             for d, p in near[:4]:
                 if d > reach:
                     continue
@@ -687,11 +973,13 @@ class History2(History):
         d["version"] = 2
         d["precursors"] = self.precursors
         d["trade_routes"] = self.trade_routes
+        if self.opts:
+            d["opts"] = dict(self.opts)
         return d
 
     @classmethod
     def from_json(cls, d, wm):
-        h = cls(d["seed"], wm, d.get("years", 520), d.get("n_civs"))
+        h = cls(d["seed"], wm, d.get("years", 520), d.get("n_civs"), opts=d.get("opts"))
         h.civs = d["civs"]
         h.towns = d["towns"]
         h.events = d["events"]

@@ -110,10 +110,26 @@ def drainage(base, G, ocean):
     return filled, down, order
 
 
+def _field_rows(seed, size, opts, gz0, gz1):
+    """(worker process) The slow fields and natural height of the grid cells in rows gz0..gz1-1."""
+    wm = WorldMap2(seed, size, opts=opts)
+    cell = wm.grid_cell
+    out = []
+    for gz in range(gz0, gz1):
+        row = []
+        z = gz * cell + cell // 2
+        for gx in range(wm.G):
+            x = gx * cell + cell // 2
+            f = wm._fields_raw(x, z)
+            row.append((f, wm.base_height(x, z, f)))
+        out.append(row)
+    return gz0, out
+
+
 class WorldMap2(WorldMap):
     version = 2
 
-    def __init__(self, seed, size_blocks=4096):
+    def __init__(self, seed, size_blocks=4096, opts=None):
         super().__init__(seed, size_blocks)
         s = self.seed
         # version-2 noise fields have their own seeds: a v2 world never shares its shape with a v1 world
@@ -122,8 +138,18 @@ class WorldMap2(WorldMap):
         self.v_ridge, self.v_hill, self.v_hilly, self.v_detail = P("ridge"), P("hill"), P("hilly"), P("detail")
         self.v_mesa, self.v_uplift, self.v_cliff, self.v_temp = P("mesa"), P("uplift"), P("cliff"), P("temp")
         self.v_hum, self.v_blight, self.v_var, self.v_volc = P("hum"), P("blight"), P("var"), P("volc")
-        self.grid_cell = 16 if self.size <= 4096 else 32
+        self.grid_cell = 16 if self.size <= 4096 else (32 if self.size <= 16384 else 64)
         self.G = self.size // self.grid_cell
+        # world options (sentient/world/options.py): the land options and the rest the map depends on; a world without
+        # any is made exactly as before.  Worlds with land options - and worlds over 8192 blocks, whose continents grow
+        # with the map - are shaped by sentient/world/landforms.py (self.P, its profile)
+        from .options import map_opts
+        self.opts = map_opts(opts) if opts else {}
+        self.P = None
+        if any(k in self.opts for k in ("terrain", "sea", "mountains", "rugged", "rivers", "climate", "biome_scale")) or self.size > 8192:
+            from . import landforms
+            self.P = landforms.profile(self.opts, self.size)
+            landforms.attach(self)
         self.lakes2 = []          # [{"id", "level", "cells": [cell index], "depth": [cells to the shore]}]
         self.lake_cells = {}      # cell index -> lake id
         self.lake_depth = {}      # cell index -> distance to the shore in cells (0 at the edge)
@@ -134,6 +160,9 @@ class WorldMap2(WorldMap):
 
     # ================================================================== slow fields
     def _fields_raw(self, x, z):
+        if self.P is not None:
+            from .landforms import fields
+            return fields(self, x, z)
         W = self.size
         wx = x + self.v_warp.fbm2(x / 1100.0, z / 1100.0, 3) * 260.0
         wz = z + self.v_warp.fbm2(x / 1100.0 + 77.0, z / 1100.0 - 33.0, 3) * 260.0
@@ -188,11 +217,17 @@ class WorldMap2(WorldMap):
         return out
 
     def climate_at(self, x, z):
+        if self.P is not None:
+            from .landforms import climate
+            return climate(self, x, z)               # (worlds with land options: straight from the noise, no lattice)
         f = self.slow_fields(x, z)
         return f[2], f[3]
 
     # ================================================================== the shape of the land
     def base_height(self, x, z, fields=None):
+        if self.P is not None:
+            from .landforms import base_height
+            return base_height(self, x, z, fields if fields is not None else self.slow_fields(x, z), soft_top)
         land, mm, temp, hum, blight, hilly, mesa, uplift = fields if fields is not None else self.slow_fields(x, z)
         det = self.v_detail.fbm2(x / 30.0, z / 30.0, 2)
         if land < 0:
@@ -349,6 +384,8 @@ class WorldMap2(WorldMap):
         river = False
         water_level = None
         fall = None
+        rdist = None                                    # (worlds with land options: how far from the nearest river's edge)
+        track = self.P is not None
         cell = self.grid_cell
         G = self.G
         gx = int(x // cell)
@@ -387,6 +424,8 @@ class WorldMap2(WorldMap):
                 b_ = r["pts"][i + 1]
                 d, t = seg_dist(x, z, a[0], a[1], b_[0], b_[1])
                 w = r["w"][i] + (r["w"][i + 1] - r["w"][i]) * t
+                if track and (rdist is None or d - w < rdist):
+                    rdist = d - w
                 lv = r["lv"]
                 lvl = lv[i] if t < 0.5 else lv[i + 1]
                 bank = 5.0 + min(28.0, max(0.0, h - lvl) * 0.75)
@@ -496,11 +535,21 @@ class WorldMap2(WorldMap):
             info["water"] = water_level
             if fall is not None and fall > water_level:
                 info["fall"] = fall
+        if track:
+            from .landforms import post_column
+            return post_column(self, x, z, hi, biome, info, fields, rdist)
         return hi, biome, info
 
     # ================================================================== world creation
     def town_target(self):
-        return int(150 * (self.size / 4096.0) ** 1.3)
+        if self.size <= 8192:
+            n = int(150 * (self.size / 4096.0) ** 1.3)
+        else:
+            n = int(369 * (self.size / 8192.0) ** 1.12)       # the largest worlds: more towns, with more wild land between
+        d = self.opts.get("density", 0.0)
+        if d:
+            n = int(n * (1.0 + 0.6 * d if d > 0 else 1.0 + 0.55 * d))
+        return max(8, n)
 
     def build(self, progress=None, town_target=None):
         rng = random.Random(hash64(self.seed, "build2"))
@@ -512,21 +561,27 @@ class WorldMap2(WorldMap):
         mmv = [0.0] * N
         fields = [None] * N
         ocean = bytearray(N)
+        rows = self._rows_parallel(progress) if G >= 512 else None
         for gz in range(G):
+            row = rows[gz] if rows is not None else None
             for gx in range(G):
                 x = gx * cell + cell // 2
                 z = gz * cell + cell // 2
-                f = self._fields_raw(x, z)
                 i = gz * G + gx
+                if row is not None:
+                    f, hgt = row[gx]
+                else:
+                    f = self._fields_raw(x, z)
+                    hgt = self.base_height(x, z, f)
                 fields[i] = f
-                hgt = self.base_height(x, z, f)
                 base[i] = hgt
                 hum[i] = f[3]
                 mmv[i] = f[1]
                 if hgt < SEA - 0.5:
                     ocean[i] = 1
-            if progress and gz % 16 == 0:
+            if progress and gz % 16 == 0 and rows is None:
                 progress("Raising continents and mountain ranges", 0.4 * gz / G)
+        rows = None
         if progress:
             progress("Draining the land", 0.4)
         filled, down, order = drainage(base, G, ocean)
@@ -541,6 +596,34 @@ class WorldMap2(WorldMap):
             progress("Surveying town sites", 0.6)
         self.rebuild_index()
         self._compute_grid2(G, cell, fields, progress)
+
+    def _rows_parallel(self, progress=None):
+        """The slow fields and heights of every grid cell, computed by worker processes a band of rows each (the largest
+        worlds: a 512 x 512 grid).  Pure functions of the seed and options, so the result is exactly the sequential one;
+        None if worker processes cannot be had (the caller computes them itself)."""
+        import concurrent.futures as cf
+        import multiprocessing
+        import os
+        G = self.G
+        band = 32
+        n = max(1, min(4, (os.cpu_count() or 2)))
+        try:
+            ctx = multiprocessing.get_context("spawn")
+            out = [None] * G
+            done = 0
+            with cf.ProcessPoolExecutor(max_workers=n, mp_context=ctx) as ex:
+                futs = [ex.submit(_field_rows, self.seed, self.size, self.opts, gz0, min(G, gz0 + band)) for gz0 in range(0, G, band)]
+                for fu in cf.as_completed(futs):
+                    gz0, rows = fu.result()
+                    for k, row in enumerate(rows):
+                        out[gz0 + k] = row
+                    done += len(rows)
+                    if progress:
+                        progress("Raising continents and mountain ranges", 0.4 * done / G)
+            return out
+        except Exception as e:
+            print("map fields in one process (%s)" % e)
+            return None
 
     def _compute_grid2(self, G, cell, fields, progress=None):
         """Biome + height grid for the world map, from the exact fields already sampled at every cell centre."""
@@ -613,6 +696,8 @@ class WorldMap2(WorldMap):
         # only the deepest, widest basins hold lakes; rivers cut through the rest (breaching) - so the land
         # drains like real country instead of pooling in every hollow between the ridges
         keep = max(3, int((self.size / 1024.0) ** 2 * 1.2))
+        if self.P is not None:
+            keep = max(2, int(keep * self.P["lake_keep"]))
         lakes.sort(key=lambda l: -l["_score"])
         lakes = lakes[:keep]
         lakes.sort(key=lambda l: l["cells"][0])
@@ -634,7 +719,8 @@ class WorldMap2(WorldMap):
         if not land_acc:
             self.rivers = []
             return set(), acc
-        A = max(28.0, land_acc[int(len(land_acc) * 0.972)])
+        pct = 0.972 if self.P is None else self.P["river_pct"]
+        A = max(28.0, land_acc[int(len(land_acc) * pct)])
         is_riv = bytearray(N)
         for i in range(N):
             if acc[i] >= A and not ocean[i]:
@@ -682,7 +768,14 @@ class WorldMap2(WorldMap):
                 if k == 0 or (k == len(path) - 1):
                     jx = jz = 0.0
                 pts.append((gx * cell + cell * 0.5 + jx, gz * cell + cell * 0.5 + jz))
-                ws.append(clamp(1.3 + 1.2 * math.sqrt(acc[c] / A), 1.5, 8.0))
+                if self.P is None:
+                    ws.append(clamp(1.3 + 1.2 * math.sqrt(acc[c] / A), 1.5, 8.0))
+                else:
+                    # broad rivers (and estuaries that widen toward the sea in the great river plains)
+                    wk = self.P["river_w"]
+                    if self.P["estuary"] and end_ocean:
+                        wk *= 1.0 + self.P["estuary"] * 1.6 * max(0.0, (k - len(path) * 0.8) / max(1.0, len(path) * 0.2))
+                    ws.append(clamp((1.3 + 1.2 * math.sqrt(acc[c] / A)) * wk, 1.5, 8.0 * min(2.4, wk)))
                 lv = WATER if ocean[c] else level[c]
                 if last is not None and lv > last:
                     lv = last                              # water never runs uphill
@@ -731,6 +824,13 @@ class WorldMap2(WorldMap):
         od = self._bfs_dist([i for i in range(G * G) if ocean[i]], G, 6)
         ld = self._bfs_dist(list(self.lake_cells.keys()), G, 5)
         r2 = max(2, int(round(32 / cell)) + 1)          # flatness window: about 40 blocks around
+        # (the largest worlds' grid has 64-block cells: the same distances in blocks are fewer cells)
+        near_r, coast_c, lake_c = ((2, 5), 4, 3) if cell <= 32 else ((1, 3), 2, 2)
+        if cell > 32:
+            r2 = 1
+        P = self.P
+        if P is not None:
+            from . import landforms as LF
         cands = []
         for gz in range(3, G - 3):
             for gx in range(3, G - 3):
@@ -753,17 +853,29 @@ class WorldMap2(WorldMap):
                     continue
                 score = 1.0 - (mx - mn) / allowed + rng.random() * 0.7
                 dr = rd.get(i, 99)
-                if 2 <= dr <= 5:
+                if near_r[0] <= dr <= near_r[1]:
                     score += 0.6                             # by a river, not on it
-                elif dr <= 1:
+                elif dr < near_r[0]:
                     score -= 0.4
-                if od.get(i, 99) <= 4:
+                if od.get(i, 99) <= coast_c:
                     score += 0.35                            # the coast: harbours and trade
-                if ld.get(i, 99) <= 3:
+                if ld.get(i, 99) <= lake_c:
                     score += 0.3
+                if P is not None and (P["glaciers"] or P["volcanoes"]):
+                    # nobody builds on an ice sheet or on the flanks of a volcano
+                    x_, z_ = gx * cell + cell // 2, gz * cell + cell // 2
+                    if P["glaciers"] and LF.glacier(self, x_, z_, hgt, self._fields_raw(x_, z_)):
+                        continue
+                    if P["volcanoes"]:
+                        vc = LF.cone(self, x_, z_)
+                        if vc is not None and vc[2] > 0.15:
+                            continue
                 cands.append((score, gx, gz))
         cands.sort(reverse=True)
-        spacing = 150.0 if self.size <= 2048 else (168.0 if self.size <= 4096 else 186.0)
+        spacing = 150.0 if self.size <= 2048 else (168.0 if self.size <= 4096 else (186.0 if self.size <= 8192 else 200.0))
+        dens = self.opts.get("density", 0.0)
+        if dens:
+            spacing *= (1.0 - 0.22 * dens) if dens > 0 else (1.0 - 0.5 * dens)
         sites = []
         cell_index = {}
         for score, gx, gz in cands:
@@ -787,8 +899,9 @@ class WorldMap2(WorldMap):
                 continue
             cell_index.setdefault((bx, bz), []).append((x, z))
             hs = []
-            for dz in range(-24, 25, 12):
-                for dx in range(-24, 25, 12):
+            step_s = 12 if self.size <= 8192 else 24          # (the largest worlds: nine samples, not twenty-five)
+            for dz in range(-24, 25, step_s):
+                for dx in range(-24, 25, step_s):
                     hh, bb, inf = self.column(x + dx, z + dz)
                     if not (inf and inf.get("water") is not None):
                         hs.append(max(hh, SEA))
@@ -798,8 +911,8 @@ class WorldMap2(WorldMap):
             # how enclosed by mountains, how far from the rest: hidden valleys for peoples nobody knows of
             enclosure = sum(mmv[(gz + dz) * G + gx + dx] for dz in (-6, 0, 6) for dx in (-6, 0, 6)
                             if 0 <= gz + dz < G and 0 <= gx + dx < G) / 9.0
-            sites.append({"x": x, "z": z, "h": int(hbase), "r": 40, "river": 2 <= rd.get(i, 99) <= 5 or rd.get(i, 99) <= 1,
-                          "coast": od.get(i, 99) <= 4, "lake": ld.get(i, 99) <= 3, "enclosure": round(enclosure, 3)})
+            sites.append({"x": x, "z": z, "h": int(hbase), "r": 40, "river": near_r[0] <= rd.get(i, 99) <= near_r[1] or rd.get(i, 99) < near_r[0],
+                          "coast": od.get(i, 99) <= coast_c, "lake": ld.get(i, 99) <= lake_c, "enclosure": round(enclosure, 3)})
         for s in sites:
             dmin = min((math.hypot(s["x"] - o["x"], s["z"] - o["z"]) for o in sites if o is not s), default=9999.0)
             s["remote"] = round(clamp((dmin - spacing) / (spacing * 1.5)) * 0.5 + s["enclosure"] * 0.8, 3)
@@ -940,8 +1053,49 @@ class WorldMap2(WorldMap):
         """Ancient sites in the wilderness, away from towns, roads and water; a mountain gate needs a cliff."""
         rng = random.Random(hash64(self.seed, "pois"))
         region = 320 if self.size <= 2048 else 384
+        lost = self.opts.get("lost", 1.0)
+        allowed = self.opts.get("lost_kinds")
+        if lost <= 0.0 or (allowed is not None and not allowed):
+            self.pois = []
+            return self.pois                             # a world without the sites of a lost age
+        if lost != 1.0:
+            region = int(region / math.sqrt(lost))       # many: closer together; few: further apart
+        if self.size > 8192:
+            region = int(region * 1.25)
         nr = max(1, self.size // region)
         pois = []
+        # spatial buckets for the distance checks (exactly the same tests, without looking at every town and site)
+        t_idx = {}
+        for t in towns:
+            t_idx.setdefault((int(t["x"]) // 320, int(t["z"]) // 320), []).append(t)
+        p_idx = {}
+
+        def near_town(x, z):
+            bx, bz = int(x) // 320, int(z) // 320
+            for ox in (-1, 0, 1):
+                for oz in (-1, 0, 1):
+                    for t in t_idx.get((bx + ox, bz + oz), ()):
+                        if (t["x"] - x) ** 2 + (t["z"] - z) ** 2 < (t["r"] * 1.6 + 70) ** 2:
+                            return True
+            return False
+
+        gfilter = None
+        if self.size > 8192 and self.grid:
+            gG, gc, gh, gb = self.grid["G"], self.grid_cell, self.grid["h"], self.grid["b"]
+            wet = {BIOMES.index(n) for n in ("ocean", "deep_ocean", "river", "beach")}
+
+            def gfilter(x, z):
+                i = min(gG - 1, int(z) // gc) * gG + min(gG - 1, int(x) // gc)
+                return gb[i] in wet or gh[i] <= WATER + 2
+
+        def near_poi(x, z):
+            bx, bz = int(x) // 150, int(z) // 150
+            for ox in (-1, 0, 1):
+                for oz in (-1, 0, 1):
+                    for p in p_idx.get((bx + ox, bz + oz), ()):
+                        if (p["x"] - x) ** 2 + (p["z"] - z) ** 2 < 150 ** 2:
+                            return True
+            return False
         for rz in range(nr):
             for rx in range(nr):
                 tries = 14
@@ -953,17 +1107,20 @@ class WorldMap2(WorldMap):
                     z = rz * region + rng.randint(40, region - 40)
                     if not (64 < x < self.size - 64 and 64 < z < self.size - 64):
                         continue
+                    if gfilter is not None and gfilter(x, z):
+                        continue
                     h, biome, info = self.column(x, z)
                     bname = BIOMES[biome]
-                    if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None):
+                    if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None
+                                or info.get("lava") is not None or info.get("ice")):
                         continue
                     if h <= WATER + 2 or bname in ("ocean", "deep_ocean", "river", "beach"):
                         continue
-                    if any((t["x"] - x) ** 2 + (t["z"] - z) ** 2 < (t["r"] * 1.6 + 70) ** 2 for t in towns):
+                    if near_town(x, z):
                         continue
-                    if any((p["x"] - x) ** 2 + (p["z"] - z) ** 2 < 150 ** 2 for p in pois):
+                    if near_poi(x, z):
                         continue
-                    kinds = [k for k, bs in POI_KINDS.items() if bname in bs]
+                    kinds = [k for k, bs in POI_KINDS.items() if bname in bs and (allowed is None or k in allowed)]
                     if not kinds:
                         continue
                     kind = rng.choice(kinds)
@@ -996,6 +1153,7 @@ class WorldMap2(WorldMap):
                         y = min(hs.values())
                     pois.append({"id": "a%d" % len(pois), "kind": kind, "x": x, "z": z, "y": int(y), "rot": rot,
                                  "seed": rng.randint(0, 10 ** 9), "biome": bname})
+                    p_idx.setdefault((x // 150, z // 150), []).append(pois[-1])
                     placed += 1
         self.pois = pois
         return pois
@@ -1008,11 +1166,13 @@ class WorldMap2(WorldMap):
         f["pois"] = self.pois
         f["falls"] = self.falls
         f["G"] = self.G
+        if self.opts:
+            f["opts"] = dict(self.opts)            # (absent: a world made with the default options, or before options)
         return f
 
     @classmethod
     def from_features(cls, f):
-        wm = cls(f["seed"], f["size"])
+        wm = cls(f["seed"], f["size"], opts=f.get("opts"))
         wm.rivers = [{"pts": [tuple(p) for p in r["pts"]], "w": list(r["w"]), "lv": list(r["lv"])} for r in f["rivers"]]
         wm.lakes = [dict(l) for l in f.get("lakes", [])]
         wm.roads = [dict(r, pts=[tuple(p) for p in r["pts"]]) for r in f["roads"]]

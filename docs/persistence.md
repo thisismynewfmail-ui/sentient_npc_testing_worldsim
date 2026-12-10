@@ -6,11 +6,12 @@ A world lives in `<data>/saves/<name>/`:
 
 | File | Written by | Contents |
 |---|---|---|
-| `world.json` | `Session.save` | seed, size, clock, day, version |
-| `map.json`, `history.json` | world creation | the world map and the generated history |
+| `world.json` | `Session.save` | seed, size, clock, day, version; the world options (`world_options`, all of them) and the world's type for the Load list (`world_type`) |
+| `map.json`, `history.json` | world creation | the world map and the generated history; each keeps the world options it depends on that differ from the defaults (`opts`; absent in every older world and every world made with the defaults - see worldgen.md) |
 | `player.json`, `entities.json` | `Session.save` | the player (with the towns visited, for fast travel); dropped items |
-| `npcs/<id>.json`, `npcs/_index.json` | `NPCManager.save` / `_write` | one record per person (body, mind with memories, places and intentions, wardrobe, chat log...), and a small index of everyone |
+| `npcs/<id>.json`, `npcs/_index.json` | `NPCManager.save` / `_write` | one record per person (body, mind with memories, places and intentions, wardrobe, chat log...), and a small index of everyone (and `pop_q`: towns woken but not yet peopled, raised again after a reload) |
 | `towns/<tid>.json`, `towns/aesthetics.json` | `TownRegistry.save` | buildings with anchors, town state; the beauty network |
+| `towns/_dormant.json` | `TownRegistry.save` | the largest worlds only: the towns still asleep (not surveyed, nobody living there yet); missing means every town is awake |
 | `economy.json` | `Economy.save` | markets, stores, companies, the price predictor |
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |

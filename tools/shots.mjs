@@ -2,6 +2,7 @@
 //
 //   node tools/shots.mjs --data <dir> [--seed 1234] [--size 2048] [--port 8790] [--out <dir>] [--shots shots.json]
 //                        [--keep] [--world NAME] [--width 1280] [--height 720] [--scale 1] [--fps 8]
+//                        [--options '{"terrain": "canyonlands", "era": "ancient"}']   (world options of a new world)
 //
 // Starts the server on its own port with its own data folder, creates a world (or loads the one already there),
 // opens the client in headless Chromium, enters the game and, for every shot, flies the camera there (noclip),
@@ -53,7 +54,8 @@ async function main() {
   const have = saves.find((s) => s.name === name);
   const t0 = Date.now();
   if (have) await api('load', { dir: have.dir });
-  else await api('new', { name, seed: String(args.seed || 1234), size: +(args.size || 2048), party: false, start: args.start || 'town', player_name: 'Camera' });
+  else await api('new', { name, seed: String(args.seed || 1234), size: +(args.size || 2048), party: false, start: args.start || 'town', player_name: 'Camera',
+    world: args.options ? JSON.parse(args.options) : undefined });
   for (;;) {
     const st = await api('state');
     if (st.job && st.job.error) throw new Error('world job failed: ' + st.job.error + '\n' + log.slice(-3000));
@@ -65,7 +67,10 @@ async function main() {
   // --fps caps the game's frame rate (Settings > Graphics frame limit, kept in the data folder's settings)
   if (args.fps) await api('settings', { graphics: { max_fps: +args.fps } });
   const info = await api('worldmap.json');
-  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  // (--disable-gpu-watchdog: on a busy machine software rendering can take longer than the GPU watchdog allows, and the
+  // page would crash with "Target crashed" before the first picture)
+  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
+    '--disable-gpu-watchdog'] });
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: +(args.scale || 1) });
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });

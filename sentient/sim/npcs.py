@@ -147,10 +147,12 @@ class NPCManager:
         self.next_id += 1
         return i
 
-    def genesis(self, progress):
+    def genesis(self, progress, only=None):
+        """Raise the people of every town (in the largest worlds only of `only`: the dormant towns are peopled when they
+        wake, see populate_soon)."""
         s = self.s
         hist = s.hist
-        towns = [t for t in s.towns if not t["destroyed"]]
+        towns = [t for t in s.towns if not t["destroyed"] and (only is None or t["id"] in only)]
         for k, t in enumerate(towns):
             try:
                 self._populate_town(t, hist)
@@ -162,6 +164,39 @@ class NPCManager:
         self.save(full=True)
 
     def _populate_town(self, t, hist):
+        for _ in self._populate_iter(t, hist):
+            pass
+
+    # -- the dormant towns of the largest worlds: peopled a household at a time once they wake (never stalling the tick)
+    def populate_soon(self, tid):
+        q = self.__dict__.setdefault("pop_q", [])
+        if tid not in q and not self.by_town.get(tid):
+            q.append(tid)
+
+    def _populate_step(self):
+        q = getattr(self, "pop_q", None)
+        if not q:
+            return
+        t0 = time.perf_counter()
+        while q and time.perf_counter() - t0 < 0.006:
+            gen = getattr(self, "_pop_gen", None)
+            if gen is None:
+                t = self.s.town_by_id.get(q[0])
+                if t is None or t.get("destroyed") or self.by_town.get(q[0]):
+                    q.pop(0)
+                    continue
+                gen = self._pop_gen = self._populate_iter(t, self.s.hist)
+            try:
+                next(gen)
+            except StopIteration:
+                self._pop_gen = None
+                q.pop(0)
+            except Exception:
+                errors.report("raising the people of a woken town", who=q[0])
+                self._pop_gen = None
+                q.pop(0)
+
+    def _populate_iter(self, t, hist):
         rng = random.Random(hash64(self.s.seed, "pop", t["id"]))
         reg = self.s.townreg
         blds = reg.buildings.get(t["id"], [])
@@ -281,6 +316,7 @@ class NPCManager:
                                                                                       "familiarity": 1.0, "fear": 0.0, "respect": 0.5, "kin": kin,
                                                                                       "tags": ["family"], "last": 0.0, "n": 40}
                 kd["family"]["siblings"] = [x[0] for x in kids if x[0] != k_id]
+            yield                                       # (a household at a time: see _populate_step)
         # explorers v2: a few of the town's people take up the explorer's calling (see sim/explorers.py)
         if getattr(self.s, "explorers", None) is not None:
             self.s.explorers.enlist_town(t, created)
@@ -442,7 +478,20 @@ class NPCManager:
                 self.index[n.id]["corpse"] = dict(n.d["corpse"])
                 self._note_loose(n.id, n.d["corpse"].get("pos"))
             self._write(n.to_json())
+        gen = getattr(self, "_pop_gen", None)
+        if gen is not None:
+            # a town being peopled is finished first: its records and the building claims are saved together
+            try:
+                for _ in gen:
+                    pass
+            except Exception:
+                errors.report("raising the people of a woken town")
+            self._pop_gen = None
+            if getattr(self, "pop_q", None):
+                self.pop_q.pop(0)
         idx = {"next_id": self.next_id, "index": self.index, "stats": self.stats}
+        if getattr(self, "pop_q", None):
+            idx["pop_q"] = list(self.pop_q)              # towns woken but not yet peopled (raised again after a reload)
         writer.write_json(os.path.join(self.dir, "_index.json"), idx)
 
     # ------------------------------------------------------------------ keeping records true to the living person
@@ -550,6 +599,8 @@ class NPCManager:
             idx = {"index": {}}
         self.index = idx.get("index", {})
         self.next_id = idx.get("next_id", len(self.index) + 1)
+        self.pop_q = [tid for tid in idx.get("pop_q", []) or [] if tid in self.s.town_by_id]
+        self._pop_gen = None
         self.stats.update(idx.get("stats", {}))
         self.by_town = {}
         self.resume_ids = set()
@@ -960,6 +1011,8 @@ class NPCManager:
         except Exception:
             errors.report("personal space")
         self._background(dt)
+        if getattr(self, "pop_q", None):
+            self._populate_step()
         while self.birth_q:
             ev = self.birth_q.pop(0)
             self._birth(ev)
@@ -5100,9 +5153,9 @@ class NPCManager:
         if t == "npc_app":
             out = {}
             for nid in msg.get("ids", [])[:40]:
-                n = self.active.get(nid)
-                if n:
-                    out[nid] = n.appearance()
+                n = self.active.get(nid) if isinstance(nid, str) else None
+                # someone no longer in the world is answered too (null), so the browser stops waiting for them
+                out[nid] = n.appearance() if n else None
             self.s.send(conn, {"t": "npc_app", "apps": out})
             return True
         if t == "npc_admin":

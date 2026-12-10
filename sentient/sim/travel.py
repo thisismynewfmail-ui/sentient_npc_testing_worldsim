@@ -1058,17 +1058,18 @@ class Travel:
         if gdt <= 0:
             return
         # the towns: development from everyday work (as TownRegistry.step adds it), then what each builds next
+        # (the dormant towns of the largest worlds sleep through it, as they do in TownRegistry.step)
         reg = s.townreg
         for t in s.towns:
             st = reg.state.get(t["id"])
-            if t["destroyed"] or not st:
+            if t["destroyed"] or not st or t["id"] in reg.dormant:
                 continue
             pop = max(1, len(s.npcs.by_town.get(t["id"], [])))
             st["dev"] = st.get("dev", 0.0) + pop * 0.002 * gdt * (0.5 + st.get("happiness", 0.6))
         yield
         for i, t in enumerate(s.towns):
             st = reg.state.get(t["id"])
-            if t["destroyed"] or not st:
+            if t["destroyed"] or not st or t["id"] in reg.dormant:
                 continue
             try:
                 reg._maybe_start_project(t, st)

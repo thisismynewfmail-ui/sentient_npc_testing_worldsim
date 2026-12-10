@@ -22,7 +22,8 @@ blocks, biome colours, ambient particles and lamp glow.
 
 ### The weather grid (`Weather.update`)
 
-Cells of 128 blocks carry temperature, humidity, pressure, cloud, precipitation, wind and fronts. Every 2 s of
+Cells of 128 blocks (`Weather.cell`; worlds over 8192 blocks keep a 64 x 64 grid of larger cells, so an update stays
+cheap) carry temperature, humidity, pressure, cloud, precipitation, wind and fronts. Every 2 s of
 real time (`step`) the grid advances by that much game time: air masses drift with the prevailing winds and
 imprint warm / cold / wet / dry anomalies, cyclones lower the pressure and spin the wind, fronts form on steep
 temperature gradients, and lift (fronts, lows, wind up mountains, warm afternoons) turns humidity into cloud and
