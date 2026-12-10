@@ -344,6 +344,15 @@ crops, items on the ground, your body and your companions'); a save on the road 
 away from home are listed and move.
 
 ```bash
+python tests/test_signs.py
+```
+
+A few minutes (Node.js, and Playwright for the browser part): the lettering's layout and every sign's lettered faces in
+Node; a shop sign's words and people in the chunk payload, the player's signs and the sign editor, a crew-built shop's
+sign from laying it to its owner's line, all through a reload; and in headless Chromium the words really on screen on a
+generated shop's sign, the crew's and the player's, with no console errors.
+
+```bash
 python tests/test_collision.py
 ```
 
