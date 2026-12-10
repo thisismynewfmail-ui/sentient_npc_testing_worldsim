@@ -184,6 +184,18 @@ class Ecology:
         else:
             self.live.discard(herd.id)
 
+    def rehome(self, herd, home):
+        """Move a group's home - and so the region it is counted in."""
+        known = self.groups.get(herd.id) is herd
+        if known:
+            ids = self.by_region.get(herd.rk)
+            if ids is not None:
+                ids.discard(herd.id)
+        herd.home = [float(home[0]), float(home[1]), float(home[2])]
+        herd.rk = region_of(home[0], home[2])
+        if known:
+            self.by_region.setdefault(herd.rk, set()).add(herd.id)
+
     def new_id(self, base):
         gid = "g" + base
         k = 2

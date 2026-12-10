@@ -491,5 +491,13 @@ def appraise_sight(npc, seen, now):
                 m.feel("fear", 0.08, s["id"], "%s is armed and has a bad name" % s.get("name"), None, now)
         elif k == "fire":
             m.feel("fear", 0.25, None, "fire!", None, now)
+        elif k == "creature":
+            # a dangerous animal in view (a rad hound in the street, a raider): fear that rises toward what its nearness
+            # calls for, as long as it is there - a rat (shooed off) or a wolf pack minding its own hunt is no such thing
+            d = s.get("dist", 99.0)
+            if s.get("hostile") and not s.get("vermin") and d < 24.0:
+                level = (0.25 + 0.45 * (1.0 - d / 24.0)) * (1.2 - npc.stats.get("courage", 0.5))
+                m.approach("fear", level, 0.3, s.get("id"), "a %s is prowling about" % str(s.get("species") or "beast").replace("_", " "),
+                           None, now)
         elif k == "beauty":
             m.feel("contentment", 0.01 * s.get("v", 0.5), None, "a lovely place", None, now)

@@ -13,6 +13,11 @@ Keeping the tick cheap: animals near the player (NEAR_R) think a few times a sec
 ones move every fourth tick and sense rarely; whole groups beyond FOLD_R are folded into summaries that cost nothing
 and unfold again within LIVE_R.  A spatial grid (GRID blocks to a cell) answers "who is near" for animals and NPCs.
 
+Towns are where people are safe: a pack of hostile animals (rad hounds, scavenger rats) never makes its home in a town
+or the open land kept round it (TOWN_MARGIN; `_clear_home` moves it out when its land is stocked), and no wild animal
+hunts a person into a town (see sentient/sim/wildlife.py).  Raids are the exception the world director announces: their
+creatures (`raids`) come for one town, for a while, and withdraw before it is lost (`raid_over`).
+
 Saving: creatures.json holds the regions (which chunks' animals were taken, capacities, places), every group (with
 the folded ones' animals) and every live wild or kept animal - position, genome, group, needs, injuries.  A world
 saved before this keeps working: its pets come back beside the player and its land is stocked as it loads.
@@ -25,6 +30,7 @@ import random
 from ..core.rng import hash64, clamp
 from ..world import blocks as B
 from ..world import fauna as FA
+from ..world.worldmap import SEA
 from ..life.body import Body
 from ..life.genome import random_animal, animal_phenotype, Genome
 from ..items import items as I
@@ -47,6 +53,10 @@ MAX_LIVE = 220         # live wild animals at most (the nearest groups first)
 UNFOLD_PER_PASS = 4    # groups unfolded per pass (twice a second): a burst of new land never stalls a tick
 GRID = 32              # spatial grid cell (blocks)
 SAVE_FILE = "creatures.json"
+TOWN_MARGIN = 24.0     # open land kept between a town's edge (its radius x 1.1) and the dens and wanderings of hostile packs
+TOWN_EDGE = 6.0        # past a town's edge by this much a hunt for a person is broken off (people are safe in town)
+RAID_TIME = 110.0      # seconds of play a raid's creatures keep at a town before they withdraw (about two game hours)
+RAID_TOLL = 0.1        # ... or once it has cost the town this share of its people (at least one): a raid never wipes a town out
 
 _next = [1]
 
@@ -149,7 +159,10 @@ class Creature:
         self.body_dt = 0.0
         self.slot = int(hash64(self.id, "slot") % 8)
         self.transient = False           # outside the ecology and not kept: not saved, gone when far
+        self.left = False                # (transient) gone off out of the world - a raider that withdrew
         self.eaten_by = None
+        self.raid = None                 # the raid (CreatureManager.raids) it came with, if any
+        self.grave = False               # risen from a town's graveyard (the grave setting): its haunt is the town
 
     @property
     def alive(self):
@@ -238,6 +251,8 @@ class Creature:
 
 class CreatureManager:
     NIGHT_KINDS = NIGHT_KINDS
+    TOWN_MARGIN = TOWN_MARGIN
+    TOWN_EDGE = TOWN_EDGE
 
     def __init__(self, session):
         self.s = session
@@ -253,6 +268,8 @@ class CreatureManager:
         self._grid_tick = -1
         self._light = {}
         self._light_t = -1
+        self._towns_idx = None
+        self.raids = {}                  # raid id -> {"town", "start", "until", "t0", "toll", "cap", "over"} (not saved)
         self.perf = {"live": 0, "folded": 0, "ms": 0.0}
         session.chunk_hooks.append(self._on_chunk)
         I.ITEMS.setdefault("_claws", {"key": "_claws", "name": "claws", "cat": "weapon", "stack": 1, "value": 0, "weight": 0, "tags": [],
@@ -284,10 +301,16 @@ class CreatureManager:
         z = sum(r["z"] for r in recs) / n
         y = max(r["y"] for r in recs)
         h = ECO.Herd(self.eco.new_id("%s.%s" % (gkey, species)), species, (x, y, z))
+        moved = self._clear_home(h)
+        if moved is None:
+            return None                              # a hostile pack born in a town, with no open land for it near: none
         recs_out = []
         for i, r in enumerate(recs):
             sex = "f" if i == 0 else ("m" if i == 1 else self.rng.choice("fm"))
-            recs_out.append({"id": _new_id(), "sp": species, "sex": sex, "pos": [round(r["x"], 2), r["y"], round(r["z"], 2)],
+            px, py, pz = r["x"], r["y"], r["z"]
+            if moved:
+                px, py, pz = px + moved[0], h.home[1], pz + moved[2]          # moved out with their home
+            recs_out.append({"id": _new_id(), "sp": species, "sex": sex, "pos": [round(px, 2), py, round(pz, 2)],
                              "yaw": round(self.rng.random() * math.tau, 2)})
         h.dormant = recs_out
         h.t = self.s.clock.t
@@ -296,8 +319,12 @@ class CreatureManager:
         return h                                     # folded: the next pass unfolds it if the player is near
 
     def new_herd(self, species, site, n, base="x"):
-        """A group that wandered in (see Ecology._arrive): folded until the player comes near."""
+        """A group that wandered in (see Ecology._arrive): folded until the player comes near.  None when it is a
+        hostile pack whose place lies in a town with no open land for it near (see _clear_home)."""
         h = ECO.Herd(self.eco.new_id(base), species, site)
+        if self._clear_home(h) is None:
+            return None
+        site = h.home
         recs = []
         for i in range(n):
             sex = "f" if i == 0 else ("m" if i == 1 else self.rng.choice("fm"))
@@ -343,6 +370,136 @@ class CreatureManager:
     def live_count(self):
         return sum(1 for c in self.items.values() if c.herd is not None and c.alive)
 
+    # ================================================================== towns: where people are safe
+    def town_near(self, x, z, margin=0.0):
+        """The living town whose ground - out to its edge at radius x 1.1, as the town registry draws it - or the
+        `margin` blocks round it take in (x, z) (the one whose edge is nearest), or None.  Ruins are no town: nobody
+        lives there."""
+        towns = getattr(self.s, "towns", None) or ()
+        idx = self._towns_idx
+        if idx is None or idx[0] != len(towns):
+            g = {}
+            for t in towns:
+                g.setdefault((int(t["x"]) // 256, int(t["z"]) // 256), []).append(t)
+            idx = self._towns_idx = (len(towns), g)
+        bx, bz = int(math.floor(x)) // 256, int(math.floor(z)) // 256
+        best = None
+        for ox in (-1, 0, 1):
+            for oz in (-1, 0, 1):
+                for t in idx[1].get((bx + ox, bz + oz), ()):
+                    if t.get("destroyed"):
+                        continue
+                    k = math.hypot(t["x"] - x, t["z"] - z) - t["r"] * 1.1
+                    if k < margin and (best is None or k < best[0]):
+                        best = (k, t)
+        return best[1] if best else None
+
+    def in_town(self, pos):
+        """Is pos in a town (or right at its edge)?  No wild animal hunts a person there."""
+        return self.town_near(pos[0], pos[2], TOWN_EDGE) is not None
+
+    def _clear_home(self, h):
+        """Hostile packs (rad hounds, scavenger rats) keep away from where people live: a home in a town, or within
+        TOWN_MARGIN and half the pack's home range of one, is moved out past that - straight away from the town, or a
+        little round it, onto dry land near no other town.  Returns () when the home was clear already, the
+        (dx, dy, dz) it was moved by, or None when there is nowhere near for it."""
+        spec = h.spec
+        if spec is None or spec["fight"] != "hostile" or not spec["wild"]:
+            return ()
+        clear = TOWN_MARGIN + h.range * 0.5
+        t = self.town_near(h.home[0], h.home[2], clear)
+        if t is None:
+            return ()
+        size = getattr(getattr(self.s, "wm", None), "size", None)
+        dx, dz = h.home[0] - t["x"], h.home[2] - t["z"]
+        base = math.atan2(dz, dx) if abs(dx) + abs(dz) > 0.5 else (hash64(self.s.seed, "den", h.id) % 6283) / 1000.0
+        for k in range(13):
+            a = base + ((k + 1) // 2) * (1 if k % 2 else -1) * (math.pi / 12.0)
+            for extra in (4.0, 18.0):
+                d = t["r"] * 1.1 + clear + extra
+                x, z = t["x"] + math.cos(a) * d, t["z"] + math.sin(a) * d
+                if size is not None and not (8 <= x < size - 8 and 8 <= z < size - 8):
+                    continue
+                if self.town_near(x, z, clear) is not None:
+                    continue
+                y = self._dry_land(x, z)
+                if y is None:
+                    continue
+                old = list(h.home)
+                self.eco.rehome(h, [x, y, z])
+                h.den = h.water = None
+                h.goal = None
+                return (x - old[0], y - old[1], z - old[2])
+        return None
+
+    def _dry_land(self, x, z):
+        """The feet height of dry land at (x, z) by the world map: None over water and the sea."""
+        wm = getattr(self.s, "wm", None)
+        if wm is None or not hasattr(wm, "column"):
+            return None
+        try:
+            hgt, biome, info = wm.column(x, z)
+        except Exception:
+            return None
+        if hgt < SEA or (info and info.get("water") is not None):
+            return None
+        return float(int(hgt) + 1)
+
+    # ================================================================== raids (announced by sentient/sim/director.py)
+    def start_raid(self, town, kinds, rng, n=None):
+        """Raiders come for a town: n creatures of `kinds` out of the wilds some way off its edge, all from one side,
+        and go for its people - until RAID_TIME is up, or the raid has cost the town RAID_TOLL of its people, or they
+        are hurt; then they withdraw (see raid_over and WildMind._loose).  The town sees them coming: its bell rings
+        (NPCManager.town_alarm) - the weak get indoors, the guards turn out.  Returns the raid's id (None if nobody
+        came)."""
+        s = self.s
+        tid = town["id"]
+        rid = "r%d.%d" % (int(self.rt * 10), len(self.raids))
+        people = [nid for nid in s.npcs.by_town.get(tid, []) if s.npcs.index.get(nid, {}).get("alive")] if hasattr(s, "npcs") else []
+        raid = {"id": rid, "town": tid, "start": self.rt, "until": self.rt + RAID_TIME, "t0": s.clock.t,
+                "cap": max(1, int(len(people) * RAID_TOLL)), "toll": 0, "check": 0.0, "over": False, "ids": []}
+        n = n if n is not None else rng.randint(3, 5)
+        ang = rng.random() * math.tau
+        for _ in range(n * 3):
+            if len(raid["ids"]) >= n:
+                break
+            a = ang + rng.uniform(-0.35, 0.35)
+            d = town["r"] * 1.1 + rng.uniform(26.0, 36.0)
+            x, z = int(town["x"] + math.cos(a) * d), int(town["z"] + math.sin(a) * d)
+            y = s.world.surface_y(x, z)
+            if y is None or y == 255:
+                continue
+            cell = nav.nearest_standable(s.world, x, y + 1, z, 3)
+            if not cell:
+                continue
+            c = self.add(rng.choice(kinds), (cell[0] + 0.5, cell[1], cell[2] + 0.5))
+            c.raid = rid
+            raid["ids"].append(c.id)
+        if not raid["ids"]:
+            return None
+        self.raids[rid] = raid
+        first = self.items[raid["ids"][0]]
+        if hasattr(s, "npcs") and hasattr(s.npcs, "town_alarm"):
+            s.npcs.town_alarm(town, first.id, first.pos)
+        return rid
+
+    def raid_over(self, c):
+        """Has this raider's raid run its course (time, or the toll it took), or is it too hurt to go on?"""
+        r = self.raids.get(c.raid)
+        if r is None or r["over"]:
+            return True
+        if self.rt > r["until"] or c.body.health() < 0.5:
+            return True
+        if self.rt > r["check"]:
+            r["check"] = self.rt + 2.0
+            s = self.s
+            idx = s.npcs.index if hasattr(s, "npcs") else {}
+            r["toll"] = sum(1 for nid in (s.npcs.by_town.get(r["town"], []) if hasattr(s, "npcs") else ())
+                            if not idx.get(nid, {}).get("alive", True) and (idx[nid].get("corpse") or {}).get("t", -1e9) >= r["t0"] - 1.0)
+            if r["toll"] >= r["cap"]:
+                r["over"] = True
+        return r["over"]
+
     # ================================================================== folding away / back
     def _fold(self, h):
         recs = []
@@ -370,9 +527,21 @@ class CreatureManager:
     def _unfold(self, h):
         """Bring a folded group back: where they were - or, after a long while, about their den or home."""
         now = self.s.clock.t
+        moved = self._clear_home(h)                  # a hostile pack an older save keeps in a town: out past its margin
+        if moved is None:
+            h.dormant = []
+            h.members = []
+            self.eco.lost(h)
+            return
+        if moved:
+            for r in h.dormant or []:
+                p0 = r.get("pos") or h.home
+                r["pos"] = [round(p0[0] + moved[0], 2), h.home[1], round(p0[2] + moved[2], 2)]
+            if self.s.world.get_chunk(int(math.floor(h.home[0])) >> 4, int(math.floor(h.home[2])) >> 4) is None:
+                return                               # still folded, out there: it unfolds when the player comes near
         recs, h.dormant = h.dormant or [], None
         h.members = []
-        long_gone = (now - h.t > DAY_SECONDS / 24.0 and h.t > 0) or h.returning
+        long_gone = (now - h.t > DAY_SECONDS / 24.0 and h.t > 0) or h.returning or bool(moved)
         inactive = not FA.active_at(h.species, self.s.clock.hour) or h.mode == "hibernate"
         anchor = (h.den if (inactive and h.den and not h.returning) else None) or h.home
         h.returning = False
@@ -410,9 +579,19 @@ class CreatureManager:
         if w.get_chunk(x >> 4, z >> 4) is None:
             return list(pos)
         if spec["move"] == "swim":
+            water = B.bid("water")
             for dy in (0, -1, 1, -2, 2):
-                if w.get(x, y + dy, z) == B.bid("water"):
+                if w.get(x, y + dy, z) == water:
                     return [pos[0], y + dy + 0.2, pos[2]]
+            # on the bank (a shoal is spread round one spot of water): into the nearest water about it
+            for r in (1, 2, 3, 4):
+                for dx in range(-r, r + 1):
+                    for dz in range(-r, r + 1):
+                        if max(abs(dx), abs(dz)) != r:
+                            continue
+                        for dy in (0, -1, 1, -2, 2):
+                            if w.get(x + dx, y + dy, z + dz) == water:
+                                return [x + dx + 0.5, y + dy + 0.2, z + dz + 0.5]
             return list(pos)
         bad = (B.bid("water"), B.bid("lava"))
         room = min(nav.STAND_H, spec["h"] * 1.05)                 # headroom for its height
@@ -666,6 +845,8 @@ class CreatureManager:
         if self.tick % 100 == 50:
             self.eco.update()
             self._grow(now)
+            for rid in [rid for rid, r in self.raids.items() if not any(cid in self.items for cid in r["ids"])]:
+                self.raids.pop(rid, None)                  # every raider gone: the raid is over
         mind = self.mind
         mind.begin_tick()
         tick = self.tick
@@ -683,10 +864,14 @@ class CreatureManager:
                     dead.append(c.id)
                 continue
             d = math.hypot(c.pos[0] - px, c.pos[2] - pz)
-            if c.transient and d > DROP_R:
+            if c.transient and (d > DROP_R or c.left):
                 dead.append(c.id)
                 continue
             if w.get_chunk(int(math.floor(c.pos[0])) >> 4, int(math.floor(c.pos[2])) >> 4) is None:
+                # its land is not loaded (left far behind, then the land dropped; a reload): a pet that follows still
+                # turns up beside its owner as soon as the owner's land is there - nothing else moves out there
+                if c.owner is not None and not c.stay and (c.temper == "pet" or c.stay is False) and (tick + c.slot) % 10 == 0:
+                    mind.catch_up(c)
                 continue
             if c.temper == "undead" and (tick + c.slot) % 10 == 0 and not s.clock.is_night() \
                     and s.weather.env_at(c.pos).get("sheltered") is False:
@@ -700,6 +885,10 @@ class CreatureManager:
                     if not b.alive:
                         self.kill(c)
                         continue
+                # bites heal as the body does (3 % of what would bring it down a game hour, faster for a strong immune
+                # system) once the bleeding has stopped: an animal that got away is not a bite from death for ever
+                if c.wounds > 0.0 and b.total_bleed() < 0.1:
+                    c.wounds = max(0.0, c.wounds - FA.kill_wounds(c.species, c.size) * 0.03 * (bdt / 50.0) * (0.5 + b.immune))
                 # an animal's hunger and thirst are its own (see wildlife.py); the body only keeps its wounds
                 b.hunger = b.thirst = b.dehyd = b.starve = 0.0
                 b.energy = 1.0
@@ -734,14 +923,15 @@ class CreatureManager:
                     if a["k"] == "haunt" and rng.random() < 0.12 and math.dist(a["p"], p.pos) < 100:
                         cell = nav.nearest_standable(s.world, a["p"][0] + rng.randint(-3, 3), a["p"][1], a["p"][2] + rng.randint(-3, 3), 3)
                         if cell:
-                            self.add(rng.choice(["risen_dead", "risen_dead", "skeleton", "ghoul"]), (cell[0] + 0.5, cell[1], cell[2] + 0.5))
+                            c = self.add(rng.choice(["risen_dead", "risen_dead", "skeleton", "ghoul"]), (cell[0] + 0.5, cell[1], cell[2] + 0.5))
+                            c.grave = True             # the town's own dead: their haunt is the town (lamplight still keeps them off)
         # creatures of the night roam the dark wilderness
         if rng.random() < 0.35:
             ang = rng.random() * math.tau
             r = rng.uniform(28, 48)
             x, z = int(p.pos[0] + math.cos(ang) * r), int(p.pos[2] + math.sin(ang) * r)
             y = s.world.surface_y(x, z)
-            if y is not None and y != 255 and s.townreg.town_at(x, z) is None:
+            if y is not None and y != 255 and s.townreg.town_at(x, z) is None and self.town_near(x, z, TOWN_EDGE) is None:
                 cell = nav.nearest_standable(s.world, x, y + 1, z, 2)
                 if cell:
                     self.add(rng.choice(NIGHT_KINDS + ["night_stalker"]), (cell[0] + 0.5, cell[1], cell[2] + 0.5))
