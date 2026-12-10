@@ -8,10 +8,10 @@ A world lives in `<data>/saves/<name>/`:
 |---|---|---|
 | `world.json` | `Session.save` | seed, size, clock, day, version; the world options (`world_options`, all of them) and the world's type for the Load list (`world_type`) |
 | `map.json`, `history.json` | world creation | the world map and the generated history; each keeps the world options it depends on that differ from the defaults (`opts`; absent in every older world and every world made with the defaults - see worldgen.md) |
-| `towns/_dormant.json` | `TownRegistry.save` | the largest worlds only: the towns still asleep (not surveyed, nobody living there yet); missing means every town is awake |
-| `player.json`, `entities.json` | `Session.save` | the player; dropped items |
+| `player.json`, `entities.json` | `Session.save` | the player (with the towns visited, for fast travel); dropped items |
 | `npcs/<id>.json`, `npcs/_index.json` | `NPCManager.save` / `_write` | one record per person (body, mind with memories, places and intentions, wardrobe, chat log...), and a small index of everyone (and `pop_q`: towns woken but not yet peopled, raised again after a reload) |
 | `towns/<tid>.json`, `towns/aesthetics.json` | `TownRegistry.save` | buildings with anchors, town state; the beauty network |
+| `towns/_dormant.json` | `TownRegistry.save` | the largest worlds only: the towns still asleep (not surveyed, nobody living there yet); missing means every town is awake |
 | `economy.json` | `Economy.save` | markets, stores, companies, the price predictor |
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |
@@ -71,6 +71,24 @@ Also kept with a person: a body (`d["corpse"]`, in the index too) until it is go
 blame, since when, tries, hope - see npc-mind.md); `d["placed"]`; `d["collar"]` (by whom, when, and what they
 were doing before); `d["lkp"]` (where they last saw people). The player keeps `leash` (whose chain is in hand)
 and `kit` (the starter-kit version: a world from before the NPC Collar gets one in slot 8 on load).
+
+### Coming back after a load
+
+`NPCManager.restore` marks everyone who was in the world at save time `resume` (`resume_ids`). The activation pass
+wakes them first, wherever they are, and `_bg_job` / `_merge_bg` leave them alone until then (the flag is dropped
+once they are active, or if the player goes beyond `RELEASE_RADIUS` of them). People and bodies away from their
+own town are kept in `loose` and woken by their own position (the pass otherwise only looks through towns near
+the player). `sm["pinned"]` (held: collared, or shut in and aware of it) keeps the background simulation off
+someone entirely while the player is away.
+
+## Fast travel
+
+`player.json` keeps `visited` (the ids of the towns the player has been inside). A save without it (from before fast
+travel) starts with the start town, the town the player stands in, their home's town and their bed's town
+(`Travel._init_visited`). A journey is never saved half-way: `Session._save_locked` finishes it first
+(`Travel.finish_now`), so the clock, the player's place and everything the journey caught up are saved together. Each
+town's `bg_t` (in its town state) is the time its background life has been simulated to; after a long jump it may lag
+the clock and is caught up by the next jobs (see travel.md).
 
 ## Capsules
 

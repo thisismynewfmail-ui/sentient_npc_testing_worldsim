@@ -9,6 +9,7 @@ import threading
 import time
 import traceback
 from ..persist import writer
+from ..core import errors
 import zlib
 
 from .. import VERSION
@@ -144,6 +145,10 @@ class Session:
         from .explorers import Explorers
         self.explorers = Explorers(self)
         self.subsystems.append(self.explorers)
+        # fast travel between visited towns, and the time the journey takes (see sim/travel.py)
+        from .travel import Travel
+        self.travel = Travel(self)
+        self.subsystems.append(self.travel)
 
     def apply_settings(self, s):
         g = s.get("gameplay", {})
@@ -246,6 +251,9 @@ class Session:
                 self.lock.release()
 
     def _save_locked(self):
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None:
+            tr.finish_now()                    # a save on the road: arrive first, so nothing is saved half-way there
         self.meta["last_played"] = time.time()
         self.meta["clock"] = self.clock.to_json()
         self.meta["day"] = self.clock.day
@@ -260,7 +268,7 @@ class Session:
                 try:
                     sub.save()
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("saving " + type(sub).__name__)
         n = self.world.save()
         self.last_save = time.time()
         return n
@@ -284,7 +292,7 @@ class Session:
                 try:
                     sub.shutdown()
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("shutting down " + type(sub).__name__)
         self.world.shutdown()
 
     def _loop(self):
@@ -302,7 +310,7 @@ class Session:
                 with self.lock:
                     self._tick(TICK)
             except Exception:
-                traceback.print_exc()
+                errors.report("the game tick")
             ms = (time.perf_counter() - t0) * 1000
             self.perf["tick_ms"] = self.perf["tick_ms"] * 0.95 + ms * 0.05
             self.perf["ticks"] += 1
@@ -318,7 +326,7 @@ class Session:
             try:
                 self._handle(conn, msg)
             except Exception:
-                traceback.print_exc()
+                errors.report("handling a %r message" % (msg.get("t") if isinstance(msg, dict) else type(msg).__name__))
         # chunks that arrived from the generators
         while True:
             try:
@@ -329,7 +337,15 @@ class Session:
                 try:
                     fn(ch)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("a chunk hook")
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None:
+            # on the road: the world waits while the journey's hours are worked through (sim/travel.py)
+            tr.transit_step(dt)
+            if self.tick_n % 10 == 0:
+                p = self.player
+                self.app.broadcast({"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
+            return
         self.clock.advance(dt)
         p = self.player
         # player physiology
@@ -351,7 +367,7 @@ class Session:
             try:
                 sub.step(dt)
             except Exception:
-                traceback.print_exc()
+                errors.report("the %s step" % type(sub).__name__)
         # outbound
         if self.outbox_blocks:
             blocks, self.outbox_blocks = self.outbox_blocks, []
@@ -368,7 +384,7 @@ class Session:
                 self.save()
                 self.notify("system", "World saved")
             except Exception:
-                traceback.print_exc()
+                errors.report("the autosave")
 
     def _on_chunk(self, ch):
         self._chunk_q.put(ch)
@@ -397,6 +413,9 @@ class Session:
 
     def _handle(self, conn, msg):
         t = msg.get("t")
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None and not tr.allowed(t):
+            return None                        # on the road: nothing happens where you were (sim/travel.py)
         h = getattr(self, "_m_" + str(t), None)
         if h is not None:
             return h(conn, msg)

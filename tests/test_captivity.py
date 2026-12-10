@@ -6,7 +6,8 @@
   * someone shut in a room with its only door locked works out, within a short while, that they can't get out:
     the enclosure is found (its size, the locked door, the weak places in its walls), the belief that they are
     held rises, fear and nerves with it, their senses sharpen, ordinary life is pushed aside - and they try the
-    door, call for help (others hear it) and, sooner or later, kick the wooden door in and get away;
+    door, call for help (others hear it) and, sooner or later, kick the wooden door in (with anyone who has come to
+    break them out) and get away;
   * someone set down out of a capsule inside a sealed stone box (nothing breakable by hand) believes it quickly
     and strongly, grows frantic, searches the walls and calls for help; hope falls with every failed attempt; when
     a wall is opened they notice at once, get out, are relieved - and mean to report the kidnapping;
@@ -188,12 +189,18 @@ def main():
               "unlocked again, the way is open")
         s._handle(conn, {"t": "use_block", "x": door[0], "y": door[1], "z": door[2], "lock": True})
 
-        # someone inside it (an adult, strong enough to kick a door in)
-        n = None
+        # someone inside it (an adult, strong enough to kick a door in) of ordinary nerve: a fearless, very calm person
+        # meets being locked in with more anger than fear (temperament scales feelings, see docs/npc-mind.md), and the
+        # town nearest the start of a generation-2 world often has one closest to hand - the nearest such adult if
+        # there is no one else
+        n = n_any = None
         for o in sorted(mgr.active.values(), key=lambda o: math.dist(o.pos, p.pos)):
             if o.alive and o.age >= 20 and not o.d.get("party") and o.stats.get("strength", 0.5) > 0.45:
-                n = o
-                break
+                n_any = n_any or o
+                if o.stats.get("courage", 0.5) < 0.65 and o.tags.get("calm", 0) < 0.35:
+                    n = o
+                    break
+        n = n or n_any
         check(n is not None, "an adult to lock in")
         br = mgr.brains[n.id]
         br.finish(mgr, interrupted=True)
@@ -230,7 +237,9 @@ def main():
                     if h[3] == n.id and h[2] in ("bang", "help"):
                         heard_help.add(h[2])
             if got_out is None:
-                if reg_first is None and st.get("encl") is not None:
+                # the space they find themselves shut in: this room (not one they were in before being put here - in a
+                # generation-2 town that can be a building whose door the path planner can't get out of)
+                if reg_first is None and st.get("encl") is not None and inside in st["encl"].cells:
                     reg_first = st["encl"]
                 by_seen = by_seen or (n.d.get("captive") or {}).get("by")
                 wide, keen, every = SIT.perceive_mod(n)

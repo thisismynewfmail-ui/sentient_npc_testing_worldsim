@@ -12,6 +12,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
+| `map.js`, `travel.js` | the world map (visited towns, the travel panel, explorers away from home, live) and the screen while on the road |
 
 ## Smooth movement (`entities.js`)
 
@@ -110,6 +111,34 @@ renderer; the chosen one is highlighted). Page Up / Page Down (`capsule_prev` / 
 move the choice (`Game.capSel`); J (shared with the journal; in creative mode it is the capsule key) catches the
 person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if nobody is targeted, sets the chosen one
 down at the block face you look at (`op: 'release'` with their `id`, like placing a block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
+
+## The world map and fast travel (`map.js`, `travel.js`)
+
+`MapWindow` (M) draws the server's map image, rivers, roads and towns on a base canvas (redrawn when you pan, zoom or
+something changes) and a live layer on a second canvas over it (`drawFx`, every frame while the map is open). On
+opening it asks `GET /api/travel` for the towns you have visited (`visited`, `here`): those get a gold ring and a bold
+name, the one you are in "you are here". Clicking a town (a click is a press and release that did not drag) selects it
+and opens the travel panel at the right: for a visited town it asks `GET /api/travel/plan?to=<id>` and shows the
+distance by road (and by boat), the journey's length on foot or riding with its nights and rests, when you set off and
+arrive (clock labels), where you arrive (beside your bed, in the square...), who comes along and who stays, what your
+pack holds and how you will be on arrival, and a Travel button - or, if the server refuses, the reason in red with the
+button disabled. The planned route is drawn dashed on the map. Travel sends `{t: 'travel', to}`; a refusal comes back
+as `{t: 'travel', phase: 'refused', reason}` (shown in the panel) and a notification.
+
+Explorers away from home: the map polls `GET /api/explorers/away` every 1.5 s (`POLL_MS`) while it is open and draws
+each party between its last two positions (interpolated over the poll interval, so the icons glide): a compass diamond
+for an expedition, a square for a work party, a ring for an outing, coloured by what they are doing (travelling brass,
+returning green, camping orange with a little fire, resting grey, exploring violet, working copper), an arrow toward
+their next waypoint and the leader's name with the party size. Hovering one shows a tooltip (leader, home town, people,
+days out, what they are doing and where they are headed) and a dashed line to their goal (unless it is a hidden town no
+one has found). `dispose()` (the window closing) stops the polling and the animation and removes the window listeners.
+
+`TravelOverlay` (`travel.js`) handles `travel` messages: `depart` opens a full-screen modal (a UI window, so you can't
+walk about and the mouse is free; Esc can't close it while on the road) with the route on a small map, the journey's
+length, a progress bar, the clock racing on and what you are doing (on the road, resting, camping, on a boat); `road`
+updates it (`p`, `pos`, `clock`, `doing`); `arrive` moves the player (with the server's `correct`), turns them to face
+the town's centre or their bed, shows the summary and keeps the screen up until the chunks around the new place are
+loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown while on the road.
 
 ## Labels and subtitles
 

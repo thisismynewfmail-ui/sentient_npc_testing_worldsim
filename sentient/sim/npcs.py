@@ -38,6 +38,7 @@ from ..ai import situation as SIT
 from . import background as BG
 from ..persist import writer
 from ..core import pools
+from ..core import errors
 
 
 def is_meal(it):
@@ -131,6 +132,7 @@ class NPCManager:
         self.light_cache = {}
         self.light_t = 0.0
         self.birth_q = []
+        self._failing = {}          # npc id -> updates that raised in a row (a bug must not freeze someone for good)
         self.debug_all = False
         self.situ = SIT.Situations(session.world)      # enclosed spaces found recently, shared by everyone inside
         self.captives = set()                           # who is shut in and believes they are held (for rescuers)
@@ -155,7 +157,7 @@ class NPCManager:
             try:
                 self._populate_town(t, hist)
             except Exception:
-                traceback.print_exc()
+                errors.report("populating a town", who=t.get("id") if isinstance(t, dict) else None)
             if k % 6 == 0:
                 progress("Raising the people of %s" % t["name"], k / max(1, len(towns)))
         self._scenario_npcs(hist)
@@ -797,7 +799,7 @@ class NPCManager:
             try:
                 self._resume(npc, ctx)
             except Exception:
-                traceback.print_exc()
+                errors.report("resuming what someone was doing", who=npc.id)
         return npc
 
     # ================================================================== capsules (creative mode)
@@ -993,18 +995,21 @@ class NPCManager:
         for nid, n in items:
             try:
                 self._update_npc(n, dt, gh, now)
+                if nid in self._failing:
+                    del self._failing[nid]
             except Exception:
-                traceback.print_exc()
+                errors.report("npc update", who=nid)
+                self._npc_failed(n)
         try:
             self._leash_step(dt)
         except Exception:
-            traceback.print_exc()
+            errors.report("the collar chain")
         if nav.door_occupied is None or getattr(nav.door_occupied, "__self__", None) is not self:
             self._install_hooks()
         try:
             SOCIETY.separate(self, dt)          # personal space: bodies never stand inside one another
         except Exception:
-            traceback.print_exc()
+            errors.report("personal space")
         self._background(dt)
         if getattr(self, "pop_q", None):
             self._populate_step()
@@ -1059,6 +1064,23 @@ class NPCManager:
         if "alone_t" in hold:
             hold["alone_t"] = min(hold["alone_t"], n.mind.alone_t)
             n.mind.alone_t = hold["alone_t"]
+
+    def _npc_failed(self, n):
+        """Someone's update raised. After a few in a row, let go of what they were doing (a broken action or
+        path must not hold them frozen); the next decision starts afresh. The error itself is reported once."""
+        k = self._failing.get(n.id, 0) + 1
+        self._failing[n.id] = k
+        if k == 3 or k % 200 == 0:
+            br = self.brains.get(n.id)
+            try:
+                if br is not None and br.current is not None:
+                    n.debug["recovered"] = "dropped %s after repeated errors" % br.current.name
+                    br.finish(self, interrupted=True)
+            except Exception:
+                if br is not None:
+                    br.current = None
+            if br is not None:
+                br.interrupt = None
 
     def _update_npc(self, n, dt, gh, now):
         self._update_npc_inner(n, dt, gh, now)
@@ -1131,7 +1153,7 @@ class NPCManager:
             try:
                 SIT.update(self, n, now)          # where am I - can I get out - who else is here like me?
             except Exception:
-                traceback.print_exc()
+                errors.report("situation awareness", who=n.id)
             self._unstick(n)
             last = getattr(n, "soc_last", now)
             n.soc_last = now
@@ -1178,7 +1200,11 @@ class NPCManager:
                     v[1] = max(v[1], -0.9)        # on a ladder or scaffolding people climb down; they don't fall
                     n.fall_start = None
                 n.pos, n.vel, n.on_ground = p, v, og
-        if not n.on_ground and n.fall_start is None and n.vel[1] < -1:
+        if not n.on_ground and (getattr(n, "clinging", False) or nav.is_ladder(
+                self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))):
+            # climbing down a ladder or scaffolding (along a path, too) is not falling: a fall starts where they let go
+            n.fall_start = None
+        elif not n.on_ground and n.fall_start is None and n.vel[1] < -1:
             n.fall_start = n.pos[1]
         if n.on_ground and n.fall_start is not None:
             self._landed(n)
@@ -1217,7 +1243,7 @@ class NPCManager:
         if nav.embedded(self.s.world, n.pos):
             n.stuck_in = getattr(n, "stuck_in", 0) + 1
             if n.stuck_in >= 3:                      # about a second inside geometry
-                c = nav.nearest_standable(self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2])), 3)
+                c = self._free_place(n)
                 if c:
                     ok = nav.node_ok(self.s.world, *c)
                     n.pos = [c[0] + 0.5, ok[0] if ok else c[1], c[2] + 0.5]
@@ -1229,6 +1255,27 @@ class NPCManager:
                 n.stuck_in = 0
         else:
             n.stuck_in = 0
+
+    def _free_place(self, n):
+        """The nearest free place to stand (within 3) for someone found inside blocks - for a builder never one inside
+        their building that the rest of it will close over (out of the eaves into the attic of a roof going up)."""
+        w = self.s.world
+        x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2]))
+        br = self.brains.get(n.id)
+        act = br.current if br is not None else None
+        if act is None or act.name != "build" or not getattr(act, "proj", None) or getattr(act, "tid", None) is None:
+            return nav.nearest_standable(w, x, y, z, 3)
+        shut = self.s.townreg.closed_over(act.tid, act.proj)
+        best = None
+        for dy in range(-3, 4):
+            for dx in range(-3, 4):
+                for dz in range(-3, 4):
+                    ok = nav.node_ok(w, x + dx, y + dy, z + dz)
+                    if ok and ok[1] >= nav.STAND_H and not shut(x + dx, y + dy, z + dz):
+                        d = dx * dx + dz * dz + dy * dy * 2
+                        if best is None or d < best[0]:
+                            best = (d, (x + dx, y + dy, z + dz))
+        return best[1] if best else None
 
     def _need_ctx(self, n):
         priv = self.privacy_of(n)
@@ -1332,13 +1379,18 @@ class NPCManager:
                     if br:
                         br.interrupt = "noise"
                 elif nz.kind in ("scream", "help"):
-                    # someone screaming (or calling for help) is in trouble, not the trouble: the fear has no face, only a place
-                    n.mind.feel("fear", 0.18 * lvl * (1.2 - n.stats.get("courage", 0.5)), None,
-                                "someone screamed" if nz.kind == "scream" else "someone was calling for help", nz.pos, now)
+                    # someone screaming (or calling for help) is in trouble, not the trouble: the fear has no face, only a
+                    # place.  A call for help is one call: it frightens - and turns heads - once, not on every look round
+                    # for the seconds it hangs in the air; calls come again every few seconds for as long as someone is
+                    # shut in, and heard eight times over each they left a whole neighbourhood too frightened to move
+                    fresh = nz.kind != "help" or self._fresh_call(n, nz)
+                    if fresh:
+                        n.mind.feel("fear", 0.18 * lvl * (1.2 - n.stats.get("courage", 0.5)), None,
+                                    "someone screamed" if nz.kind == "scream" else "someone was calling for help", nz.pos, now)
                     if nz.kind == "help" and nz.src:
                         n.d.setdefault("help_heard", {})[nz.src] = [round(nz.pos[0], 1), round(nz.pos[1], 1), round(nz.pos[2], 1), now]
                     br = self.brains.get(n.id)
-                    if br and lvl > 0.25:
+                    if fresh and br and lvl > 0.25:
                         br.interrupt = "noise"
                 elif nz.kind in ("lock", "rattle") and nz.src != n.id and lvl > 0.1:
                     SIT.mark(n)                    # a key turning, a handle tried: can I still get out?
@@ -1376,6 +1428,21 @@ class NPCManager:
                 n.mind.approach("anxiety", expo * 0.9 * (0.6 + mod * 0.8), 0.12, None, "someone might see me like this", priv, now)
                 n.mind.approach("embarrassment", expo * 0.35 * (0.5 + mod), 0.08, None, "anyone could come by", priv, now)
         n.debug["light"] = round(light, 2)
+
+    @staticmethod
+    def _fresh_call(n, nz):
+        """Is this the first time this listener hears this particular call?  (A noise lasts a few seconds and is heard
+        on every look round while it does.)"""
+        last = getattr(n, "calls_heard", None)
+        if last is None:
+            last = n.calls_heard = {}
+        if last.get(nz.src, -1e9) >= nz.t:
+            return False
+        last[nz.src] = nz.t
+        if len(last) > 32:
+            for k in sorted(last, key=last.get)[:16]:
+                last.pop(k, None)
+        return True
 
     def _saw_collared(self, n, pc, holder, now):
         """Someone in view is wearing a collar on a chain: shock, fear or anger, and - once - it is a crime they saw
@@ -1959,7 +2026,7 @@ class NPCManager:
         try:
             SOCIETY.on_action_end(self, n, act, ok)
         except Exception:
-            traceback.print_exc()
+            errors.report("the end of an action", who=n.id)
 
     def is_vermin(self, eid):
         """A small hostile animal (rat, scorpion, crab...) that people shoo away rather than flee."""
@@ -3216,8 +3283,8 @@ class NPCManager:
             n.vel[0] = (p.pos[0] - n.pos[0]) * k / max(dt, 1e-3)
             n.vel[2] = (p.pos[2] - n.pos[2]) * k / max(dt, 1e-3)
             np_, nv, og, hit = nav.move_entity(self.s.world, n.pos, n.vel, dt)
-            if hit and og:
-                nv[1] = 6.5
+            if hit and og and nav.ledge_ahead(self.s.world, np_, n.vel[0], n.vel[2]):
+                nv[1] = nav.HOP_V                     # up a step of up to a block (as the Leashed action does)
             n.pos, n.vel, n.on_ground = np_, [0.0, nv[1], 0.0], og
 
     # -- captivity: what the escape actions ask of the world -------------------------------------------------
@@ -3344,26 +3411,34 @@ class NPCManager:
 
     def escape_leader(self, n):
         """A fellow captive taking the lead: (id, breach) if they're breaking through somewhere (lend a hand), or
-        (id, None) if they're making their escape (keep with them).  None if nobody is."""
+        (id, None) if they're making their escape (keep with them).  Shut in, someone outside who can be heard breaking
+        in to get them out counts too - they push from their side of the same door or wall.  None if nobody is."""
         st = SIT.state(n)
         reg = st.get("encl")
         ids = None if reg is not None else {f[0] for f in st.get("fellows") or ()}
         best = None
+        outside = None
         for o in self.active.values():
             if o is n or not o.alive:
                 continue
+            br = self.brains.get(o.id)
+            cur = br.current if br else None
             if reg is not None:
                 if A.feet_cell(o) not in reg.cells:
+                    # breaking in from outside to get someone in here out - and heard at it (the shout, the blows)
+                    if outside is None and isinstance(cur, A.BreakOut) and cur.rescue and cur.phase == "break" \
+                            and any(h[3] == o.id for h in (getattr(n, "heard", None) or ())):
+                        b_ = cur.kw.get("breach") or {}
+                        if b_.get("from") is not None and tuple(b_["from"]) in reg.cells:
+                            outside = (o.id, b_)
                     continue
             elif o.id not in ids:
                 continue
-            br = self.brains.get(o.id)
-            cur = br.current if br else None
             if isinstance(cur, A.BreakOut) and cur.phase == "break" and not cur.rescue:
                 return (o.id, cur.kw.get("breach"))
             if isinstance(cur, A.Escape) and best is None:
                 best = (o.id, None)
-        return best
+        return outside or best
 
     def rescue_target(self, n):
         """Someone shut in whom this person has heard calling for help, or can see, with a way through to them from
@@ -3420,11 +3495,28 @@ class NPCManager:
         home = (n.d.get("home") or {}).get("key")
         job = (n.d.get("job") or {}).get("key")
         cache = {}
+        w = self.s.world
+        # the builders' scaffolding is for those at work on the site: anyone else only climbs down it (from the roof of
+        # the building, from the scaffolding itself) - never up from where they are
+        scaf = reg.scaffold_columns()
+        climbs = bool(n.d.get("bld"))
+        here_y = int(math.floor(n.pos[1] + 0.05))
+        # a builder never steps where their building will close over them (down into a roof going up: no way out)
+        br = self.brains.get(n.id)
+        act = br.current if br is not None else None
+        shut = reg.closed_over(act.tid, act.proj) if climbs and act is not None and act.name == "build" and getattr(act, "proj", None) \
+            and getattr(act, "tid", None) is not None and act.proj.get("kind") != "addition" else None
 
         def keys(x, y, z):
             return self.has_key(n, x, y, z)
 
         def cost(x, y, z):
+            if shut is not None and shut(x, y, z):
+                return None
+            if not climbs and y > here_y and (x, z) in scaf:
+                v = w.get(x, y - 1, z)
+                if v and B.SHAPE[v] == "scaffold":
+                    return None
             key = (x >> 1, z >> 1)
             c = cache.get(key)
             if c is None:
@@ -3698,8 +3790,8 @@ class NPCManager:
     def build_in_reach(self, n, cell, far=0, inside_ok=False, tid=None, proj=None):
         """Can they lay block `cell` from where they are?  Arm's reach from the eyes, with a clear line to the block
         (never through a wall - only through the old ground their own design replaces); far=1: a long pole (further,
-        over obstacles); far=2: any way at all.  Nobody lays a block into the space they stand in, except scaffolding
-        (inside_ok)."""
+        over obstacles); far=2: any way at all (a rope and pulley, a long ladder), from the site - not from afar.
+        Nobody lays a block into the space they stand in, except scaffolding (inside_ok)."""
         from ..ai import buildmind as BM
         if cell is None:
             return False
@@ -3709,7 +3801,7 @@ class NPCManager:
         if inside and not inside_ok:
             return False
         if far >= 2:
-            return True
+            return math.dist((n.pos[0], n.pos[1] + BM.EYE, n.pos[2]), (cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5)) <= BM.REACH_ANY
         if far == 1:
             return BM.can_reach(self.s.world, n.pos, cell, None, reach=BM.REACH_POLE, los=False)
         dig = self.s.townreg.dig_through(tid, proj) if proj is not None else None
@@ -3730,8 +3822,9 @@ class NPCManager:
 
     def build_spot(self, n, tid, proj, cell, far=0, avoid=(), also=(), no_perch=False):
         """Where to stand to reach `cell`: standable (or on scaffolding already up), within reach with a clear line
-        to it, never where the building's own blocks will go (feet or head), and the nearest such spot to the
-        builder, weighing the walk against how comfortably the block is reached."""
+        to it, never where the building's own blocks will go (feet or head) nor up on the building where the rest of
+        it will close over them, and the nearest such spot to the builder, weighing the walk against how comfortably
+        the block is reached."""
         from ..ai import buildmind as BM
         cells, _ = self.s.townreg.project_cells(tid, proj)
         taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
@@ -3742,6 +3835,14 @@ class NPCManager:
         solid = (lambda b_: bool(B.SOLID[b_])) if far == 0 else None
         also = [oc for oc in also if oc]
         floors = self.s.townreg.project_floors(tid, proj)
+        shut = self.s.townreg.closed_over(tid, proj)
+
+        def node(world, x, y, z):
+            # up on the building, never where the rest of it will close over them (inside a roof going up): from the
+            # attic of a finished roof there is no way down
+            if shut(x, y, z):
+                return None
+            return self._work_node(world, x, y, z)
 
         def key(c):
             # the walk, how comfortably the block is reached, how many of the next blocks are reached from there too - and
@@ -3750,7 +3851,7 @@ class NPCManager:
             below = (c[0], c[1] - 1, c[2])
             perch = (60.0 if no_perch else 6.0) if (below in cells and below not in floors) else 0.0
             return math.dist(c, n.pos) * 0.6 + BM.eye_dist(c, cell) + perch - 1.2 * sum(1 for oc in also if BM.eye_dist(c, oc) <= BM.REACH - 0.3)
-        spots = BM.work_spots(self.s.world, cell, self._work_node, avoid=cells | taken, radius=4 if far == 0 else 6, solid=solid,
+        spots = BM.work_spots(self.s.world, cell, node, avoid=cells | taken, radius=4 if far == 0 else 6, solid=solid,
                               key=key, want=1, reach=BM.REACH if far == 0 else BM.REACH_POLE, passable=self.s.townreg.dig_through(tid, proj))
         return spots[0] if spots else None
 
@@ -3785,8 +3886,10 @@ class NPCManager:
         return False
 
     def build_step_aside(self, n, tid, proj):
-        """The nearest place to stand that no block of the building will take (same level first)."""
+        """The nearest place to stand that no block of the building will take (same level first) - and not one the
+        building will close over."""
         cells, _ = self.s.townreg.project_cells(tid, proj)
+        shut = self.s.townreg.closed_over(tid, proj)
         x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
         w = self.s.world
         taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
@@ -3797,6 +3900,8 @@ class NPCManager:
                 for dz in range(-3, 4):
                     c = (x + dx, y + dy, z + dz)
                     if c in cells or (c[0], c[1] + 1, c[2]) in cells or c in taken:
+                        continue
+                    if shut(*c):
                         continue
                     ok = nav.node_ok(w, *c)
                     if ok and ok[1] >= nav.STAND_H:
@@ -4673,8 +4778,27 @@ class NPCManager:
                 c.pos = list(m.pos)
 
     # ================================================================== background simulation
+    BG_SPAN = 2400.0          # game seconds one background job covers at most (background.simulate_town's limit)
+
     def _background(self, dt):
         self.bg_timer += dt
+        self.bg_collect()
+        if self.bg_timer < 2.0:
+            return
+        self.bg_timer = 0.0
+        towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
+        if not towns:
+            return
+        if getattr(self, "closed", False):
+            return
+        # dispatch a few towns per round (each town gets simulated every ~20-60 s of real time)
+        for _ in range(4):
+            t = towns[self.bg_cursor % len(towns)]
+            self.bg_cursor += 1
+            self.bg_dispatch(t)
+
+    def bg_collect(self):
+        """Merge the background jobs that have come back."""
         with self.bg_lock:
             done = [k for k, f in self.bg_futures.items() if f.done()]
         for tid in done:
@@ -4685,14 +4809,26 @@ class NPCManager:
                 print("background job failed", tid, e)
                 continue
             self._merge_bg(res)
-        if self.bg_timer < 2.0:
-            return
-        self.bg_timer = 0.0
-        towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
-        if not towns:
-            return
-        if getattr(self, "closed", False):
-            return
+
+    def bg_dispatch(self, t, min_gap=30.0):
+        """Send one town's background life since it was last simulated to a worker - at most BG_SPAN game seconds of
+        it: a longer gap (a long sleep, the clock set forward, a journey - see sim/travel.py) is caught up piece by piece
+        by the next jobs instead of being lost.  Returns True if a job went out."""
+        tid = t["id"]
+        st = self.s.townreg.state.get(tid)
+        if st is None or tid in self.bg_futures or getattr(self, "closed", False):
+            return False
+        now = self.s.clock.t
+        last = st.get("bg_t", now - 60)
+        gdt = max(0.0, now - last)
+        if gdt < min_gap:
+            return False
+        t_end = now if gdt <= self.BG_SPAN else last + self.BG_SPAN
+        gdt = t_end - last
+        st["bg_t"] = t_end
+        job = self._bg_job(t, gdt, t_end)
+        if not job["npcs"]:
+            return False
         if self.bg_pool is None:
             try:
                 ctx = multiprocessing.get_context("spawn")
@@ -4701,31 +4837,19 @@ class NPCManager:
             except Exception:
                 self.bg_pool = cf.ThreadPoolExecutor(max_workers=1)
                 self.bg_kind = "thread"
-        # dispatch a few towns per round (each town gets simulated every ~20-60 s of real time)
-        for _ in range(4):
-            t = towns[self.bg_cursor % len(towns)]
-            self.bg_cursor += 1
-            tid = t["id"]
-            if tid in self.bg_futures:
-                continue
-            last = self.s.townreg.state.get(tid, {}).get("bg_t", self.s.clock.t - 60)
-            gdt = max(0.0, self.s.clock.t - last)
-            if gdt < 30:
-                continue
-            self.s.townreg.state[tid]["bg_t"] = self.s.clock.t
-            job = self._bg_job(t, gdt)
-            if not job["npcs"]:
-                continue
-            try:
-                fut = self.bg_pool.submit(BG.simulate_town, job)
-            except Exception as e:
-                print("background submit failed", e)
-                continue
-            with self.bg_lock:
-                self.bg_futures[tid] = fut
-            self.stats["bg_jobs"] += 1
+        try:
+            fut = self.bg_pool.submit(BG.simulate_town, job)
+        except Exception as e:
+            print("background submit failed", e)
+            return False
+        with self.bg_lock:
+            self.bg_futures[tid] = fut
+        self.stats["bg_jobs"] += 1
+        return True
 
-    def _bg_job(self, t, gdt):
+    def _bg_job(self, t, gdt, t_end=None):
+        """The job for one town's background life over the gdt game seconds that end at t_end (now by default)."""
+        t_end = self.s.clock.t if t_end is None else t_end
         tid = t["id"]
         npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
                 and nid not in self.active and self.index[nid].get("state") != "capsule"
@@ -4736,8 +4860,9 @@ class NPCManager:
                   for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
         p = self.s.player
         ptown = self.s.townreg.town_at(p.pos[0], p.pos[2])
-        return {"tid": tid, "t": self.s.clock.t, "dt": gdt, "hour": self.s.clock.hour, "day": self.s.clock.day, "npcs": npcs,
-                "seed": hash64(self.s.seed, tid, int(self.s.clock.t)), "aging": self.s.aging, "stock": st.get("stock", {}),
+        day_f = t_end / 1200.0 + 0.25                 # (the clock's calendar at the end of the span)
+        return {"tid": tid, "t": t_end, "dt": gdt, "hour": (day_f % 1.0) * 24.0, "day": int(day_f), "npcs": npcs,
+                "seed": hash64(self.s.seed, tid, int(t_end)), "aging": self.s.aging, "stock": st.get("stock", {}),
                 "treasury": st.get("treasury", 0), "projects": len(st.get("projects", [])), "stores": stores,
                 "player_town": ptown["id"] if ptown else None, "player_pos": p.pos, "player_id": p.id,
                 "town_pos": [t["x"], t["z"]], "year_s": YEAR, "month_s": self.s.clock.months_to_seconds(1)}

@@ -1206,9 +1206,10 @@ class Build(Action):
     materials from the site's depot, walk to a spot to stand within arm's reach of the next block - with a clear
     line to it, never through a wall - and lay it: a slab before the walls on it, the stairs before the storey above.
     Where nothing reaches, put up scaffolding a section at a time, climbing it as it rises, and work from the top,
-    holding on.  A block nobody can get near after several tries is laid with a long pole, and in the end from
-    wherever they stand, so no site ever stalls.  Every block laid leaves a building signal on the swarm field, so
-    willing neighbours who sense it come and take the next stretch."""
+    holding on - or step from its top onto the roof courses already laid and work from there.  A block nobody can get
+    near after several tries is laid with a long pole, and in the end any way at all (from the site, never from afar),
+    so no site ever stalls.  Every block laid leaves a building signal on the swarm field, so willing neighbours who
+    sense it come and take the next stretch."""
     name = "build"
     label = "building"
     group = "work"
@@ -1235,6 +1236,7 @@ class Build(Action):
         self.bad_spots = set()                   # spots they found no way to (not tried again)
         self.bad_cols = set()                    # scaffolding columns whose foot they found no way to
         self.spot_fails = {}                     # target index -> spots that came to nothing
+        self.away = 0                            # tries that failed before they ever got near the site
         npc.d["bld"] = {"proj": self.proj.get("key"), "kind": self.proj.get("kind"), "why": self.kw.get("joined"), "state": "planning"}
         return True
 
@@ -1261,8 +1263,22 @@ class Build(Action):
         c[what] = c.get(what, 0) + 1
 
     def _mark_hard(self, i):
+        npc = getattr(self, "_npc", None)
+        if npc is not None and not self._at_site(npc):
+            # they never got near it (a locked door, a pocket in a hillside on the way): that is about the way to the
+            # site, not about the block - it is not counted toward a pole, and a builder who can't get there gives up
+            self.away += 1
+            return
         h = self.proj.setdefault("hard", {})
         h[str(i)] = int(h.get(str(i), 0)) + 1
+
+    def _at_site(self, npc):
+        """Has the builder got to the site - near the block they are after?"""
+        from . import buildmind as BM
+        if not self.target:
+            return True
+        c = self.target[1]
+        return math.hypot(npc.pos[0] - c[0] - 0.5, npc.pos[2] - c[2] - 0.5) <= BM.SITE_R
 
     def _requeue(self, i):
         self.queue = [q for q in self.queue if q != i] + [i]
@@ -1302,8 +1318,9 @@ class Build(Action):
                         return "run"
         if self.phase == "plan":
             return self._plan(npc, ctx)
-        if self.phase in self.MOVING and self.target is not None and self.phase != "aside" and self._hard(self.target[0]) >= 2:
-            # the block holding up the building may now be laid any way at all: stop and do it from here
+        if self.phase in self.MOVING and self.target is not None and self.phase != "aside" and self._hard(self.target[0]) >= 2 \
+                and ctx.build_in_reach(npc, self.target[1], far=2, tid=self.tid, proj=self.proj):
+            # the block holding up the building may now be laid any way at all: stop and do it from here (on the site)
             self.mover, self.search = None, None
             npc.vel[0] = npc.vel[2] = 0.0
             self.carry = max(self.carry, 1)
@@ -1470,6 +1487,7 @@ class Build(Action):
             if bid:
                 self.carry = max(0, self.carry - 1)
             self.laid += 1
+            self.away = 0                        # (they are at the site and at work)
             npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + 0.003)
         self.queue = [q for q in self.queue if q != i]
         self.target = None
@@ -1502,6 +1520,9 @@ class Build(Action):
         return None
 
     def _plan(self, npc, ctx):
+        if self.away > 4:
+            ctx.build_release(npc, self.tid, self.proj)
+            return "fail"                        # no way to the site from here: someone else will take the work
         if not self.queue:
             c = ctx.build_claim(npc, self.tid, self.proj)
             if not c:
@@ -2784,6 +2805,43 @@ class Leashed(Action):
                 ctx.say(npc, ctx.leash_line(npc, m, first))
         self.re = random.uniform(5.0, 9.0)
 
+    @staticmethod
+    def _straight(npc, hp, world):
+        """Does the chain run straight from the collar to the hand holding it - or at most bend over an edge (the lip
+        of a terrace or a drop between them: clear when run level at the higher end's height)?  If not, it is caught
+        round something beside them: a door jamb, a corner, a fence, a tree."""
+        a = (npc.pos[0], npc.pos[1] + 1.4, npc.pos[2])
+        b = (hp[0], hp[1] + 1.1, hp[2])
+        if nav.segment_clear(world, a, b):
+            return True
+        top = max(a[1], b[1])
+        return nav.segment_clear(world, (a[0], top, a[2]), (b[0], top, b[2]))
+
+    def _reroute(self, npc, ctx, hp, L):
+        """The way the chain runs round what it is caught on (or back through a doorway): a path to whoever holds it -
+        though not some long way round the chain could never reach along."""
+        self.route_cd = 1.5
+        hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
+        path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=500, near=1.5)
+        if path and len(path) > 1:
+            pts = [(npc.pos[0], npc.pos[2])] + [(c[0] + 0.5, c[2] + 0.5) for c in path[1:]] + [(hp[0], hp[2])]
+            run = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip(pts, pts[1:]))
+            if run <= L * 4.0:
+                self.route = [tuple(c[:3]) for c in path[1:]]
+                return True
+        return False
+
+    def _chain_dir(self, npc, ctx, hp):
+        """Which way a yank pulls them when the chain is caught round something: toward the first bend of its way."""
+        hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
+        path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=300, near=1.0)
+        for c in (path or [])[1:]:
+            vx, vz = c[0] + 0.5 - npc.pos[0], c[2] + 0.5 - npc.pos[2]
+            vd = math.hypot(vx, vz)
+            if vd > 0.45:
+                return [vx / vd, vz / vd]
+        return None
+
     def step(self, npc, ctx, dt):
         self.t += dt
         if ctx.leash_holder(npc) != self.holder:
@@ -2797,7 +2855,14 @@ class Leashed(Action):
         dx, dz = hp[0] - npc.pos[0], hp[2] - npc.pos[2]
         d = math.hypot(dx, dz)
         L = ctx.COLLAR_LEN
-        # caught on a wall or a corner: the chain pulls them round it, the way a path goes
+        world = ctx.world
+        # the chain runs straight between them unless something stands in the way - a door jamb, a corner, a fence, a
+        # tree: then it runs round it, and once it tightens it pulls them the way it runs (a path), not into the wall
+        # (pulled straight at the holder they slid along the inside of a wall, away from the doorway the chain ran
+        # through, and only came back to it once wedged in a corner)
+        self.route_cd = getattr(self, "route_cd", 0.0) - dt
+        if self.route is None and self.route_cd <= 0 and d > L - 0.3 and not self._straight(npc, hp, world):
+            self._reroute(npc, ctx, hp, L)
         tx, tz = hp[0], hp[2]
         if self.route:
             wp = self.route[0]
@@ -2839,12 +2904,17 @@ class Leashed(Action):
         sx = sz = 0.0
         if mode == "panic" and drag < 0.5:
             sx, sz = -uz * self.side * 1.1, ux * self.side * 1.1          # jerking sideways against it
-        # a yank on the chain: jerked toward whoever holds it for a moment, off balance
+        # a yank on the chain: jerked toward whoever holds it for a moment, off balance - the way the chain runs (round
+        # the corner it is caught on, if it is)
         tug = getattr(npc, "tug", None)
         tk = 0.0
         if tug is not None:
             age = ctx.now() - tug["t"]
             if age < 0.45 and d > 1.3:
+                if not tug.get("aimed"):
+                    tug["aimed"] = True
+                    if not self._straight(npc, hp, world):
+                        tug["dir"] = self._chain_dir(npc, ctx, hp) or tug["dir"]
                 tk = tug["pull"] * 3.6 * (1.0 - age / 0.45)      # a step or two, off balance
                 sx += tug["dir"][0] * tk
                 sz += tug["dir"][1] * tk
@@ -2852,28 +2922,21 @@ class Leashed(Action):
                 npc.tug = None
         npc.vel[0] = ux * (want + drag) + sx
         npc.vel[2] = uz * (want + drag) + sz
-        np_, nv, og, hit = nav.move_entity(ctx.world, npc.pos, npc.vel, dt)
-        if hit and og and (drag > 0.5 or want > 0.5):
-            nv[1] = 6.5                # up and over a step when pulled into it
+        np_, nv, og, hit = nav.move_entity(world, npc.pos, npc.vel, dt)
+        if hit and og and (drag > 0.5 or want > 0.5 or tk > 0.5) and nav.ledge_ahead(world, np_, npc.vel[0], npc.vel[2]):
+            # up and over a step - a ledge of up to a block, the same hop a walker makes - when pulled into it (a weaker
+            # hop fell short of a full block: on uneven ground the chain could not get them up a single terrace)
+            nv[1] = nav.HOP_V
         moved = math.hypot(np_[0] - npc.pos[0], np_[2] - npc.pos[2])
         npc.pos, npc.vel, npc.on_ground = np_, nv, og
         if (drag > 0.3 or want > 0.3) and moved < (drag + max(0.0, want)) * dt * 0.3:
             self.stuck += dt
         else:
             self.stuck = max(0.0, self.stuck - dt)
-        self.route_cd = getattr(self, "route_cd", 0.0) - dt
-        if self.stuck > 0.4 and self.route is None and self.route_cd <= 0:
+        if self.stuck > 0.4 and self.route_cd <= 0 and (self.route is None or self.stuck > 1.2):
+            # caught on something (or the way they were being pulled no longer leads anywhere): find the way again
             self.stuck = 0.0
-            self.route_cd = 1.5
-            hc = (int(math.floor(hp[0])), int(math.floor(hp[1] + 0.05)), int(math.floor(hp[2])))
-            path = nav.find_path(ctx.world, feet_cell(npc), hc, max_nodes=500, near=1.5)
-            if path and len(path) > 1:
-                # the chain wraps round the corner (or runs back through the doorway) and drags them the same way -
-                # though not on some long way round it could never reach along
-                pts = [(npc.pos[0], npc.pos[2])] + [(c[0] + 0.5, c[2] + 0.5) for c in path[1:]] + [(hp[0], hp[2])]
-                run = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip(pts, pts[1:]))
-                if run <= L * 4.0:
-                    self.route = [tuple(c[:3]) for c in path[1:]]
+            self._reroute(npc, ctx, hp, L)
         if d > 0.3:
             npc.yaw = math.atan2(-dx, -dz)      # always facing whoever holds the chain
         sp = math.hypot(npc.vel[0], npc.vel[2])

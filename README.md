@@ -13,7 +13,8 @@ The game is a local Python server (simulation, AI, world generation) with an HTM
 **Windows:** run `buildhere/SentientWorldSim.exe`. The console window is the world server; the game
 opens in your browser. Close the console (or use *Quit* in the menu) to save and exit. Saves live in
 `buildhere/SentientWorldData/`. See `buildhere/README.txt`. To rebuild the exe on Windows, run
-`buildhere/build.bat` (PyInstaller).
+`buildhere/build.bat` (PyInstaller). On any OS, `python3 tools/build_windows.py --reuse
+buildhere/SentientWorldSim.exe` packs the current game into the existing exe's launcher and runtime.
 
 **From source (any OS):** Python 3.10+ and a WebGL2 browser.
 
@@ -37,7 +38,8 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Creative mode | F4 | Capsule: catch / set down a person (creative) | J |
 | Choose a capsule (creative) | Page Up / Page Down | Lock / unlock a door | crouch + right mouse |
 | NPC Collar (hotbar 8): on / off | right mouse on a person | Yank the collar chain | left mouse (collar in hand) |
-| Map | M | Party & reputation | P |
+| Hook the chain to a block / take it back | right mouse on the block | Waypoint: show marker / go back | O / L |
+| Map & fast travel (click a visited town) | M | Party & reputation | P |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
 | Hotbar | 1–9, wheel | Drop item | Q |
@@ -49,6 +51,12 @@ there, like placing a block. They come out dazed, with no idea how they got ther
 themselves set down somewhere strange (more so among strangers dressed exactly like them, or shut in) starts
 to wonder whether they are being held.
 
+**Waypoint**: you start with one. Set it down and it is your respawn point, with a beam and a marker (and the
+distance) you can see through walls; O shows or hides the marker, L takes you straight back to it.
+
+**Creative palette**: in creative mode the inventory's right-hand panel is a searchable, grouped palette of every
+block and item - click for a stack, right-click for one.
+
 **Doors** lock: crouch and right-click one to lock it (or unlock it). A locked door won't open for you until you
 unlock it, and it is a wall to anyone without the key - people still let themselves into their own home or
 workplace and lock up behind them. Someone locked in a room works it out: they try the door, shout through it,
@@ -59,8 +67,21 @@ hold of its chain (it never goes on a child); right-click them again to take it 
 plead, dig their heels in, panic or turn on you, each as they are; past the chain's length they are dragged
 after you (and you are slowed by how hard they pull back), and a left-click yanks the chain. The chain is
 simulated link by link: it sags, swings, drags along the ground, drapes over things and snaps taut. Take the
-collar off and they react in their own way - relief, flight, fury, cold contempt - then go back to what they
+collar off and they react in their own way. With the chain in hand, right-click a block to fix it to a hook there
+(the collar goes with it; they stay within the chain's reach of the hook and live what life they can there);
+right-click the hook to take the chain back. Take the - relief, flight, fury, cold contempt - then go back to what they
 were doing; witnesses and they themselves treat it as a kidnapping.
+
+**Fast travel** is on the map (M): towns you have been inside are ringed in gold. Click one to see the journey -
+the distance by road, how long it takes on foot (or riding a horse of your own), when you set off and arrive, where you
+will stand (beside your bed if you sleep there, else the town's square, hall or palace), who comes along and how you
+will be when you get there - and press Travel. The clock moves on by exactly that journey, nights camping included, and
+the world lives through those hours: the people you left behind go on with their lives, towns trade and build, the
+weather and the seasons turn, the explorers walk on, crops grow; you get hungry, thirsty and tired on the way and eat
+from your pack. Your party comes with you (anyone told to wait stays), and so does someone on your collar chain. You
+can't set off with something dangerous close by, a guard after you, while swimming, falling, bleeding or shut in. While
+the map is open, every party of explorers away from home moves on it, live - hover one to see who they are and where
+they are going.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
@@ -324,6 +345,18 @@ About 15 seconds: the collar starts in slot 8, never goes on a child, goes on a 
 hand, a yank jerks them toward you, walking away drags them (never further than the chain allows, round
 corners too), onlookers see a crime, it all survives a reload, and taking it off brings a reaction of
 their own, a memory and an intention to report it; a chain let go of can be picked up again.
+
+```bash
+python tests/test_fast_travel.py
+```
+
+About 90 seconds: towns are visited by walking into them (hidden ones only once found) and the set survives a reload;
+fast travel is refused with clear reasons (not visited, already there, seated, falling, swimming, a dangerous animal,
+a guard after you, bleeding, shut in, a journey you would not survive); you arrive on safe ground in the town's centre,
+or beside your bed; the party, the dog and someone on your chain come along; the clock moves on by exactly the journey
+and everything lives through it (the people left behind, towns, markets, weather and season, wildlife, expeditions,
+crops, items on the ground, your body and your companions'); a save on the road finishes the journey; the explorers
+away from home are listed and move.
 
 ```bash
 python tests/test_collision.py

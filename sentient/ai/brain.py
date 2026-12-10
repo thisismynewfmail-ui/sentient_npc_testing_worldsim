@@ -142,7 +142,9 @@ class Brain:
         if bleed > 0.2:
             add(1.25 + min(1.0, bleed / 4.0), A.TreatWounds, "I'm bleeding", )
         anger = m.emotions.get("anger", 0.0)
-        foe = ctx.grudge_target(n)
+        # a grudge only turns into blows from someone old enough to fight (as when cornered): a toddler who saw their
+        # mother led away on a chain doesn't go for the one holding it
+        foe = ctx.grudge_target(n) if n.age >= 14 else None
         if foe:
             dislike = -m.rel_of(foe)["like"]
             # an attack happens when dislike and anger together outweigh self-control
@@ -175,7 +177,11 @@ class Brain:
             # the colder, thirstier or hungrier they are, the less hiding matters next to seeing to that
             needy = max(0.0, getattr(b, "cold_stress", 0.0) - 0.45, b.thirst - 0.7, b.hunger - 0.8, (36.4 - b.temp) * 0.6)
             add(1.4 + shame_need - needy * 2.5, A.Hide, "Everyone can see me like this!", reason="shame")
-        if fear > 0.6 and not threat:
+        # shut in and knowing it, there is nowhere to hide: the fear goes into getting out, calling for help or a corner
+        # to huddle in (Brain._captive) - a hiding place inside the cell (Hide can't be broken off) kept them crouched
+        # there long after a way out had opened
+        shut_in = (getattr(n, "situ", None) or {}).get("encl") is not None and (n.d.get("captive") or {}).get("b", 0.0) >= 0.3
+        if fear > 0.6 and not threat and not shut_in:
             add(0.9 + fear * 0.5 - dire * 2.5, A.Hide, "I need to hide", reason="fear")
         drop = ctx.stuck_high(n)
         if drop:
@@ -277,7 +283,7 @@ class Brain:
         if emo.get("joy", 0) > 0.82 and fear < 0.3:
             add((emo["joy"] - 0.7) * 1.6 * expressive, A.Emote, "I could dance!", kind="joy" if n.age < 60 else "giddy",
                 line=random.choice(["Yes!", "What a day!", None, None, None]))
-        if emo.get("anger", 0) > 0.7 and not ctx.grudge_target(n):
+        if emo.get("anger", 0) > 0.7 and not foe:            # no one they would go for: it comes out another way
             add((emo["anger"] - 0.55) * 1.2 * expressive, A.Emote, "I'm so angry I could scream", kind="rage",
                 line=random.choice(["Argh!", "Unbelievable!", "I've had it!", None]))
         if emo.get("boredom", 0) > 0.75 and n.age < 25:
@@ -442,11 +448,15 @@ class Brain:
         if reg is not None:
             br = SIT.best_breach(n, reg)
             brave = courage + tags.get("aggressive", 0) * 0.4 + tags.get("rebellious", 0) * 0.3
+            tries = cap.get("tries", 0)
             if cp and cp[1] < 6.0 and fear > 0.45 and courage < 0.55:
                 add(1.3 + fear * 0.6, A.Cower, "Stay away from me!", threat=cp[0])
             if cp and cp[1] < 12.0 and n.age >= 6:
                 add(1.05 + b_ * 0.5 + (0.25 if hope < 0.6 else 0.0), A.Plead, "Maybe they'll listen", captor=cp[0])
-            if br is not None and n.age >= 10 and (brave > 0.55 or fr > 0.45 or cap.get("tries", 0) >= 2):
+            # nobody kicks a door in before trying it: first the handle, a fist on it and a shout through it (Escape,
+            # 'search'); breaking out comes once that has failed - for the bold after one try, for anyone after a few,
+            # and at once only in a panic
+            if br is not None and n.age >= 10 and ((brave > 0.55 and tries >= 1) or fr > 0.45 or tries >= 2):
                 add(1.1 + b_ * 0.7 + fr * 0.45 - (0.35 if cp and cp[1] < 5.0 else 0.0), A.BreakOut,
                     "I'll kick the door in" if br["kind"] == "door" else "I'll break my way out", breach=br)
             if hope > 0.25:
@@ -454,7 +464,12 @@ class Brain:
             add(0.75 + b_ * 0.45 + fr * 0.45 + (0.2 if n.age < 13 else 0.0), A.CallForHelp, "Somebody has to hear me")
             if lead:
                 lid, lbr = lead
-                if lbr is not None and n.age >= 10:
+                lo = ctx.npc(lid) if hasattr(ctx, "npc") else None
+                if lbr is not None and n.age >= 10 and lo is not None and A.feet_cell(lo) not in reg.cells:
+                    # someone outside is breaking in to get them out: push from this side - help is right there, so
+                    # it comes before anything else they were trying
+                    add(1.5 + b_ * 0.6, A.BreakOut, "Someone's breaking in - I'll help from this side!", breach=lbr)
+                elif lbr is not None and n.age >= 10:
                     add(1.2 + b_ * 0.6, A.BreakOut, "I'll help %s" % ctx.name_of(lid), breach=lbr)
                 else:
                     add(0.9 + b_ * 0.5, A.Follow, "Stay with %s" % ctx.name_of(lid), target=lid, until=40.0)
