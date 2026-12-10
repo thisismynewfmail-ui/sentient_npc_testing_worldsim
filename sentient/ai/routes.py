@@ -110,6 +110,8 @@ class LandMap:
                 water = info["water"]
             elif b in _B_SEA or h < WATER:
                 water = WATER
+            if info and info.get("lava") is not None:
+                water = info["lava"]                 # (a crater's lava lake: walked round, like water - volcanic worlds only)
             r = (h, water, b, bool(info and info.get("road") is not None), info.get("bridge") if info else None)
             if len(self._samples) > 300000:
                 self._samples.clear()

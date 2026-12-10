@@ -163,7 +163,9 @@ export class MapWindow {
     };
     window.addEventListener('mouseup', this._onUp);
     window.addEventListener('mousemove', this._onMove);
-    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.scale = Math.max(0.08, Math.min(8, this.scale * (e.deltaY < 0 ? 1.25 : 0.8))); this.draw(); }, { passive: false });
+    // (the largest worlds zoom out further: the whole map fits the window)
+    const minScale = () => Math.min(0.08, 0.9 * Math.min(this.canvas.clientWidth || 800, this.canvas.clientHeight || 600) / ((this.game.mapInfo && this.game.mapInfo.size) || 4096));
+    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.scale = Math.max(minScale(), Math.min(8, this.scale * (e.deltaY < 0 ? 1.25 : 0.8))); this.draw(); }, { passive: false });
     this.canvas.addEventListener('dblclick', () => { const p = this.game.player.pos; this.cx = p[0]; this.cz = p[2]; this.draw(); });
   }
 
@@ -232,7 +234,7 @@ export class MapWindow {
       const [x, z] = this.hover;
       let best = null;
       if (mi) for (const t of mi.towns) { const d = Math.hypot(t.x - x, t.z - z); if (d < Math.max(t.r, 12 / this.scale) && (!best || d < best[0])) best = [d, t]; }
-      bits.push(`x ${Math.round(x)}  z ${Math.round(z)}` + (best ? `  —  ${best[1].name}: ${titleCase(best[1].type)}, ${titleCase(best[1].culture)}${best[1].destroyed ? ' (ruined)' : ''}, population ${best[1].pop}${this.visited.has(best[1].id) ? ', visited' : ''}` : ''));
+      bits.push(`x ${Math.round(x)}  z ${Math.round(z)}` + (best ? `  —  ${best[1].name}: ${titleCase(best[1].type)}, ${titleCase(best[1].culture)}${best[1].destroyed ? ' (ruined)' : ''}, ${best[1].asleep != null ? `about ${best[1].asleep} people` : `population ${best[1].pop}`}${this.visited.has(best[1].id) ? ', visited' : ''}` : ''));
     }
     const n = this.exps.size;
     bits.push(n ? `${n} part${n === 1 ? 'y' : 'ies'} of explorers away from home` : 'no explorers out just now');

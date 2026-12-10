@@ -308,7 +308,7 @@ class HouseEngine(Furnisher, Interiors):
         self.rng = random.Random(spec.get("seed", 1))
         self.cult = spec.get("culture", "hearth")
         self.tier = max(0, min(4, int(spec.get("tier", 1))))
-        self.p = palette(self.cult, self.tier, spec.get("variant", 0), spec.get("tech", 0.5))
+        self.p = palette(self.cult, self.tier, spec.get("variant", 0), spec.get("tech", 0.5), spec.get("era"))
         self.kind = spec.get("kind", "house")
         if spec.get("gen", 2) >= 2:
             self._finish(spec.get("tech", 0.5))

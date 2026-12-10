@@ -67,7 +67,8 @@ second `travel` is refused; positions sent by the browser are ignored). `transit
    switched off and paused meters hold as they do at home. The road takes `ROAD_REAL` real seconds at least so the
    browser can show it. At the end the clock is exactly `t0 + dur`.
 2. **The world** (`_world`): town development (`pop * 0.002 * dt * (0.5 + happiness)`, as `TownRegistry.step` adds
-   it) and each town's next project; the markets (`_markets`: they settle, up to `MARKET_STEPS` trading sessions, a
+   it) and each town's next project (not in the dormant towns of the largest worlds: they sleep through it, see
+   worldgen.md); the markets (`_markets`: they settle, up to `MARKET_STEPS` trading sessions, a
    dividend for every midnight passed, stale shops restocked); items on the ground age by the journey (and go after
    1800 s, as always); `Interact._grow_step` (crops and saplings in loaded chunks; the rest catch up when loaded); every
    wild region's `_region_update` (breeding, recovery, seasons) and the young's growth; every expedition out of the

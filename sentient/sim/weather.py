@@ -175,18 +175,26 @@ class Weather:
         wm = session.wm
         self.size = wm.size
         self.gen = int(getattr(wm, "version", 1) or 1)
-        self.G = max(8, self.size // CELL)
+        # (the largest worlds: coarser weather cells, so the whole grid stays 64 x 64 and an update stays cheap)
+        self.cell = CELL if self.size <= 8192 else CELL * (self.size // 8192)
+        self.G = max(8, self.size // self.cell)
         self.rng = random.Random(hash64(session.seed, "weather"))
         G = self.G
         self.base_t = [0.0] * (G * G)
         self.base_h = [0.0] * (G * G)
         self.elev = [0.0] * (G * G)
         self.ocean = [False] * (G * G)
+        big_grid = wm.grid if (self.size >= 16384 and getattr(wm, "grid", None)) else None
         for gz in range(G):
             for gx in range(G):
-                x, z = gx * CELL + CELL // 2, gz * CELL + CELL // 2
+                x, z = gx * self.cell + self.cell // 2, gz * self.cell + self.cell // 2
                 t01, h01 = wm.climate_at(x, z)
-                h, biome, info = wm.column(x, z)
+                if big_grid is not None:
+                    gG, gc = big_grid["G"], int(getattr(wm, "grid_cell", 64))
+                    gi = min(gG - 1, z // gc) * gG + min(gG - 1, x // gc)
+                    h, biome = big_grid["h"][gi], big_grid["b"][gi]     # (the largest worlds: the map's own grid)
+                else:
+                    h, biome, info = wm.column(x, z)
                 i = gz * G + gx
                 bname = BIOMES[biome]
                 self.base_t[i] = -14.0 + t01 * 44.0
@@ -313,7 +321,7 @@ class Weather:
         for gz in range(G):
             for gx in range(G):
                 i = gz * G + gx
-                x, z = gx * CELL + CELL // 2, gz * CELL + CELL // 2
+                x, z = gx * self.cell + self.cell // 2, gz * self.cell + self.cell // 2
                 lat = z / self.size
                 t = self.base_t[i] + soff * (1.25 - lat * 0.5) + diurnal - self.elev[i] * 0.09
                 h = self.base_h[i]
@@ -462,8 +470,8 @@ class Weather:
     def _field(self, arr, x, z):
         """Bilinear value of a cell field at (x, z), sampled exactly as sample() does."""
         G = self.G
-        fx = clamp(x / CELL - 0.5, 0, G - 1.001)
-        fz = clamp(z / CELL - 0.5, 0, G - 1.001)
+        fx = clamp(x / self.cell - 0.5, 0, G - 1.001)
+        fz = clamp(z / self.cell - 0.5, 0, G - 1.001)
         ix, iz = int(fx), int(fz)
         tx, tz = fx - ix, fz - iz
         a = arr[iz * G + ix]
@@ -474,8 +482,8 @@ class Weather:
 
     def sample(self, x, z):
         G = self.G
-        fx = clamp(x / CELL - 0.5, 0, G - 1.001)
-        fz = clamp(z / CELL - 0.5, 0, G - 1.001)
+        fx = clamp(x / self.cell - 0.5, 0, G - 1.001)
+        fz = clamp(z / self.cell - 0.5, 0, G - 1.001)
         ix, iz = int(fx), int(fz)
         tx, tz = fx - ix, fz - iz
         def bil(arr):
@@ -507,10 +515,10 @@ class Weather:
         st["snow"] = round(self._field(self.snow, pos[0], pos[2]), 3)
         st["wet"] = round(self._field(self.wet, pos[0], pos[2]), 3)
         G = self.G
-        ix = int(clamp(pos[0] / CELL - 0.5, 0, G - 1.001))
-        iz = int(clamp(pos[2] / CELL - 0.5, 0, G - 1.001))
+        ix = int(clamp(pos[0] / self.cell - 0.5, 0, G - 1.001))
+        iz = int(clamp(pos[2] / self.cell - 0.5, 0, G - 1.001))
         gx0, gz0 = max(0, min(G - 4, ix - 1)), max(0, min(G - 4, iz - 1))
-        st["snowf"] = {"x0": gx0, "z0": gz0, "G": G, "cell": CELL, "gen": self.gen,
+        st["snowf"] = {"x0": gx0, "z0": gz0, "G": G, "cell": self.cell, "gen": self.gen,
                        "v": [round(self.snow[(gz0 + j) * G + gx0 + i], 3) for j in range(4) for i in range(4)]}
         return st
 

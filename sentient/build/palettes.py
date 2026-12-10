@@ -342,8 +342,38 @@ AWNINGS = [W["red"], W["blue"], W["green"], W["yellow"], W["orange"], W["purple"
 BED_COLORS = [BED["red"], BED["blue"], BED["green"], BED["white"], BED["purple"]]
 
 
-def palette(culture, tier, variant=0, tech=0.5):
-    """Palette for a culture/tier, varied deterministically by neighbourhood variant."""
+def _future(p, culture, tier, r):
+    """The far future (world option "era": future): white composite and tinted glass on steel frames, LED light, flat
+    roofs, a line of neon along the richer facades.  The Prefectures and the Elder Remnant keep their own walls."""
+    if culture == "ashen":
+        return
+    p["window"] = b("glass_tinted") if tier >= 2 else b("glass")
+    p["light_in"] = b("led_panel") if tier >= 1 else b("lamp_block")
+    p["light_out"] = b("street_lamp")
+    p["toilet"] = b("toilet")
+    if p["stove"] in (b("fireplace"), b("brazier")):
+        p["stove"] = b("stove")
+    if p["door"] in (B.DOOR["wood"], B.DOOR["dark"], B.DOOR["rusty"]):
+        p["door"] = B.DOOR["glass"] if tier >= 2 else B.DOOR["iron"]
+    if culture not in ("neo", "elder") and tier >= 1:
+        p["wall"] = r.choice([C["white"], b("facade_panel"), C["white"], C["gray"]] if tier < 3 else
+                             [b("glass_tinted"), C["white"], b("facade_panel")])
+        p["wall2"] = r.choice([b("glass_tinted"), b("facade_panel"), None]) if tier >= 2 else None
+        p["corner"] = b("steel_beam") if tier >= 2 else C["white"]
+        p["found"] = C["dark"] if tier < 3 else b("polished_granite")
+        p["roof"], p["roof_st"], p["roof_kind"] = C["white"], ST["concrete"], "flat"
+        p["chimney"] = False
+        p["overhang"] = 0
+        p["parapet"] = True
+        p["floor"] = b("terrazzo") if tier < 3 else b("marble_tiles")
+        p["fence"] = b("iron_bars")
+    if tier >= 2 and r.random() < 0.6:
+        p["trim"] = B.NEON[r.choice(["cyan", "pink", "blue", "purple", "amber"])]
+
+
+def palette(culture, tier, variant=0, tech=0.5, era=None):
+    """Palette for a culture/tier, varied deterministically by neighbourhood variant (and the world's era, when it has
+    one: see sentient/world/options.py; towns without an era get exactly the palettes they always had)."""
     tiers = TIERS.get(culture, TIERS["hearth"])
     tier = max(0, min(4, int(tier)))
     p = dict(tiers[tier])
@@ -388,6 +418,8 @@ def palette(culture, tier, variant=0, tech=0.5):
         p["bed"] = r.choice(BED_COLORS)
     if tier >= 2 and p.get("carpet") and r.random() < 0.5:
         p["carpet"] = r.choice(list(B.CARPET.values()))
+    if era == "future":
+        _future(p, culture, tier, random.Random(variant * 104729 + tier * 7 + 3))
     p["tier"] = tier
     p["culture"] = culture
     p["variant"] = variant

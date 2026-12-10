@@ -158,6 +158,17 @@ drag; `UI.tick` (every frame) hides a tooltip whose element has gone and drops a
 conversation window closes itself when its person dies, vanishes or walks off; and leaving a world shuts the
 debug views down completely (`Debug.shutdown`: the F10 overlay, its labels and scan lines).
 
+## The New World screen (`menu.js` `newForm`)
+
+Built from the server's description of the world options (`GET /api/world_options`, `sentient/world/options.py schema()`):
+sections (World, Land, Age, Settlements and sites, You), a short description under every option (and under the chosen
+terrain or era), sliders that name their setting ("Mostly sea · 50%"), checkbox grids for the kinds of settlement and of
+lost-age site, and an Advanced fold (`Show advanced options`) for the less common ones. On the right: a sketch of the land
+for the seed and options (`GET /api/preview.png?seed=&size=&opts=`, redrawn half a second after a change; the seed field
+starts with a random number so the sketch and the world agree), and what creating it will take (`SIZES`: time, memory, disk,
+towns). The favourite person steps aside while it is open. `POST /api/new` sends `world: {...}` with the options. The Load
+list shows each world's type and size. If the server cannot describe the options, the old short form is shown.
+
 ## Leaving a world
 
 "Save & quit to menu" (`Game.quitToMenu`) shows "Saving the world...", waits for the server's reply (sent once
