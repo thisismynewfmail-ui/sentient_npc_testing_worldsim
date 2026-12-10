@@ -11,6 +11,7 @@ the architecture page, then read the page for the system you want to change.
 | [society.md](society.md) | Conversations, news and gossip, trade between people, crime reporting and guards, player chat and the LLM |
 | [body.md](body.md) | The body model: heat balance, hunger and thirst, wounds and bleeding, consciousness, death |
 | [navigation.md](navigation.md) | Walkable cells, the incremental path search and its budget, the mover (doors, hops, drops), rules for new block shapes |
+| [wildlife.md](wildlife.md) | The species catalogue, herds, packs and flocks, senses, hunts, rest, water, safe ground, seasons, regional populations, folding far animals away, saving |
 | [content.md](content.md) | Adding blocks, items, recipes, clothing, profession stations and stores, buildings |
 | [client.md](client.md) | The browser: entity interpolation, the person model and skin, faces, animations and poses, lighting, debug views |
 | [persistence.md](persistence.md) | Save layout, the background save writer, keeping old saves loading |

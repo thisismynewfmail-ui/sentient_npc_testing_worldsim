@@ -48,6 +48,18 @@ To add an animation: add a `case` in the activity switch in `update` (set joint 
 amp)` helps), and have the server set `npc.anim` to that name. For a pose: a `case` in `_pose` and `npc.pose`.
 Check it with the portrait gallery (testing.md) from the front and the side.
 
+## Creatures (`models.js`)
+
+`CreatureModel(snap)` builds a rig of blocks by body plan (`BODY`: quadruped, small, bird, fish, insect, reptile;
+legs on hip pivots, the head on a neck pivot at the front, -z) sized from the species' height and width, and the
+species' own features from `LOOK` (ears, horns, antlers on males, beards, manes, humps, long hair, ringed or bushy
+tails, crowns, wattles, glowing seams). `update` eases between poses by the server's `anim`: a walk cycle and head
+bob with the ground speed, the head down for `graze`/`drink`/`eat` (a negative x-rotation of the neck: positive
+lifts it), lying down for `sleep` (legs folded, birds' heads tucked), `alert` (head up; hares, marmots and red
+pandas sit up), `stalk` (low), `attack` (a lunge), `warn` (big animals rear: `REARS`), `fly` (wings beat, legs
+tucked) and `swim`. `entities.js` rebuilds a creature whose `coat` (a winter coat) or size (growing up) changed.
+`node tools/creature_gallery.mjs` draws every species in every pose for checking.
+
 ## Light (`env.js`, `world.js`, `person.js`)
 
 `env.js` computes, each frame, the sun (or moon) direction, a warm sun colour (golden at dusk, blue moonlight

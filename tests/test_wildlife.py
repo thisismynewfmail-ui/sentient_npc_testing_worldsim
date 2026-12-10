@@ -619,6 +619,19 @@ def main():
         p.inv.slots[p.hotbar] = I.make("animal_feed", 3)
         cr.use_item(conn, p.held(), {"id": d0.id})
         check(d0.owner is None and d0.herd == deer_.id, "a wild deer won't be tamed")
+        # a pet keeps up with its owner (and, left far behind, finds its way back to them)
+        p.pos = [ax - 20.5, y0 + 1.0, az + 30.5]
+        dog = cr.add("dog", [p.pos[0] + 1.5, y0 + 1.0, p.pos[2]], owner=p.id)
+        dog.name = "Biscuit"
+        p.pets.append({"id": dog.id, "species": "dog", "name": dog.name, "genome": dog.genome.to_json()})
+        run(s, cr, 1)
+        p.pos[0] += 14.0
+        run(s, cr, 8)
+        near_d = math.dist(dog.pos, p.pos)
+        p.pos = [ax + 30.5, y0 + 1.0, az - 30.5]
+        run(s, cr, 1)
+        back_d = math.dist(dog.pos, p.pos)
+        check(near_d < 4.5 and back_d < 6.0, "the dog follows its owner (%.1f blocks behind) and catches up from afar (%.1f)" % (near_d, back_d))
         p.pos = [ax + 0.5, y0 + 60.0, az + 0.5]
         run(s, cr, 2)
 
@@ -671,9 +684,9 @@ def main():
 
         # ---- a world from before creatures were saved ------------------------------------------------------------------------
         s2.player.pets = [{"id": "c99999", "species": "dog", "name": "Rusty", "genome": None}]
-        s2.save()
+        app.unload()                                         # saved and closed ...
         writer.flush()
-        os.remove(os.path.join(s2.dir, "creatures.json"))
+        os.remove(os.path.join(s2.dir, "creatures.json"))   # ... then made to look like a world from before
         app.load_world(name)
         while not (app.job.get("done") or app.job.get("error")):
             time.sleep(0.2)

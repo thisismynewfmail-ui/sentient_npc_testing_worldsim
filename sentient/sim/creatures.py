@@ -44,6 +44,7 @@ LIVE_R = 96.0          # folded groups unfold within this distance
 FOLD_R = 128.0         # live groups farther than this are folded away
 DROP_R = 140.0         # animals outside the ecology (night things, raiders) are gone beyond this
 MAX_LIVE = 220         # live wild animals at most (the nearest groups first)
+UNFOLD_PER_PASS = 4    # groups unfolded per pass (twice a second): a burst of new land never stalls a tick
 GRID = 32              # spatial grid cell (blocks)
 SAVE_FILE = "creatures.json"
 
@@ -292,10 +293,7 @@ class CreatureManager:
         h.t = self.s.clock.t
         self.eco.add(h)
         self.eco.add_capacity(h, n)
-        p = self.s.player.pos
-        if math.hypot(x - p[0], z - p[2]) <= LIVE_R and self.live_count() + n <= MAX_LIVE:
-            self._unfold(h)
-        return h
+        return h                                     # folded: the next pass unfolds it if the player is near
 
     def new_herd(self, species, site, n, base="x"):
         """A group that wandered in (see Ecology._arrive): folded until the player comes near."""
@@ -416,15 +414,22 @@ class CreatureManager:
                 if w.get(x, y + dy, z) == B.bid("water"):
                     return [pos[0], y + dy + 0.2, pos[2]]
             return list(pos)
+        bad = (B.bid("water"), B.bid("lava"))
+        room = min(nav.STAND_H, spec["h"] * 1.05)                 # headroom for its height
         ok = nav.node_ok(w, x, y, z)
-        if ok is not None and w.get(x, y - 1, z) not in (B.bid("water"), B.bid("lava")):
+        if ok is not None and ok[1] >= room and w.get(x, y - 1, z) not in bad:
             return [pos[0], ok[0], pos[2]]
-        cell = nav.nearest_standable(w, x, y, z, 2)
-        if cell is None:
-            cell = nav.nearest_standable(w, x, y, z, 5)
-        if cell is None:
-            return list(pos)
-        return [cell[0] + 0.5, cell[1], cell[2] + 0.5]
+        # its own column a little up or down first, then the columns around (cheap: a few dozen cells at most)
+        for r in (0, 1, 2):
+            ring = [(0, 0)] if r == 0 else [(dx, dz) for dx in range(-r, r + 1) for dz in range(-r, r + 1) if max(abs(dx), abs(dz)) == r]
+            for dx, dz in ring:
+                for dy in (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5):
+                    ok = nav.node_ok(w, x + dx, y + dy, z + dz)
+                    if ok is not None and ok[1] >= room and w.get(x + dx, y + dy - 1, z + dz) not in bad:
+                        if r == 0:
+                            return [pos[0], ok[0], pos[2]]
+                        return [x + dx + 0.5, ok[0], z + dz + 0.5]
+        return list(pos)
 
     def _lod(self):
         """Fold the groups that are far away, unfold the folded ones nearby (nearest first)."""
@@ -462,12 +467,14 @@ class CreatureManager:
             return
         cand.sort(key=lambda t: (t[0], t[1]))
         live = self.live_count()
+        done = 0
         for d, gid, h, pos in cand:
-            if live + len(h.dormant) > MAX_LIVE:
+            if live + len(h.dormant) > MAX_LIVE or done >= UNFOLD_PER_PASS:
                 break
             if w.get_chunk(int(math.floor(pos[0])) >> 4, int(math.floor(pos[2])) >> 4) is None:
                 continue
             live += len(h.dormant)
+            done += 1
             self._unfold(h)
 
     # ================================================================== adding and removing
@@ -654,7 +661,7 @@ class CreatureManager:
             self.night_timer = 0.0
             self._night_spawns()
         now = s.clock.t
-        if self.tick % 20 == 0:
+        if self.tick % 10 == 0:
             self._lod()
         if self.tick % 100 == 50:
             self.eco.update()

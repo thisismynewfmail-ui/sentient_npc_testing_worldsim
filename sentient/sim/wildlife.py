@@ -126,7 +126,7 @@ class WildMind:
             h.mode = "forage"
         if h.mode == "hibernate":
             if h.den is None:
-                h.den = self._find_cover(leader, h)
+                h.den = self._find_cover(leader, h) if spec["cover"] else list(leader.pos)
             return
         if h.mode == "eat":
             cc = m.items.get(h.carcass)
@@ -153,7 +153,7 @@ class WildMind:
                     h.hunt_start = rt
                     return
         elif h.mode == "hunt":
-            # a hostile pack after a person (sentient: rad hounds, rats) - kept up while the person is there
+            # a hostile pack after a person (rad hounds, rats) - kept up while the person is there
             if self._hunt_goes_on(h, members):
                 return
             h.mode, h.quarry, h.phase = "forage", None, None
@@ -172,7 +172,9 @@ class WildMind:
             if h.mode != "rest":
                 h.mode = "rest"
                 day = self.s.clock.day
-                if h.den is None or h.den_day != day or math.dist(h.den, h.home) > h.range * 1.5:
+                if not spec["cover"]:
+                    h.den = list(leader.pos)                    # creatures of the open lie down where they are
+                elif h.den is None or h.den_day != day or math.dist(h.den, h.home) > h.range * 1.5:
                     h.den = self._find_cover(leader, h)
                     h.den_day = day
             return
@@ -718,6 +720,10 @@ class WildMind:
             self._stop(c)
             c.anim = "sleep"
             return
+        if spec["move"] == "swim":
+            self._stop(c)                                      # fish rest in the water where they are
+            c.state, c.anim = "sleep", "sleep"
+            return
         if c.state != "rest":
             c.rest_walk = 0.0
             c.rest_best = 1e9
@@ -992,6 +998,15 @@ class WildMind:
         follow = c.temper == "pet" or c.stay is False
         if follow and tp is not None:
             d = math.dist(tp, c.pos)
+            if d > 40.0:
+                # left far behind (the owner jumped down a cliff, swam a river): it finds its own way and turns up
+                spot = self.m._place(c.spec, [tp[0] + 1.2, tp[1], tp[2] + 1.2])
+                if spot and math.dist(spot, tp) < 6.0 and \
+                        nav.node_ok(s.world, int(math.floor(spot[0])), int(math.floor(spot[1] + 0.05)), int(math.floor(spot[2]))):
+                    c.pos = spot
+                    c.vel = [0.0, 0.0, 0.0]
+                    c.safe = None
+                    return
             if d > 4.0 or (c.state == "follow" and d > 2.5):
                 speed = c.base_speed * c.phen.get("speed", 1.0) * 0.9
                 if d < 7.0:
