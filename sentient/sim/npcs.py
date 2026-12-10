@@ -5046,7 +5046,7 @@ class NPCManager:
                 tile = dict(tile)
                 tile["text"] = "%s\n%s" % (msg["name"], line)
                 tile["by"] = "owner"
-                self.s.world.set_tile(pos[0], pos[1], pos[2], tile)
+                self.s.world.update_tile(pos[0], pos[1], pos[2], tile)      # the browsers letter it at once
             return True
         if t == "_moral":
             try:

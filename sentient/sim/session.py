@@ -101,6 +101,7 @@ class Session:
             self.clock = Clock.from_json(meta["clock"])
         self.world = World(save_dir, self.seed, wm, self.towns)
         self.world.listeners.append(self._on_block)
+        self.world.tile_listeners.append(self._on_tile)
         self.world.chunk_listeners.append(self._on_chunk)
         self.player = Player()
         self.entities = EntityManager(self)
@@ -672,6 +673,8 @@ class Session:
             meta = {2: 0, 3: 2, 4: 3, 5: 1}.get(face, 0)
             if shape == "torch" and face == 1:
                 meta = 4
+            if shape == "sign" and face in (0, 1):
+                meta = (4 if face == 1 else 8) | ((f + 2) & 3)     # on a post or hanging from above, turned to whoever put it up
             if shape == "ladder" and face in (0, 1):
                 return False
         elif shape == "door":
@@ -707,6 +710,8 @@ class Session:
             tile = {"type": "flower", "genome": inst["g"], "color": inst.get("col")}
         if shape == "sign":
             tile = {"type": "sign", "text": (inst or {}).get("text", "")}
+            if actor and actor[0] == "player":
+                tile["by"] = actor[1]                     # theirs to write on (interact.py sign_write)
         if B.SHAPE[bid] == "crop":
             meta = 0
         self.world.set(x, y, z, bid, meta, actor, tile=tile)
@@ -736,9 +741,17 @@ class Session:
             self.send_waypoint()
             self.app.broadcast({"t": "notify", "kind": "system", "text": "Your waypoint is gone."})
         tile = self.world.get_tile(x, y, z)
-        if tile and tile.get("type") in ("sign", "flower", "station"):
+        if tile and tile.get("type") == "sign":
+            self.outbox_blocks[-1].append(self.world.client_tile(tile))
+        elif tile and tile.get("type") in ("flower", "station"):
             self.outbox_blocks[-1].append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"),
                                            "station": tile.get("station")})
+
+    def _on_tile(self, x, y, z, tile):
+        """A tile browsers show changed without its block (a sign's words): sent with its block, like an edit."""
+        bid = self.world.get(x, y, z)
+        if bid:
+            self.outbox_blocks.append([x, y, z, bid, self.world.get_meta(x, y, z), self.world.client_tile(tile)])
 
     # -- items -----------------------------------------------------------------
     def push_inventory(self, conn=None):

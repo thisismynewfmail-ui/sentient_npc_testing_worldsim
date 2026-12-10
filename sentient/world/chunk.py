@@ -28,6 +28,27 @@ def idx(lx, y, lz):
     return ((lx << 4) | lz) * H + y
 
 
+def client_tile(t, culture=None):
+    """What the browser gets of a tile (chunk payloads and live edits alike), or None: the text of signs, graves,
+    statues and books (a sign also with its people - culture(plot key), the lettering's style - and whether it is the
+    lost age's glyphs), flowers' colour and genome, stations' and containers' kind, tier and owner."""
+    ty = t.get("type")
+    if ty in ("sign", "grave", "statue", "book"):
+        out = {"type": ty, "text": (t.get("text") or "")[:240]}
+        if ty == "sign":
+            if t.get("glyphs"):
+                out["glyphs"] = True
+            cu = culture(t.get("plot")) if culture and t.get("plot") else None
+            if cu:
+                out["cu"] = cu
+        return out
+    if ty == "flower":
+        return {"type": ty, "color": t.get("color"), "genome": t.get("genome")}
+    if ty in ("station", "chest", "container"):
+        return {"type": ty, "station": t.get("station"), "tier": t.get("tier", 1), "owner": t.get("owner_name")}
+    return None
+
+
 class Chunk:
     __slots__ = ("cx", "cz", "ids", "meta", "tiles", "heightmap", "version", "dirty", "generated", "spawns", "structures",
                  "touched", "biomes")
@@ -128,17 +149,14 @@ class Chunk:
         a.byteswap()
         return a.tobytes()
 
-    def to_client(self):
-        """Binary payload for the browser: magic, cx, cz, version, ids, meta, json tiles."""
+    def to_client(self, culture=None):
+        """Binary payload for the browser: magic, cx, cz, version, ids, meta, json tiles (client_tile; culture(plot key)
+        names the people whose town a plot belongs to)."""
         tiles = {}
-        for i, t in self.tiles.items():
-            ty = t.get("type")
-            if ty in ("sign", "grave", "statue", "book"):
-                tiles[str(i)] = {"type": ty, "text": t.get("text", "")[:240]}
-            elif ty == "flower":
-                tiles[str(i)] = {"type": ty, "color": t.get("color"), "genome": t.get("genome")}
-            elif ty in ("station", "chest", "container"):
-                tiles[str(i)] = {"type": ty, "station": t.get("station"), "tier": t.get("tier", 1), "owner": t.get("owner_name")}
+        for i, t in list(self.tiles.items()):          # (read from the HTTP thread: a copy, the game thread may add one)
+            ct = client_tile(t, culture)
+            if ct is not None:
+                tiles[str(i)] = ct
         tj = json.dumps(tiles, separators=(",", ":")).encode("utf-8")
         head = struct.pack("<4siiII", b"SWC1", self.cx, self.cz, self.version & 0xffffffff, len(tj))
         out = head + self._ids_bytes() + bytes(self.meta) + tj

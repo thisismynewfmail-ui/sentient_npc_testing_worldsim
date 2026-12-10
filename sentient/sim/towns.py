@@ -947,7 +947,7 @@ class TownRegistry:
         if place and cur is not None and not already:
             if lay and B.SOLID[lay] and self._body_in(wx, wy, wz):
                 return False                         # someone is standing there: wait for them to move
-            w.set(wx, wy, wz, lay, rmeta, ("construction", tid))
+            w.set(wx, wy, wz, lay, rmeta, ("construction", tid), tile=self._bp_tile(bp, x, yy, z, lay, bid, proj))
             placed = (wx, wy, wz, lay)
         if res and not already:
             st["stock"][res] = max(0.0, st["stock"].get(res, 0.0) - BM.UNIT)
@@ -963,6 +963,17 @@ class TownRegistry:
         if proj["progress"] >= len(order):
             self._complete(tid, proj)
         return placed or (wx, wy, wz, lay)
+
+    @staticmethod
+    def _bp_tile(bp, x, y, z, lay, bid, proj):
+        """The tile the blueprint keeps for a block the builders lay (a sign's words, a station...), as the chunk
+        generator stamps it: a copy of its own, with the plot - or None (nothing there, or a substitute was laid)."""
+        data = bp.tiles.get((x, y, z)) if bp is not None and lay and lay == bid else None
+        if not data:
+            return None
+        td = json.loads(json.dumps(data))
+        td["plot"] = proj.get("key")
+        return td
 
     def _body_in(self, x, y, z):
         """Is anyone - a townsperson or the player - standing in block (x, y, z)?"""
@@ -1460,11 +1471,12 @@ class TownRegistry:
             rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
             pos = [plot["x0"] + rx, y + yy, plot["z0"] + rz]
             tile = w.get_tile(*pos)
-            if not tile or tile.get("type") != "sign":
+            bid = w.get(*pos)
+            if not bid or B.SHAPE[bid] != "sign" or (tile and tile.get("type") != "sign"):
                 continue
-            tile = dict(tile)
+            tile = dict(tile or {"type": "sign", "plot": proj.get("key")})   # (a sign laid before its words were kept)
             tile["text"] = "%s\nSince %d" % (name, year)
-            w.set_tile(pos[0], pos[1], pos[2], tile)
+            w.update_tile(pos[0], pos[1], pos[2], tile)                    # the browsers see the new words at once
             if hasattr(self.s, "npcs") and lot.get("owner"):
                 self.s.npcs.word_sign(lot["owner"], pos, name, (lot.get("label") or proj.get("kind") or "shop"), self.town(tid))
 
@@ -1495,10 +1507,12 @@ class TownRegistry:
                     rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
                     wx, wz = plot["x0"] + rx, plot["z0"] + rz
                     if x0 <= wx < x0 + CS and z0 <= wz < z0 + CS:
-                        if bid and str(bid) in subst:
-                            bid = int(subst[str(bid)] or 0)
-                        if chunk.get(wx - x0, y + yy, wz - z0) != bid:
-                            chunk.set(wx - x0, y + yy, wz - z0, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0)
+                        lay = int(subst[str(bid)] or 0) if bid and str(bid) in subst else bid
+                        if chunk.get(wx - x0, y + yy, wz - z0) != lay:
+                            chunk.set(wx - x0, y + yy, wz - z0, lay, rotate_meta(lay, meta, plot["rot"]) if lay else 0)
+                            tile = self._bp_tile(bp, x, yy, z, lay, bid, proj)
+                            if tile:
+                                chunk.set_tile(wx - x0, y + yy, wz - z0, tile)
 
     # ------------------------------------------------------------------ http
     def http_get(self, path, q):

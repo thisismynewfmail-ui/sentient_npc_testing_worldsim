@@ -15,6 +15,8 @@ import { TravelOverlay } from './travel.js';
 import { Audio } from './audio.js';
 import { SettingsWindow } from './settings.js';
 import { Chain } from './chain.js';
+import { SignBoards } from './signs.js';
+import { signEditor } from './signedit.js';
 
 export class Game extends Emitter {
   constructor(boot) {
@@ -43,6 +45,7 @@ export class Game extends Emitter {
     this.world = new World(this);
     this.world.viewDist = this.settings.graphics.view_distance || 7;
     this.world.init(this.reg, this.tex, scene);
+    this.world.signs = new SignBoards(this, this.world);       // the lettering on signs (signs.js)
     this.env = new Environment(this);
     this.env.init(scene, this.camera);
     this.entities = new Entities(this);
@@ -218,6 +221,7 @@ export class Game extends Emitter {
     on('container_close', () => { const w = this.ui.find('container'); if (w) this.ui.close(w); });
     on('station', (m) => { const w = this.ui.find('station'); if (w) w.obj.refresh(m); else this.openWin(new P.StationWindow(this, m)); });
     on('read', (m) => this.openRead(m.title, m.text));
+    on('sign_edit', (m) => this.openWin(signEditor(this, m), { sticky: true }));
     on('realty', (m) => { const w = this.ui.find('realty'); if (w) w.obj.refresh(m); else this.openWin(new P.RealtyWindow(this, m)); });
     on('party', (m) => {
       this.tags = m.tags || this.tags;

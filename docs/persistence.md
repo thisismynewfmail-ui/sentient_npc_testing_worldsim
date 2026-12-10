@@ -15,7 +15,7 @@ A world lives in `<data>/saves/<name>/`:
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |
 | `weather.json` | `Weather.save` | the weather grid, snow depth, wet ground and frost per cell, air masses, cyclones, an admin override, the weather's random state (see weather.md) |
-| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks |
+| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks, with their tiles (a sign's `text`, its `plot`, `by`: the player's id on a sign they put up or wrote on first, `"owner"` once a shop's owner worded it) |
 
 Settings and the profile live in `<data>/settings.json` and `<data>/profile.json`.
 

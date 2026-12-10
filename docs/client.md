@@ -13,6 +13,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
 | `map.js`, `travel.js` | the world map (visited towns, the travel panel, explorers away from home, live) and the screen while on the road |
+| `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
 
 ## Smooth movement (`entities.js`)
 
@@ -139,6 +140,49 @@ length, a progress bar, the clock racing on and what you are doing (on the road,
 updates it (`p`, `pos`, `clock`, `doing`); `arrive` moves the player (with the server's `correct`), turns them to face
 the town's centre or their bed, shows the summary and keeps the screen up until the chunks around the new place are
 loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown while on the road.
+
+## Signs and their lettering (`signs.js`, `signtext.js`, `signedit.js`)
+
+A sign is a block of shape `sign` (`sign`, `menu_board`) with a tile `{type: 'sign', text}`. Its meta: bits 0-1 the way
+the lettering faces (N E S W), bit 2 (4) standing on a post, bit 3 (8) hanging from the block above, neither: on the wall
+behind it (`shapes.js` `signParts`: the board is always 16 x 10 sixteenths; a wall sign is lettered on its front, the
+others on both sides). Generated shops, halls and cafés carry their name or menu; the town's builders word a finished
+building's sign ("Name / Since 2031", then the owner's own line from the language model); the player writes their own.
+
+The text reaches the browser in the chunk payload (`chunk.client_tile`: `text`, `cu` - the people of the plot's town,
+from `World.plot_culture` - and `glyphs` for the lost age's legends) and with every `blocks` edit; a tile that changes on
+its own (`World.update_tile`: words written or worded later) bumps the chunk's version (so no cached payload holds the
+old words) and goes out as a `blocks` edit of the same block (`Session._on_tile`). `world.js` keeps it in `c.tiles`.
+
+`SignBoards` (signs.js, `world.signs`) gives every sign with text within `TEXT_CHUNKS` (5) chunks of the camera a layer
+of one `DataArrayTexture` (256 x 160, one byte per texel: the ink's coverage; it starts at 32 layers and doubles as
+needed, up to 1024) when its chunk is sent to be meshed (`forChunk`), and draws the lettering into it a few signs per frame
+(`update`, about 3 ms at most) with a 2D canvas, uploading that layer alone (`addLayerUpdate`). The mesher draws the
+sign's board, post or cords and puts the layer and the style on the faces that carry lettering (flag 11: layer in the
+tint's red and green, the corner's place in the lettering and the style in its blue) and the style on the rest (flag 12).
+The chunk shader lays the ink over the board's own texture before the light (`uSignTex`, `uSignInk`, `uSignBoard`), so
+the lettering is lit exactly like the board - dark at night unless a lamp is near - never z-fights and costs no draw call;
+glowing styles add their own light (and a halo drawn into the layer) after it, gilt glints in the sun. Up close the
+coverage is sharpened about its edge (crisp at any magnification, no mipmaps needed); far off it is box-filtered and
+fades to an even tone. New words for a sign that has a layer are drawn again in place. A chunk unloading hands its layers
+back at once; one the camera leaves behind is meshed again without them and they cool for 120 frames before reuse.
+
+Styles (`signtext.js` `STYLES`, by `cu`): dark ink on oak (Hearthfolk and anything else), brass on sooty wood (Ironclad),
+indigo on sun-bleached wood (Sunvale), letters cut into weathered wood (Frostholm) or into stone-grey wood (Stonewright),
+green ink (Verdant), gold leaf on oxblood lacquer (Aurelian), a backlit white panel (Neo-Meridian), rust-red scrawl
+(Ashen), neon in pink, cyan, amber or green on black lacquer (the Neon Prefectures, by position), gold on jade (the Elder
+Remnant), chalk on a framed slate (any `menu_board`), and the lost age's runes under the site's name cut in limestone
+(`glyphs`). `layoutSign` sets the first line (the name) bigger than the rest, word-wraps to the board, picks the largest
+size that fits and ends what cannot fit with an ellipsis.
+
+Placing a sign: on a wall it hangs there, on top of a block it stands on a post, under one it hangs from it - both of
+the last turned to face you. A blank sign you put up opens the sign editor (`signedit.js`, `{t: 'sign_edit'}`) with the
+sign drawn live as you type (`drawSignPreview`); Done sends `{t: 'sign_write', x, y, z, text}` (at most 8 lines of 40
+letters, 4 on a sign in the editor). Using your own sign (or a blank one, or any in creative mode) opens it again;
+anyone else's is read (`{t: 'read'}`).
+
+To add a style: append to `STYLES` (16 at most: the shader's uniform arrays), map a culture to it in `CULTURE`, and check
+it with the probe in testing.md.
 
 ## Labels and subtitles
 
