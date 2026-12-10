@@ -58,6 +58,7 @@ class Player:
         self.leash = None         # id of the person whose collar chain the player is holding
         self.waypoint = None      # [x, y, z] of the waypoint block set down last: respawn there, L to go back
         self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint)
+        self.visited = None       # ids of the towns the player has been inside (fast travel, sim/travel.py); None until known
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -157,7 +158,7 @@ class Player:
                 "home": self.home, "favorite_npc": self.favorite_npc, "stocks": self.stocks, "spawn": self.spawn,
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
                 "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit,
-                "waypoint": self.waypoint}
+                "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None}
 
     @classmethod
     def from_json(cls, d):
@@ -173,6 +174,8 @@ class Player:
                   "stocks", "spawn", "gamemode", "known_npcs", "grid", "bounty", "ammo_loaded", "capsules", "leash", "kit", "waypoint"):
             if k in d:
                 setattr(p, k, d[k])
+        if isinstance(d.get("visited"), list):
+            p.visited = [str(v) for v in d["visited"]]   # (a save from before fast travel has none: sim/travel.py fills it in)
         for s in SKILLS:
             p.skills.setdefault(s, 0.15)     # skills added since the save was made
         if getattr(p, "kit", 1) < 2:

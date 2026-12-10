@@ -14,6 +14,7 @@ the architecture page, then read the page for the system you want to change.
 | [worldgen.md](worldgen.md) | World generation: generation versions, the world map (rivers, biomes, sites), the history (lost age, hidden people, peoples, trade, stances, naming), chunks, buildings |
 | [wildlife.md](wildlife.md) | The species catalogue, herds, packs and flocks, senses, hunts, rest, water, safe ground, seasons, regional populations, folding far animals away, saving |
 | [explorers.md](explorers.md) | Routes over the world map, seeing the land (landmarks, ore, caves, water), the explorers' guilds and their expeditions, follow-ups |
+| [travel.md](travel.md) | Fast travel between visited towns: the journey's plan and time, refusals, the world living through the hours on the road, arrival, explorers on the map |
 | [content.md](content.md) | Adding blocks, items, recipes, clothing, profession stations and stores, buildings |
 | [building.md](building.md) | How towns decide what to build, choose a design, and how their people raise it: the construction order, reach, scaffolding, materials and substitutes, crews, the debug view |
 | [client.md](client.md) | The browser: entity interpolation, the person model and skin, faces, animations and poses, lighting, debug views |
