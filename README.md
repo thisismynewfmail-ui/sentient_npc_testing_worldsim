@@ -179,9 +179,14 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   with the seasons, and regional populations recover after hunting (elk, mountain goats, yaks, marmots,
   red pandas, snow hares, white foxes, cranes, pheasants and ember lizards among them); distant groups
   are folded into summaries so the world stays cheap. Livestock and pets with genomes and breeding; flowers that cross-pollinate
-  and blend colours; crops and saplings that grow; water that flows through floodgates; weather
-  from air masses, fronts and cyclones with wind, humidity, rain, storms, snow and blizzards; snow
-  settling on the world as it falls; creatures of the night and of the depths.
+  and blend colours; crops and saplings that grow; water that flows through floodgates; creatures of the
+  night and of the depths.
+* **Weather and sky** — weather from air masses, fronts and cyclones with wind, humidity, rain, sleet, storms,
+  snow and blizzards; snow lies and deepens where it falls (never on desert ground), melts in the sun, ground
+  gets wet and freezes into ice, all of it saved; blocky clouds drift with the wind and follow the weather,
+  casting shadows; biome colours change with the seasons and blend across borders; haze, a seamless horizon,
+  falling leaves and petals, chimney smoke, embers, fireflies over grass and water, halos round lamps at night,
+  and optional sun shadows.
 
 ## Layout
 
