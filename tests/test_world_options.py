@@ -256,7 +256,7 @@ def terrain_checks():
 # ================================================================================================ eras
 def era_checks():
     from sentient.world import history2 as H2
-    from sentient.build.city_engine import plan_town, plot_blueprint, ERA_NO_STORES
+    from sentient.build.city_engine import plan_town, plot_blueprint, ERA_NO_STORES, ERA_STORES
     from sentient.world import blocks as B
     for era in ("ancient", "medieval", "renaissance", "industrial", "modern", "future"):
         t0 = time.time()
@@ -280,6 +280,7 @@ def era_checks():
             check("industrial" in types, "industrial: factory towns")
         # plans and buildings of a few towns
         bad_store = []
+        era_found = set()
         glassy = 0
         n_bp = 0
         for t in sorted(living, key=lambda q: -q["pop"])[:4]:
@@ -287,6 +288,8 @@ def era_checks():
             for pl in plan["plots"]:
                 if pl.get("store") in ERA_NO_STORES[era]:
                     bad_store.append(pl["store"])
+                if pl.get("store") in ERA_STORES[era]:
+                    era_found.add(pl["store"])
                 if pl.get("spec") and n_bp < 60:
                     bp = plot_blueprint(pl)
                     n_bp += 1
@@ -295,6 +298,7 @@ def era_checks():
                                       (B.bid("glass_tinted"), B.bid("facade_panel")) or (v[0] if isinstance(v, tuple) else v) in set(B.NEON.values()))
         check(not bad_store, "%s: no stores of another age (%s) - %d buildings built in %.1fs" % (era, ", ".join(sorted(set(bad_store))) or "none",
                                                                                             n_bp, time.time() - t0))
+        check(len(era_found) >= 2, "%s: the stores of the age (%s)" % (era, ", ".join(sorted(era_found)) or "none"))
         if era == "future":
             check(glassy > 500, "future: towns of tinted glass, panels and neon (%d blocks)" % glassy)
 

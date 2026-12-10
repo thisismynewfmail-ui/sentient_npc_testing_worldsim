@@ -144,7 +144,10 @@ notice; varying the technology changes everything they do notice.
   Warlike ages are kept from leaving half the world in ruins (past the share the world asked for, people came back to the
   places razed in the wars).
 * **Towns carry `era`** (and so do the building specs): `city_engine.ERA_NO_STORES` (no café, bank or arcade in the ancient
-  world, no scriptorium in the future), `TownPlanner._era_megas` (the great temple of an ancient city, lighthouses in the age
+  world, no scriptorium or stables in the future), `ERA_STORES` (the stores every town of the age has, early in its list:
+  temples, masons and potters in the ancient world, scriptoria, armouries and bowyers in the medieval, printers, banks,
+  jewellers and glassworks in the age of sail, machine shops in the industrial age, cafés, konbini, arcades and museums in the
+  modern and future worlds), `TownPlanner._era_megas` (the great temple of an ancient city, lighthouses in the age
   of sail, factories and warehouses in the industrial age, towers in the modern and future ones), `palettes._future` (white
   composite, tinted glass on steel, LED light, flat roofs, neon trim), and hide tents instead of scrap in camps before the
   machine age (`mega.SpecialBuilder._camp`). Clothing follows the peoples.

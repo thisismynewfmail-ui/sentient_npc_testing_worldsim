@@ -126,8 +126,17 @@ ERA_NO_STORES = {
     "medieval": {"coffee_shop", "exchange", "gunsmith", "machine_shop", "convenience_store", "arcade", "museum", "print_shop"},
     "renaissance": {"machine_shop", "convenience_store", "arcade"},
     "industrial": {"convenience_store", "arcade", "scriptorium"},
-    "modern": {"scriptorium", "bowyer", "chandlery"},
-    "future": {"scriptorium", "bowyer", "chandlery", "tannery", "pawnshop"},
+    "modern": {"scriptorium", "bowyer", "chandlery", "stables"},
+    "future": {"scriptorium", "bowyer", "chandlery", "tannery", "pawnshop", "stables"},
+}
+# ... and the stores every town of the age has, whatever its people (as the Prefectures have their konbini today)
+ERA_STORES = {
+    "ancient": ["temple", "masonry", "pottery"],
+    "medieval": ["scriptorium", "armory", "bowyer"],
+    "renaissance": ["print_shop", "bank", "jeweler", "glassworks"],
+    "industrial": ["machine_shop", "print_shop", "bank", "glassworks"],
+    "modern": ["coffee_shop", "convenience_store", "arcade", "museum"],
+    "future": ["convenience_store", "arcade", "coffee_shop", "museum", "exchange"],
 }
 STILT_KINDS = ("house", "shack", "farmhouse")
 
@@ -409,6 +418,11 @@ class TownPlanner:
         if cult == "elder":
             want = ["temple", "library", "museum", "scriptorium", "jeweler", "apothecary", "general_store", "bakery", "weavery",
                     "masonry", "clinic", "tavern", "florist", "carpentry", "pottery"][:max(6, 5 + size * 3)]
+        if self.era and size >= 1 and t not in ("monastery",) and cult not in ("ashen", "elder"):
+            # (early in the list: the stores of the age get their plots before the town runs out of room)
+            extra = [x for x in ERA_STORES.get(self.era, ()) if x not in want or size >= 3]
+            at = min(len(want), 5)
+            want = want[:at] + extra + want[at:]
         out = []
         no = ERA_NO_STORES.get(self.era, ()) if self.era else ()
         for s in want:
@@ -486,6 +500,9 @@ class TownPlanner:
     def _era_megas(self, big, special):
         """Structures of the world's age (towns of an era world only)."""
         t, cult, era = self.type, self.culture, self.era
+        no = ERA_NO_STORES.get(era, ())
+        big[:] = [b_ for b_ in big if b_[0] not in no]                 # (stables are a store too: not in the future)
+        special[:] = [s_ for s_ in special if s_[0] not in no]
         if era == "ancient":
             # no factories or towers; the gods' houses and the great halls of the first kings
             big[:] = [b_ for b_ in big if b_[0] not in ("factory", "warehouse_big", "apartment", "office", "bank_hq", "hospital")]
@@ -1130,7 +1147,11 @@ class TownPlanner:
         pl2 = {"x0": self.cx + 1, "z0": self.cz - 13, "x1": self.cx + 10, "z1": self.cz - 1, "rot": S_, "district": "slum",
                "block": 0, "tier": 0, "variant": 2}
         pl2["front_w"], pl2["front_d"] = 10, 13
-        self._assign_stores([pl, pl2], ["pawnshop", "gunsmith"] if self.tech > 0.55 else ["pawnshop", "tavern"])
+        wants = ["pawnshop", "gunsmith"] if self.tech > 0.55 else ["pawnshop", "tavern"]
+        if self.era:
+            wants = [w for w in wants if w not in ERA_NO_STORES.get(self.era, ())] + ["tavern", "general_store"]
+            wants = wants[:2]
+        self._assign_stores([pl, pl2], wants)
         for p in (pl, pl2):
             if not p.get("assigned"):
                 self._assign_home(p)

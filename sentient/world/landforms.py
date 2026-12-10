@@ -365,15 +365,22 @@ def post_column(wm, x, z, h, biome, info, f, rdist):
     site = info is not None and info.get("site") is not None
     road = info is not None and info.get("road") is not None
     water = info is not None and info.get("water") is not None
-    if P["volcanoes"] and not site and not water:
+    if P["volcanoes"] and not site:
         vc = cone(wm, x, z)
         if vc is not None:
             hc, lava, t = vc
-            if lava is not None and h < lava:
-                info = info if info is not None else {}
-                info["lava"] = lava
+            if lava is not None:
+                # an awake crater holds lava, never the lake the land's drainage would have filled its bowl with (a
+                # sleeping one keeps its crater lake)
+                if info is not None and info.get("water") is not None:
+                    info.pop("water", None)
+                    info.pop("fall", None)
+                water = False
                 biome = B["volcanic"]
-            elif h > SEA + 2 and t > 0.42 + 0.18 * wm.L_wet.noise2(x / 34.0 + 3.0, z / 34.0):
+                if h < lava:
+                    info = info if info is not None else {}
+                    info["lava"] = lava
+            elif not water and h > SEA + 2 and t > 0.42 + 0.18 * wm.L_wet.noise2(x / 34.0 + 3.0, z / 34.0):
                 biome = B["volcanic"]                    # black rock and ash on the upper slopes, green below
     if P["glaciers"] and not site and not road and not water and h > WATER + 1:
         ice = glacier(wm, x, z, h, f)
