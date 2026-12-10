@@ -13,6 +13,7 @@ blocks, biome colours, ambient particles and lamp glow.
 | `web/js/mesher_worker.js` | per vertex: biome look blended across borders, whether the sky reaches it; emitter lists per chunk |
 | `web/js/biomes.js` | the look of every biome (grass, foliage and water tints, seasonal response, snow factor) |
 | `web/js/cloudfield.js`, `web/js/clouds.js` | the cloud field shared by clouds and cloud shadows; the instanced blocky clouds |
+| `web/js/skyshade.js` | the colour of the sky in a direction, shared by the sky dome and the clouds |
 | `web/js/particles.js`, `web/js/emitters.js` | falling leaves and petals, steam, smoke, embers, fireflies |
 | `web/js/glow.js` | halos round lamps at dusk and night |
 | `web/js/shadows.js` | sun shadows for chunk meshes (a setting, off by default) |
@@ -97,12 +98,15 @@ open, so floors under a roof of stairs, slabs or glass stay dry and bare (sky li
 Rain and snow particles stop at `world.rainHeight` (the same idea per column) and never fall into a building.
 
 **Biome colours.** Chunks carry the biome of every column in the `BIOM` trailer (`chunk.py` `to_client`; version-1
-chunks get it from the world map). The mesher blends the `biomes.js` look over an 8 x 8 box of columns (a summed-area
-table per job) so colours fade across borders, and writes per vertex: the tint (grass, foliage or water by the face's
-flag, 1.0 = 170), and the seasonal response (needles and palms keep their colour). The shader mixes the seasonal
-multipliers (`SEASON_GRASS` / `SEASON_LEAF` in `env.js`) by that response, keeps the meadow dry / lush patches, and
-tints only the green fringe of grass block sides (flag 8). Leaves with their own colour (maple, golden, autumn,
-blossom) sway too (flag 9).
+chunks get it from the world map). A biome names the average colour its grass and leaves take (`biomes.js`); the
+mesher turns that into a multiplier for the half-desaturated texture (so plains keep the painted look and a savanna
+really turns olive and yellow, with the painted detail kept), blends it over an 8 x 8 box of columns (a summed-area
+table per job) so colours fade across borders, and writes per vertex: the tint (grass, foliage or water by the
+face's flag, 1.0 = 128) and the seasonal response (needles and palms keep their colour). The shader moves the colour
+from its summer look by the seasonal multipliers (`SEASON_GRASS` / `SEASON_LEAF` in `env.js`) as far as that
+response says, keeps the meadow dry / lush patches, and tints only the green fringe of grass block sides (flag 8).
+Leaves with their own colour (maple, golden, autumn, blossom) sway too (flag 9); plants with their own colour (dead
+bushes, mushrooms, reeds) sway untinted (flag 10). With "Biome colours" off the old single green comes back.
 
 Vertex layout: `aTint` rgb = tint or flower colour, w = flag; `aLight` = sky, block, `ao | exposure << 2`,
 snow byte (snow factor x 16 in 5 bits, lasting snow in 2, lasting snow up high in 1); `aNor` w = seasonal
@@ -115,12 +119,14 @@ with distance (`uHaze`, more in fog, rain and snow), is warmer toward a low sun 
 loaded world fades out completely (`uFogNear` / `uFogFar`).
 
 **Clouds (`clouds.js`).** A field of 64 x 64 cells of 10 blocks round the camera drifting with the wind. Each cell
-has a base slab and a heap, sized on the GPU from the cell's density (`cloudfield.js`), so clouds are stacked boxes
-of varying thickness; coverage, thickness, height, darkness and the size of the masses follow the weather (heaps when
-fair, a grey deck when overcast, a low soft ceiling in rain and snow, thick dark low cloud in a storm). Tops are lit,
-sides darken downward, undersides are in shade, sides turned to a low sun catch warm light, lightning flashes inside
-them (bolts now and then, sheet flashes more often), and toward the edge of the field they thin out and melt into
-the sky (no popping). A high layer of thin translucent sheets gives fair skies depth. The CPU only sets uniforms.
+has a base slab and two narrower boxes stacked on it, sized on the GPU from the cell's density (`cloudfield.js`) in
+whole blocks, so every cloud has a body and heaps up toward its middle; clouds float at somewhat different heights in
+fair weather. Coverage, thickness, height, darkness and the size of the masses follow the weather (heaps when fair, a
+grey deck when overcast, a low soft ceiling in rain and snow, thick dark low cloud in a storm). Tops are lit, sides
+darken a little downward, undersides are in soft shade, sides and undersides catch warm light from a low sun,
+lightning flashes inside them (bolts now and then, sheet flashes more often), and toward the edge of the field they
+thin out and melt into exactly the sky behind them (`skyshade.js`, shared with the sky dome), so nothing pops. A
+high layer of small pale patches gives fair skies depth. The CPU only sets uniforms.
 
 **Cloud shadows.** The chunk vertex shader follows the sun from each vertex up to the cloud base and reads the same
 cloud field (smoothed between cells); the direct sun is dimmed under clouds, so their shadows drift over the land.

@@ -437,12 +437,19 @@ for (let x = 0; x < W; x++) for (let z = 0; z < W; z++) {
   bio[x * W + z] = x < P + 8 ? 13 : 15;
   const lx = x - P, lz = z - P;
   if (lx >= 4 && lx <= 9 && lz >= 4 && lz <= 9) ids[(x * W + z) * H + 14] = B.stone;
+  // a stone post in the open and one under the roof
+  if ((lx === 13 && lz === 3) || (lx === 6 && lz === 6)) { ids[(x * W + z) * H + 11] = B.stone; ids[(x * W + z) * H + 12] = B.stone; }
 }
 self.onmessage({ data: { type: 'mesh', key: '0,0', cx: 0, cz: 0, pad: P, ids, meta, bio, tiles: {}, version: 0 } });
 if (out.type === 'error') { console.log(JSON.stringify({ error: out.error })); process.exit(0); }
 const o = out.opaque;
-const res = { under: [], open: [], tintW: null, tintE: null };
+const res = { under: [], open: [], tintW: null, tintE: null, wallOpen: [], wallRoofed: [] };
 for (let i = 0; i < o.pos.length / 3; i++) {
+  if (o.nor[i * 4 + 1] === 0 && o.pos[i * 3 + 1] === 13 * 16) {                     // the posts' sides, top edge
+    const x = o.pos[i * 3] / 16, z = o.pos[i * 3 + 2] / 16, e = o.light[i * 4 + 2] >> 2;
+    if (x >= 13 && x <= 14 && z >= 3 && z <= 4) res.wallOpen.push(e);
+    if (x >= 6 && x <= 7 && z >= 6 && z <= 7) res.wallRoofed.push(e);
+  }
   if (o.nor[i * 4 + 1] !== 1 || o.pos[i * 3 + 1] !== 11 * 16) continue;          // grass tops (y 11 * 16)
   const x = o.pos[i * 3] / 16, z = o.pos[i * 3 + 2] / 16;
   const e = (o.light[i * 4 + 2] >> 2) / 63;
@@ -451,7 +458,8 @@ for (let i = 0; i < o.pos.length / 3; i++) {
   if (x === 1 && z === 8) res.tintW = [o.tint[i * 4], o.tint[i * 4 + 1], o.tint[i * 4 + 2], o.tint[i * 4 + 3]];
   if (x === 15 && z === 8) res.tintE = [o.tint[i * 4], o.tint[i * 4 + 1], o.tint[i * 4 + 2], o.tint[i * 4 + 3]];
 }
-console.log(JSON.stringify({ under: Math.max(...res.under), open: Math.min(...res.open), nu: res.under.length, no: res.open.length, tintW: res.tintW, tintE: res.tintE }));
+console.log(JSON.stringify({ under: Math.max(...res.under), open: Math.min(...res.open), nu: res.under.length, no: res.open.length, tintW: res.tintW, tintE: res.tintE,
+  wallOpen: res.wallOpen, wallRoofed: res.wallRoofed }));
 """
 
 
@@ -484,6 +492,9 @@ def node_check():
             return
         check(res["nu"] > 0 and res["under"] == 0.0, "the browser marks ground under a roof as out of the sky (%d faces, exposure %.2f)" % (res["nu"], res["under"]))
         check(res["no"] > 0 and res["open"] == 1.0, "and open ground as under the sky (%d faces, exposure %.2f)" % (res["no"], res["open"]))
+        wo, wr = res.get("wallOpen") or [], res.get("wallRoofed") or []
+        check(wo and all(e == 3 for e in wo) and wr and all(e == 0 for e in wr),
+              "walls in the open get wet (and carry the snow on top), walls under a roof do not (%s / %s)" % (sorted(set(wo)), sorted(set(wr))))
         tw, te = res["tintW"], res["tintE"]
         check(tw and te and tw[3] == 1 and te[3] == 1 and tw[0] > te[0] and te[1] > tw[2],
               "grass takes its biome's colour (desert %s, jungle %s)" % (tw and tw[:3], te and te[:3]))

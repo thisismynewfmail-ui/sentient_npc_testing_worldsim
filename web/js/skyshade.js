@@ -22,7 +22,7 @@ uniform float uOvercast;
 vec3 skyColor(vec3 d) {
   float h = d.y;
   // zenith to horizon: deep blue overhead paling into a bright haze at the horizon
-  vec3 c = h > 0.0 ? mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.42)) : mix(uHorizon, uBottom, clamp(-h * 1.6, 0.0, 1.0));
+  vec3 c = h > 0.0 ? mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.42)) : mix(uHorizon, uBottom, clamp(-h * 1.2, 0.0, 1.0));
   float s = max(0.0, dot(d, uSunDir));
   // golden hour: a warm band low on the sky, brightest toward the sun; a rosy belt on the far side
   float band = exp(-abs(h) * 6.0);

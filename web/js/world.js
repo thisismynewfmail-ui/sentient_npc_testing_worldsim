@@ -59,6 +59,7 @@ out vec3 vUv;
 out vec4 vTint;
 out vec3 vLight;
 out vec4 vExtra;
+out float vWetE;
 out vec3 vNormal;
 out vec3 vWorld;
 out float vDist;
@@ -95,7 +96,12 @@ void main() {
   sw -= high * 128.0;
   float perm = floor(sw / 32.0);
   sw -= perm * 32.0;
-  vExtra = vec4(e / 63.0, sw / 16.0, max(perm / 3.0, high * step(uAltSnowY, wp.y)), aNor.w / 100.0);
+  // open to the sky: a top face as a fraction (snow and wet alike); a side face as its own column (the snow on top
+  // hanging over its edge) and the air in front of it (rain wetting it)
+  bool side = abs(aNor.y) < 0.5;
+  float own = side ? mod(e, 2.0) : e / 63.0;
+  vWetE = side ? floor(e / 2.0) * 0.7 : e / 63.0;
+  vExtra = vec4(own, sw / 16.0, max(perm / 3.0, high * step(uAltSnowY, wp.y)), aNor.w / 100.0);
   vNormal = aNor.xyz;
   vCloudLit = cloudLit(wp.xyz, uSunDir);
   vFlag = flag;
@@ -129,6 +135,7 @@ uniform float uFlash;
 uniform float uCut;
 uniform float uSnowField[16];
 uniform vec4 uSnowWin;
+uniform float uSnowMax;
 uniform float uGroundFx;
 uniform float uTintOn;
 uniform sampler2D uShadowMap;
@@ -138,6 +145,7 @@ in vec3 vUv;
 in vec4 vTint;
 in vec3 vLight;
 in vec4 vExtra;
+in float vWetE;
 in vec3 vNormal;
 in vec3 vWorld;
 in float vDist;
@@ -257,7 +265,8 @@ void main() {
   float expo = smoothstep(0.55, 0.95, vExtra.x);
   float snowAmt = 0.0;
   bool plant = flag == 4.0 || flag == 5.0 || flag == 7.0 || flag == 10.0;
-  if (uGroundFx > 0.5 && expo > 0.001 && flag != 3.0 && flag != 6.0 && !plant && (vExtra.y > 0.001 || vExtra.z > 0.001) && N.y > -0.5) {
+  // (skipped outright where no snow can lie: no lasting snow and too little depth anywhere near to pass any threshold)
+  if (uGroundFx > 0.5 && expo > 0.001 && flag != 3.0 && flag != 6.0 && !plant && max(uSnowMax * vExtra.y * 1.5, vExtra.z) > 0.12 && N.y > -0.5) {
     bool top = N.y > 0.5;
     vec2 colp = floor(vWorld.xz - N.xz * 0.5);
     float yb = floor(vWorld.y - 0.01);
@@ -278,8 +287,8 @@ void main() {
       col = mix(col, snowCol + glint, snowAmt * 0.97);
     }
   }
-  // wet ground after rain: darker, with a faint sheen on open tops
-  float wetE = N.y > 0.5 ? expo : step(0.93, sky) * 0.7;
+  // wet ground after rain: darker, with a faint sheen on open tops; walls only where they face open sky
+  float wetE = N.y > 0.5 ? expo : vWetE;
   float wet = uWet * wetE * (1.0 - snowAmt) * uGroundFx;
   if (wet > 0.001 && flag != 3.0) {
     col *= 1.0 - 0.3 * wet;
@@ -318,7 +327,7 @@ export function makeChunkMaterials(atlasTex) {
     // haze and fog: colour toward the horizon, extra (warm) haze toward the sun, density
     uFogSun: { value: new THREE.Color(0, 0, 0) }, uHazeDir: { value: new THREE.Vector3(0, 1, 0) }, uHaze: { value: 0.002 },
     // the regional snow depth around the player (4 x 4 weather cells: x0, z0, cells across the world, cell size)
-    uSnowField: { value: new Float32Array(16) }, uSnowWin: { value: new THREE.Vector4(0, 0, 16, 128) }, uAltSnowY: { value: 96 },
+    uSnowField: { value: new Float32Array(16) }, uSnowWin: { value: new THREE.Vector4(0, 0, 16, 128) }, uSnowMax: { value: 0 }, uAltSnowY: { value: 96 },
     uGroundFx: { value: 1 }, uTintOn: { value: 1 },
     // sun shadows (shadows.js; off by default)
     uShadowMap: { value: null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },

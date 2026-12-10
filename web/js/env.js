@@ -305,7 +305,7 @@ export class Environment {
     const su = this.skyMat.uniforms;
     su.uTop.value.copy(top);
     su.uHorizon.value.copy(fogCol);
-    su.uBottom.value.copy(fogCol).multiplyScalar(0.88);
+    su.uBottom.value.copy(fogCol).multiplyScalar(0.97);
     su.uSunDir.value.copy(sunDir);
     su.uMoonDir.value.copy(v.moon);
     su.uSunGlow.value.setRGB(1.0, 0.8, 0.52).multiplyScalar(clamp(sunY + 0.3) * (1 - overcast) * (1 + dusk * 0.6));
@@ -368,6 +368,9 @@ export class Environment {
     sh.uSnow.value = c.snowCover;
     sh.uWet.value = c.wet;
     sh.uSnowField.value.set(this.snowField);
+    let smax = 0;
+    for (let i = 0; i < 16; i++) if (this.snowField[i] > smax) smax = this.snowField[i];
+    sh.uSnowMax.value = smax;
     if (this.snowWin) sh.uSnowWin.value.set(this.snowWin.x0, this.snowWin.z0, this.snowWin.G, this.snowWin.cell);
     sh.uAltSnowY.value = this.gen === 1 ? 86 : 96;
     sh.uGroundFx.value = gs.ground_fx === false ? 0 : 1;
@@ -399,8 +402,10 @@ export class Environment {
     this.clouds.visible = cloudsOn;
     this._clouds(dt, camPos, day, overcast, dusk, night, sunDir, sunTint, skyTint, direct, precip);
     sh.uCloudShadow.value = cloudsOn && gs.cloud_shadows !== false ? 0.55 * clamp((sunY - 0.02) / 0.15) * (1 - smoothstep(0.82, 1.02, sh.uCloudCover.value)) : 0;
-    // ---- rain and snow, ambient particles, lamp glow
+    // ---- rain and snow, ambient particles, lamp glow; the wind and rain heard, muffled under a roof
     this._precip(dt, camPos);
+    const audio = this.game.audio;
+    if (audio && audio.updateAmbience) audio.updateAmbience(this, this.game.world.rainHeight(Math.floor(camPos.x), Math.floor(camPos.z)) > camPos.y + 0.5);
     const pe = this._pe;
     pe.wind[0] = t.windDir[0]; pe.wind[1] = t.windDir[1];
     pe.windSpeed = 0.6 + c.wind * 4 + c.storm * 3;

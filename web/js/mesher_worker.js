@@ -186,6 +186,8 @@ function meshChunk(m) {
   }
   const look = biomeTables(m.bio, P, W);
   const LC = look.corner, LK = look.col;
+  // a side face: own column open above the block (1) + the column in front of it open above the face (2)
+  const sideOpen = (x, y, z, n) => (cov[x * W + z] <= y + 1 ? 1 : 0) + (cov[(x + n[0]) * W + z + n[2]] <= y + 1 ? 2 : 0);
 
   function flood(L, q, qh, qt) {
     const cap = q.length;
@@ -401,14 +403,16 @@ function meshChunk(m) {
       const o = ((lx + c[0]) * 17 + (lz + c[2])) * BS;
       tints.push(tintFor(LC, o, flag));
       seas.push(seasonFor(LC, o, flag, id));
-      // exposure: a top face is as open as the columns round its corner are; side faces go by their own column
+      // exposure: a top face is as open as the columns round its corner are (0..63); a side face carries whether its
+      // own column is open above it (snow on top hangs over its edge) and whether the air in front of it is (rain
+      // wets it): own + 2 * front
       let e;
       if (f === 1) {
         const X = x + c[0], Z = z + c[2], top = y + 1;
-        e = ((cov[(X - 1) * W + Z - 1] <= top) + (cov[X * W + Z - 1] <= top) + (cov[(X - 1) * W + Z] <= top) + (cov[X * W + Z] <= top)) / 4;
-      } else e = f === 0 ? 0 : (cov[x * W + z] <= y + 1 ? 1 : 0);
+        e = Math.round(((cov[(X - 1) * W + Z - 1] <= top) + (cov[X * W + Z - 1] <= top) + (cov[(X - 1) * W + Z] <= top) + (cov[X * W + Z] <= top)) / 4 * 63);
+      } else e = f === 0 ? 0 : sideOpen(x, y, z, d.n);
       const L = lights[k];
-      lights[k] = [L[0], L[1], L[2] | (Math.round(e * 63) << 2), snowByte(LC, o)];
+      lights[k] = [L[0], L[1], L[2] | (e << 2), snowByte(LC, o)];
     }
     b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], faceLayer(id, mt, f), tints, flag, lights, flip, seas);
   }
@@ -460,8 +464,8 @@ function meshChunk(m) {
           if (nid && opq[nid] && !(f === 1 && by > 1)) continue;
         }
         const L = onB ? lightAt(x + d.n[0], y + d.n[1], z + d.n[2]) : own;
-        const e = f === 0 ? 0 : (cov[x * W + z] <= y + 1 ? 1 : 0);
-        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | (e * 63 << 2), snowByte(LK, colO)];
+        const e = f === 0 ? 0 : (f === 1 ? (cov[x * W + z] <= y + 1 ? 63 : 0) : sideOpen(x, y, z, d.n));
+        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | (e << 2), snowByte(LK, colO)];
         const corners = FACE_CORNERS[f];
         const cs = [], uvs = [], lights = [];
         for (let k = 0; k < 4; k++) {
@@ -501,7 +505,7 @@ function meshChunk(m) {
     const b = bCut;
     const L = lightAt(x, y, z);
     const colO = (lx * 16 + lz) * BS;
-    const li = [L[0] * 16, L[1] * 16, 3 | ((cov[x * W + z] <= y + 1 ? 63 : 0) << 2), snowByte(LK, colO)];
+    const li = [L[0] * 16, L[1] * 16, 3 | ((cov[x * W + z] <= y + 1 ? 3 : 0) << 2), snowByte(LK, colO)];     // (upright quads: side-face bits)
     const layer = FACES[id * 6 + 2];
     let tint = [255, 255, 255, T.tint[id] === 1 || T.tint[id] === 2 ? 4 : 10];
     const name = T.name[id];

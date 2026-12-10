@@ -10,6 +10,7 @@
 // A shot: {"name": "town", "pos": [x, y, z] | "spawn" | {"town": "<id or index>", "dy": 30, "back": 40},
 //          "yaw": 0.6, "pitch": -0.35, "hour": 12, "weather": "snow"|"rain"|"storm"|"overcast"|"fog"|"clear"|"auto",
 //          "snow": 2.5 (snow depth in layers laid everywhere), "wet": 0.8 (wet ground), "season": "autumn",
+//          "graphics": {"sun_shadows": true} (graphics settings for this shot and the next),
 //          "wait": 4, "hud": false, "debug": false}
 // Without --shots a default set is taken around the starting town.
 import { spawn } from 'node:child_process';
@@ -92,8 +93,9 @@ async function main() {
     const yaw = s.yaw || 0;
     if (s.back) { p[0] += Math.sin(yaw) * s.back; p[2] += Math.cos(yaw) * s.back; }
     p[1] += s.dy || 0;
-    await page.evaluate(({ p, yaw, pitch, hour, weather, hud, snow, wet }) => {
+    await page.evaluate(({ p, yaw, pitch, hour, weather, hud, snow, wet, graphics }) => {
       const g = window.__boot.game;
+      if (graphics) Object.assign(g.settings.graphics, graphics);
       g.player.noclip = true;
       g.player.fly = true;
       if (!hud) g.player.renderViewmodel = () => {};   // no hand or held item in the picture
@@ -105,7 +107,7 @@ async function main() {
       if (weather || snow !== undefined || wet !== undefined) g.link.send({ t: 'weather_set', kind: weather || null, seconds: 3000, depth: snow, wet });
       const ui = document.getElementById('ui');
       if (ui) ui.style.visibility = hud ? 'visible' : 'hidden';
-    }, { p, yaw, pitch: s.pitch || 0, hour: s.hour, weather: s.weather, hud: !!s.hud, snow: s.snow, wet: s.wet });
+    }, { p, yaw, pitch: s.pitch || 0, hour: s.hour, weather: s.weather, hud: !!s.hud, snow: s.snow, wet: s.wet, graphics: s.graphics });
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(true));
     // wait for the chunks around to be loaded and meshed (and the weather to settle in)
     const tw = Date.now();
