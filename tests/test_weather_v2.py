@@ -597,12 +597,13 @@ def fixes(app, conn, data):
     wx.snow, wx.frost = [0.0] * n, [0.0] * n
     sync_all_now()
     p.pos = list(start)
-    cells = open_spots(s, 11, 3, 4)
-    check(len(cells) >= 11, "found open grass near the start for the flowers, the pond and the roofs (%d spots)" % len(cells))
-    if len(cells) < 11:
+    big = open_spots(s, 2, 3, 4)                         # 5 x 5: the pond, the roof (and a fence post beside it)
+    flowers = open_spots(s, 6, 1, 3, avoid=[(q[0], q[1], q[2], 4) for q in big])
+    check(len(big) == 2 and len(flowers) == 6, "found open grass near the start for the pond and the roof (%d) and six flowers (%d)"
+          % (len(big), len(flowers)))
+    if len(big) < 2 or len(flowers) < 6:
         return
-    pond_at, roof_at = cells[0], cells[1]
-    flowers = cells[2:]
+    pond_at, roof_at = big
 
     # ---- 2. a flower someone planted, under the snow
     def plant(spot):
@@ -876,7 +877,7 @@ def fixes(app, conn, data):
             if proj not in st_["projects"]:
                 break
             if between:
-                between(i)
+                between(i, proj)
             reg.advance_project(tid, proj, 30, place=True)
         return proj, order, bp
 
@@ -904,29 +905,30 @@ def fixes(app, conn, data):
         p.pos = [mx - 30.5, 120.0, mz - 30.5]
         site = [(cx, cz) for cx in range((mx >> 4) - 1, (mx >> 4) + 2) for cz in range((mz >> 4) - 1, (mz >> 4) + 2)]
 
-        def snowing(i):
+        def snow_on_site(pr, roofed):
+            """Snow layers on the plot above its base: all of them, or only those with a roof over them."""
+            out, pl = 0, pr["plot"]
+            for x in range(pl["x0"], pl["x1"] + 1):
+                for z in range(pl["z0"], pl["z1"] + 1):
+                    top = w.surface_y(x, z)
+                    for yy in range(pr["y"], top + 1):
+                        if w.get(x, yy, z) == W.SNOW and (not roofed or any(W.ROOF[w.get(x, y2, z)] for y2 in range(yy + 1, top + 1))):
+                            out += 1
+            return out
+        on_floors = [0]
+
+        def snowing(i, pr):
             wx.snow = [2.0 + 0.05 * (i % 2)] * n
             for kk in site:
                 if kk in w.chunks:
                     wx.sync_chunk(w.chunks[kk])
+            if i % 4 == 0 and pr.get("y") is not None:
+                on_floors[0] = max(on_floors[0], snow_on_site(pr, False))
         proj, order, bp = build(tid, k, snowing)
-        plot = proj["plot"]
-
-        def inside():
-            out = 0
-            for x in range(plot["x0"], plot["x1"] + 1):
-                for z in range(plot["z0"], plot["z1"] + 1):
-                    top = w.surface_y(x, z)
-                    for yy in range(proj["y"], top):
-                        if w.get(x, yy, z) == W.SNOW and any(W.ROOF[w.get(x, y2, z)] for y2 in range(yy + 1, top + 1)):
-                            out += 1
-            return out
-        snow_in = inside()
-        roof_snow = sum(1 for x in range(plot["x0"], plot["x1"] + 1) for z in range(plot["z0"], plot["z1"] + 1)
-                        if w.get(x, w.surface_y(x, z), z) == W.SNOW)
-        check(proj not in reg.state[tid]["projects"] and snow_in == 0 and roof_snow > 0,
-              "a house the builders raise while the snow lies has none inside it (%d snow layers under its roof; %d on top)"
-              % (snow_in, roof_snow))
+        snow_in = snow_on_site(proj, True) if proj.get("y") is not None else -1
+        check(proj not in reg.state[tid]["projects"] and on_floors[0] > 0 and snow_in == 0,
+              "a house the builders raise while the snow lies - floors first, the roof last - has none inside it once roofed "
+              "(up to %d snow layers lay on the site while it went up; %d under its roof)" % (on_floors[0], snow_in))
         melt()
         # a lot the snow lay on (its chunks never touched), its house finished while the player was away: there on return
         tid, k = picked[1]

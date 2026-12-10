@@ -1932,12 +1932,15 @@ class TownRegistry:
         goes in too, once (st['replay'], see _replay_later).  Browsers that fetched the chunk before this ran (a chunk
         is served the moment it is read) are told of every block, and path searches forget what they knew of it."""
         self._apply_later(chunk)
+        waiting = (chunk.cx, chunk.cz) in self._replay_index()
+        if not chunk.touched and not waiting:
+            return
         key = [chunk.cx, chunk.cz]
         here = (getattr(self.s.world, "chunks", None) or {}).get((chunk.cx, chunk.cz)) is chunk
         changed = []
         for tid, st in self.state.items():
             replay = st.get("replay")
-            if replay and here:
+            if waiting and replay and here:
                 for rec in list(replay):
                     if key not in (rec.get("chunks") or ()):
                         continue
@@ -1948,12 +1951,22 @@ class TownRegistry:
                     rec["chunks"] = [k for k in rec["chunks"] if k != key]
                     if not rec["chunks"]:
                         replay.remove(rec)
+                    self.__dict__.pop("_replay_at", None)
             if not chunk.touched:
                 continue
             for proj in st.get("projects", []):
                 changed += self._replay(chunk, proj)
         if changed:
             self._tell(chunk, changed)
+
+    def _replay_index(self):
+        """The chunks finished buildings wait to be written into (see _replay_later), {(cx, cz)} - kept until the
+        records change, so a chunk arriving costs a look-up, not a walk through every town."""
+        idx = self.__dict__.get("_replay_at")
+        if idx is None:
+            idx = {(c[0], c[1]) for st in self.state.values() for rec in st.get("replay") or () for c in rec.get("chunks") or ()}
+            self.__dict__["_replay_at"] = idx
+        return idx
 
     _SNOW = B.bid("snow_layer")
 
@@ -2029,6 +2042,7 @@ class TownRegistry:
             rec = json.loads(json.dumps(rec))
             rec["chunks"] = stale
             self.state[tid].setdefault("replay", []).append(rec)
+            self.__dict__.pop("_replay_at", None)
 
     def _apply_later(self, chunk):
         """Site work for a chunk that nobody had loaded when it was done (see apply_constructions)."""
