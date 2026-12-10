@@ -38,6 +38,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Creative mode | F4 | Capsule: catch / set down a person (creative) | J |
 | Choose a capsule (creative) | Page Up / Page Down | Lock / unlock a door | crouch + right mouse |
 | NPC Collar (hotbar 8): on / off | right mouse on a person | Yank the collar chain | left mouse (collar in hand) |
+| Hook the chain to a block / take it back | right mouse on the block | Waypoint: show marker / go back | O / L |
 | Map | M | Party & reputation | P |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
@@ -50,6 +51,12 @@ there, like placing a block. They come out dazed, with no idea how they got ther
 themselves set down somewhere strange (more so among strangers dressed exactly like them, or shut in) starts
 to wonder whether they are being held.
 
+**Waypoint**: you start with one. Set it down and it is your respawn point, with a beam and a marker (and the
+distance) you can see through walls; O shows or hides the marker, L takes you straight back to it.
+
+**Creative palette**: in creative mode the inventory's right-hand panel is a searchable, grouped palette of every
+block and item - click for a stack, right-click for one.
+
 **Doors** lock: crouch and right-click one to lock it (or unlock it). A locked door won't open for you until you
 unlock it, and it is a wall to anyone without the key - people still let themselves into their own home or
 workplace and lock up behind them. Someone locked in a room works it out: they try the door, shout through it,
@@ -60,7 +67,9 @@ hold of its chain (it never goes on a child); right-click them again to take it 
 plead, dig their heels in, panic or turn on you, each as they are; past the chain's length they are dragged
 after you (and you are slowed by how hard they pull back), and a left-click yanks the chain. The chain is
 simulated link by link: it sags, swings, drags along the ground, drapes over things and snaps taut. Take the
-collar off and they react in their own way - relief, flight, fury, cold contempt - then go back to what they
+collar off and they react in their own way. With the chain in hand, right-click a block to fix it to a hook there
+(the collar goes with it; they stay within the chain's reach of the hook and live what life they can there);
+right-click the hook to take the chain back. Take the - relief, flight, fury, cold contempt - then go back to what they
 were doing; witnesses and they themselves treat it as a kidnapping.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
