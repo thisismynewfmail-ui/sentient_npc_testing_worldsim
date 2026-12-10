@@ -47,6 +47,30 @@ don't dither:
 
 `tests/test_npc_awareness.py` counts quick A-B-A switches over a town-hour; keep it low when adding behaviours.
 
+### A dangerous animal about: the alarm, shelter, the fight
+
+A dangerous animal in view (`Creature.hostile`: a rad hound, a night stalker, a raider, a wolf hunting a person) is
+feared by how near it is and how brave the person is (`appraise_sight`, which `approach`es a level rather than piling
+fear up). A rat or a scorpion on its own is vermin - shooed off with a boot (`is_vermin`) - but three or more running
+together are a pack (`_perceive` marks them `pack`) and count as a danger like any other.
+
+* **The alarm.** Whoever sees one within 20 blocks (30 when it is coming for someone, or is a raider) cries out
+  ("Rad hounds! Get inside!", `NPCManager.raise_alarm`, a noise of kind `alarm`, once in 20 s per person). Everyone
+  who hears it learns where it was (`lkp`), takes fright and reconsiders at once (`_heard_alarm`); a raid rings the
+  town's bell (`town_alarm`): everyone in the town knows, for as long as the raid lasts. `beast_near(n)` is the
+  nearest danger a person knows of - seen, or cried out about.
+* **The weak get indoors** (`actions.Shelter`): home if it is near, else work, else the nearest shop, hall or temple
+  (`shelter_spot`, never past the beast), to a spot a few steps in from the door so the door shuts behind them
+  (`shut_doors` makes sure, and again if someone leaves it open); they bind their bites in there and stay in until
+  nobody has seen it or cried out for a while. Those indoors already stay in (`Shelter(stay=True)`: no stepping out to
+  the well while the raid lasts). Bitten in the street, they make for the door (`_feel`: pain from an animal) rather
+  than run off anywhere; `Flee` is what is left when there is no door near (or out in the wild).
+* **Guards, soldiers, hunters and the brave** (courage above 0.7, with a weapon if they have one; above 0.85 even
+  without) go for it (`Fight`, which draws their weapon); guards who only heard the alarm or the bell go to where it
+  was (`Investigate`). A fighter who loses heart (fear past courage) gets indoors with the rest.
+* Sleepers sleep on behind their doors: nothing bites through a wall, a closed door or a window
+  (`WildMind._reach_clear`), and wild animals keep out of towns (wildlife.md).
+
 When an action ends, `Brain.finish(ctx, ok=...)` tells the habit network how it went and calls
 `ctx.on_action_end(npc, action, ok)` so the map of places learns from it (see memory.md).
 
