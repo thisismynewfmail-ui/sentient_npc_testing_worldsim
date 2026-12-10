@@ -464,8 +464,8 @@ python tests/test_lag.py            # --quick: the made-up-world part only (a se
 
 Lag with many people about, on the server. A dropped item comes down on the top of what it hits in the tick it hits it
 (no hovering above the ground and falling again in little hops) and its snapshots carry its velocity while it flies; a
-body pushed or stepping along while talking or looking round is shown walking, never someone sitting or a teleport, and
-what the person is doing is left as it was; the seat a person picks, a town's spawn point and the weather a body feels
+body standing about (idle, looking round) that is pushed or steps along is shown walking, never someone sitting or a
+teleport, someone talking, eating or at work keeps showing that while pushed, and what the person is doing is left as it was; the seat a person picks, a town's spawn point and the weather a body feels
 are exactly what they were before the work was cut down; the game loop's garbage collector is settled at load.
 
 ```bash

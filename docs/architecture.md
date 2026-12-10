@@ -67,9 +67,10 @@ To add a subsystem: create the class with a reference to the session, add it to 
   `em` (strongest feeling, for body language), `cold`, `pain`, `held`, `sit`, `sleep`, `speech`, `act` (label).
   `web/js/entities.js` interpolates them on the server's tick clock (see client.md). The `anim` sent is what the
   person is doing, except that a body moving over the ground faster than 0.5 blocks/s since the last snapshot (and
-  short of a teleport) is sent as `walk` (`run` past 3.2) in place of a standing anim such as idle, talk, eat or
-  look_around - whatever moved it (its own steps, a personal-space push): see `NPCManager._shown_anim` and
-  `KEEP_ANIMS` (gaits, sitting, lying, kneeling, fighting are never replaced). Only the snapshot changes; `n.anim`
+  short of a teleport) is sent as `walk` (`run` past 3.2) in place of a plain standing anim (`SHOW_AS_WALK`: idle,
+  look_around) - whatever moved it (its own steps, a personal-space push): see `NPCManager._shown_anim`. Any other
+  anim (talk, eat, work, kneel, fight...) is sent as it is: the browser's legs follow the motion it draws anyway, and
+  swapping it for the snapshot or two a push lasts made the arms twitch to a walk and back. Only the snapshot changes; `n.anim`
   and everything decided from it stay as they are. An item in flight or sliding carries `v`, its velocity in
   blocks/s (gravity `entities.GRAV` = 22 pulls it down); an item at rest has none.
 * `blocks`, chunk payloads, `hud`, `say`, `npc_reply`, `npc_menu`, `fx`, `combat` and window data.

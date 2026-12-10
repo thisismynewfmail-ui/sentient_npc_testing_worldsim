@@ -3,9 +3,11 @@
   * a dropped item comes down on the top of what it hits in the tick it hits it - no hovering above the ground and
     falling again in little hops - on a full block, on a slab, after a long fall; one stuck in a block stays put;
     while it flies or slides its snapshot carries its velocity ("v"), at rest none;
-  * a body moving over the ground is shown walking (or running) in the snapshot whatever moved it - a push while
-    talking, a step while looking round - but never a teleport, never someone sitting or kneeling, and the person's
-    own anim (what they decide from) is left as it was;
+  * a body standing about (idle, looking round) that moves over the ground is shown walking (or running) in the
+    snapshot whatever moved it - a push, a step while looking round - but never a teleport, never someone sitting;
+    someone doing something (talking, eating, kneeling, fighting) keeps that anim while pushed (the browser's legs
+    follow the motion drawn; their arms keep at it), and the person's own anim (what they decide from) is left as
+    it was;
   * find_seat picks exactly the seat it picked before (the seats taken gathered once instead of a pass over everyone
     for every seat); a town's spawn point is kept and is the one a fresh plan gives, and a changed town record is
     planned afresh;
@@ -108,23 +110,25 @@ def offline():
     check(56.0 <= e.pos[1] < 58.0, "thrown up under a ceiling it bounces off it and falls back (%.3f)" % e.pos[1])
 
     # ---- the anim a snapshot shows
-    def person(anim="talk", **kw):
+    def person(anim="idle", **kw):
         d = dict(anim=anim, pos=[10.0, 56.0, 10.0], sitting=None, sleeping=False, alive=True, body=NS(unconscious=False))
         d.update(kw)
         return NS(**d)
     show = NPCManager._shown_anim
     n = person()
-    check(show(None, n, (98, 9.92, 10.0), 100) == "walk", "talking but pushed 8 cm in a snapshot (0.8 blocks/s): shown walking")
-    check(show(None, n, (98, 9.98, 10.0), 100) == "talk", "a 2 cm nudge (0.2 blocks/s): still talking")
+    check(show(None, n, (98, 9.92, 10.0), 100) == "walk", "standing about but pushed 8 cm in a snapshot (0.8 blocks/s): shown walking")
+    check(show(None, n, (98, 9.98, 10.0), 100) == "idle", "a 2 cm nudge (0.2 blocks/s): still standing")
     check(show(None, n, (98, 9.4, 10.0), 100) == "run", "moved 0.6 m in a snapshot (6 blocks/s): shown running")
-    check(show(None, n, (98, 4.0, 10.0), 100) == "talk", "set down 6 m away (a teleport): not shown walking")
-    check(show(None, n, None, 100) == "talk" and show(None, n, (80, 9.0, 10.0), 100) == "talk",
+    check(show(None, n, (98, 4.0, 10.0), 100) == "idle", "set down 6 m away (a teleport): not shown walking")
+    check(show(None, n, None, 100) == "idle" and show(None, n, (80, 9.0, 10.0), 100) == "idle",
           "not in the last snapshot: nothing to measure, their own anim")
+    check(all(show(None, person(a), (98, 9.92, 10.0), 100) == a for a in ("talk", "eat", "reach", "hammer", "sew")),
+          "talking, eating, reaching or at work and pushed: shown doing that still (no flicker to a walk and back)")
     check(show(None, person("look_around"), (98, 9.9, 10.0), 100) == "walk", "looking round while stepping along: shown walking")
     check(show(None, person("sit", sitting=(10, 56, 10)), (98, 9.8, 10.0), 100) == "sit", "someone sitting is never shown walking")
     check(show(None, person("kneel"), (98, 9.8, 10.0), 100) == "kneel" and show(None, person("attack"), (98, 9.8, 10.0), 100) == "attack",
           "nor someone kneeling, nor someone fighting")
-    check(n.anim == "talk", "and the person's own anim is left as it was")
+    check(n.anim == "idle", "and the person's own anim is left as it was")
 
     # ---- find_seat: the same seat as the old pass over everyone for every seat
     def old_find_seat(mgr, n, kind):
@@ -225,7 +229,7 @@ def live(seed):
             check(any("v" in sn for sn in snaps[:3]) and "v" not in snaps[-1], "its snapshots carry its velocity in flight and none at rest")
 
         # ---- the anim the snapshots show
-        idle = [n for n in mgr.active.values() if n.alive and n.anim in ("idle", "talk", "look_around") and not n.sitting
+        idle = [n for n in mgr.active.values() if n.alive and n.anim in ("idle", "look_around") and not n.sitting
                 and not n.sleeping and math.dist(n.pos, p.pos) < 60]
         check(bool(idle), "someone standing about to push (%d)" % len(idle))
         if idle:

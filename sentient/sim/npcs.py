@@ -67,17 +67,17 @@ PATH_BUDGET = 500          # path-search nodes expanded per game tick, shared by
 SITU_BUDGET = 260          # ... and for looking over their surroundings (enclosure fills, see ai/situation.py)
 COLLAR_LEN = 4.2           # the NPC Collar's chain, collar ring to the player's hand (metres)
 # What the browser is told someone is doing while their body moves along the ground.  A body carried along by
-# something other than its own walk - a personal-space push (ai/society.py separate), a step taken while looking
-# round, a slide - keeps the anim of what the person is doing (talk, idle, look_around, eat...), and the browser would
-# draw a figure gliding over the ground with its legs still.  The snapshot shows such a body walking (or running)
-# instead; the person's own anim, and everything decided from it, stays as it is.
+# something other than its own walk - a step taken while looking round, a personal-space push (ai/society.py
+# separate), a slide - keeps the anim of what the person is doing.  The browser's walk cycle follows the motion it
+# draws (entities.js), so the legs step whatever the anim says; but a standing anim with nothing of its own to show
+# (idle, look_around) is sent as walking (or running) while the body moves faster than a shuffle.  Every other anim -
+# talk, eat, reach, work, a gesture, a pose - is sent as it is: replaced for the snapshot or two a push lasts, the
+# arms flicked over to a walk and back (the browser eases between them), a twitch on everyone nudged in a crowd.
+# Only the snapshot changes; the person's own anim, and everything decided from it, stays as it is.
 SHOW_MOVING_SPEED = 0.5    # blocks/s over a snapshot interval (a push of a few cm in a tick and up)
 SHOW_RUN_SPEED = 3.2       # the browser's own walk/run threshold
 SHOW_TELEPORT_SPEED = 20.0  # faster than this between two snapshots is a teleport or a set-down, not a step
-KEEP_ANIMS = frozenset(("walk", "run", "sneak", "stalk", "retreat", "flee", "swim", "fly", "jump", "climb", "crawl",
-                        "dragged", "sit", "sleep", "dead", "faint", "unconscious", "vomit", "kneel", "pray", "crouch",
-                        "squat", "rest", "attack", "fight_stance", "embrace", "dance", "dizzy", "graze", "carried",
-                        "despair"))
+SHOW_AS_WALK = frozenset(("idle", "look_around"))    # the standing anims shown as walking while the body moves
 GENERIC_JOBS = {"field": "farmer", "guardroom": "guard", "mine": "miner", "pier": "fisher", "barracks": "soldier", "nave": "priest",
                 "classroom": "teacher", "library": "librarian", "ward": "doctor", "factory_floor": "laborer", "warehouse": "laborer",
                 "office": "clerk", "executive": "executive", "stable": "animal_trainer"}
@@ -5413,10 +5413,10 @@ class NPCManager:
 
     # ================================================================== snapshots & protocol
     def _shown_anim(self, n, last, tick):
-        """The anim a snapshot shows for n (see SHOW_MOVING_SPEED): walking or running while the body is moving over the
-        ground faster than a shuffle, whatever moved it; otherwise their own anim."""
+        """The anim a snapshot shows for n (see SHOW_MOVING_SPEED): walking or running in place of a plain standing anim
+        while the body is moving over the ground faster than a shuffle, whatever moved it; otherwise their own anim."""
         anim = n.anim
-        if not last or anim in KEEP_ANIMS or n.sitting or n.sleeping or not n.alive or n.body.unconscious:
+        if not last or anim not in SHOW_AS_WALK or n.sitting or n.sleeping or not n.alive or n.body.unconscious:
             return anim
         dt = (tick - last[0]) * 0.05
         if dt <= 0 or dt > 0.25:
