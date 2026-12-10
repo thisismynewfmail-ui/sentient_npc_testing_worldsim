@@ -453,18 +453,18 @@ export class Entities {
     return 0;
   }
 
-  // past an item's newest snapshot: on along its arc (gravity while it is in the air), never into the ground
+  // past an item's newest snapshot: on along its arc (gravity while it is in the air), never into the ground. The
+  // snapshot of a thing in flight or sliding carries its velocity (v, blocks/s); one at rest carries none and stays put
+  // (carried on along its last step, a thing that had just stopped skidded on past where it lay, then was pulled back)
   _itemFly(e, t) {
-    const sn = e.snaps, n = sn.length, b = sn[n - 1], pb = b.s.p;
-    if (n < 2) return pb.slice(0, 3);
-    const a = sn[n - 2], pa = a.s.p, h = b.t - a.t;
-    if (!(h > 0) || h > 0.3 || Math.abs(pb[0] - pa[0]) + Math.abs(pb[1] - pa[1]) + Math.abs(pb[2] - pa[2]) > 6) return pb.slice(0, 3);
+    const sn = e.snaps, n = sn.length, b = sn[n - 1], pb = b.s.p, v = b.s.v;
+    if (n < 2 || !v) return pb.slice(0, 3);
     const tau = Math.min(t - b.t, ITEM_EXTRAP);
-    const x = pb[0] + (pb[0] - pa[0]) / h * tau, z = pb[2] + (pb[2] - pa[2]) / h * tau;
-    const dy = (pb[1] - pa[1]) / h;
+    const slow = (1 - Math.exp(-2 * tau)) / 2;          // the server's drag on the way along (v *= 1 - 2 dt a tick)
+    const x = pb[0] + v[0] * slow, z = pb[2] + v[2] * slow;
     let y = pb[1];
-    if (Math.abs(dy) > 0.05) {
-      y = pb[1] + (dy - GRAV * h / 2) * tau - GRAV / 2 * tau * tau;
+    if (Math.abs(v[1]) > 0.05) {
+      y = pb[1] + v[1] * tau - GRAV / 2 * (tau * tau + tau * TICK);   // (gravity taken off before each 50 ms step)
       y = Math.max(y, Math.min(pb[1], this._itemFloor(x, pb[1], z)));
     }
     return [x, y, z];
@@ -475,7 +475,7 @@ export class Entities {
     const w = this.game.world;
     if (!w) return -Infinity;
     const bx = Math.floor(x), bz = Math.floor(z);
-    for (let by = Math.floor(y - 0.001), k = 0; k < 4; k++, by--) if (itemSolid(w, bx, by, bz)) return by + 1;
+    for (let by = Math.floor(y - 0.001), k = 0; k < 4; k++, by--) if (itemSolid(w, bx, by, bz)) return by + itemTop(w, bx, by, bz);
     return -Infinity;
   }
 
@@ -836,8 +836,16 @@ function itemSolid(w, x, y, z) {
   return id > 0 && !!T.solid && !!T.solid[id] && !THIN.has(T.shape[id]);
 }
 
-// A thrown item flying on its own, in the server's 50 ms steps (ItemEntity.step) - landing on top of the block it
-// falls into - and drawn between the step just made and the next one (worked out a step ahead), so it moves smoothly
+// the height of the top of what a falling thing lands on in a (solid) cell: 1 for a full block, 0.5 for a bottom slab...
+function itemTop(w, x, y, z) {
+  const id = w.get(x, y, z);
+  if (!(id > 0)) return 1;
+  const t = topHeight(id, w.getMeta ? w.getMeta(x, y, z) : 0);
+  return t === null ? 1 : t;
+}
+
+// A thrown item flying on its own, in the server's 50 ms steps (ItemEntity.step) - landing on the top of what it
+// falls onto - and drawn between the step just made and the next one (worked out a step ahead), so it moves smoothly
 // at any frame rate from the moment it leaves the hand.
 const ITEM_DT = 0.05;
 export class ItemSim {
@@ -870,17 +878,36 @@ export class ItemSim {
     if (this.rest && !solid(p[0], p[1] - 0.05, p[2])) this.rest = false;
     if (this.rest || this.steps > 1200) return;
     v[1] -= GRAV * dt;
-    for (const ax of [0, 2, 1]) {
+    for (const ax of [0, 2]) {
       const np = p.slice();
       np[ax] += v[ax] * dt;
-      if (solid(np[0], np[1], np[2])) {
-        if (ax === 1 && v[1] < 0) {
-          p[1] = Math.floor(np[1]) + 1.001;      // on top of the block it fell into
-          v[1] = 0; v[0] *= 0.5; v[2] *= 0.5;
-          if (Math.abs(v[0]) + Math.abs(v[2]) < 0.05) this.rest = true;
-        } else v[ax] *= -0.25;
-      } else p[ax] = np[ax];
+      if (solid(np[0], np[1], np[2])) v[ax] *= -0.25; else p[ax] = np[ax];
     }
+    const ny = p[1] + v[1] * dt;
+    if (v[1] < 0) {
+      const land = this._landing(w, ny);
+      if (land !== null) {
+        // down on the top of what it hit, in that step (a slab's top too, as the server has it)
+        p[1] = land; v[1] = 0; v[0] *= 0.5; v[2] *= 0.5;
+        if (Math.abs(v[0]) + Math.abs(v[2]) < 0.05) { v[0] = v[2] = 0; this.rest = true; }
+      } else p[1] = ny;
+    } else if (solid(p[0], ny, p[2])) v[1] *= -0.25;   // up against a ceiling
+    else p[1] = ny;
     v[0] *= 1 - 2 * dt; v[2] *= 1 - 2 * dt;
+  }
+
+  // sentient/sim/entities.py ItemEntity._landing: the top of the first solid thing in the cells passed through on the
+  // way down to ny (a fast fall crosses more than one), or null; one already inside a block stays where it is
+  _landing(w, ny) {
+    const p = this.p, x = p[0], y = p[1], z = p[2];
+    const bx = Math.floor(x), bz = Math.floor(z);
+    for (let cy = Math.floor(y); cy >= Math.floor(ny); cy--) {
+      if (!itemSolid(w, bx, cy, bz)) continue;
+      const surf = cy + itemTop(w, bx, cy, bz);
+      if (surf > y + 1e-6) return itemSolid(w, bx, Math.floor(y - 0.01), bz) ? Math.floor(y) + 0.001 : y;
+      if (ny < surf) return surf + 0.001;
+      return null;
+    }
+    return null;
   }
 }

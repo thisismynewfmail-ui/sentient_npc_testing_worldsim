@@ -6,11 +6,13 @@ stand-in for the 3D models and a fake clock - so every number here is the same o
     the snapshots - it used to run ahead into the extrapolation cap, everyone pushed ahead then frozen in turn;
   * a walker is drawn at an even speed (at 60 and at 9 frames a second, a 250-400 ms frame now and then), and the walk
     cycle follows the motion drawn: nobody slides along with still legs, nobody walks on the spot;
-  * a late snapshot that disagrees with what was drawn is blended in, not jumped to;
+  * a late snapshot that disagrees with what was drawn is blended in, not jumped to; a server held up for seconds
+    (its lost time never made up) is a step, not a slower server: no slow motion afterwards;
   * a thrown item (the server's own physics) falls smoothly: its drawn height never rises again once it falls, never
     hangs in the air, and it never steps back along its throw - at 86% too, where it used to hold then drop;
   * Q: the item leaves the hand at once (drawn flying as the server will throw it), the server's item takes over with
-    no jump back and ends where the server has it; a drop that never comes vanishes;
+    no jump back and ends where the server has it (on a slab's top, a block's, after a long fall); a drop that never
+    comes vanishes;
   * people's models are built a few per frame, nearest first (thirty looks in one message used to build thirty models in
     one frame), an old body staying drawn until its new look is built; a person far off is animated by all the time gone
     since they were last animated (their walk cycle kept up with a third of their speed).
@@ -74,20 +76,22 @@ function mkGame() {
 const cam = new THREE.PerspectiveCamera(70, 800 / 600, 0.05, 300);
 cam.position.set(0, 62, -8); cam.lookAt(10, 60, 10); cam.updateMatrixWorld();
 
-// the server's thrown item (sentient/sim/entities.py ItemEntity), landing on top of the block it falls into
+// the server's thrown item (sentient/sim/entities.py ItemEntity) over flat ground (the top at 60): sideways, then down
+// onto the top of the ground in the step it reaches it; its snapshot carries its velocity until it is at rest
 function serverItem(p, v) {
   const it = { p: p.slice(), v: v.slice(), rest: false };
   it.step = () => {
     if (it.rest) return;
     const P = it.p, V = it.v, dt = 0.05;
     V[1] -= 22 * dt;
-    for (const ax of [0, 2, 1]) {
-      const np = P.slice(); np[ax] += V[ax] * dt;
-      if (np[1] < 60) { if (ax === 1 && V[1] < 0) { P[1] = Math.floor(np[1]) + 1.001; V[1] = 0; V[0] *= 0.5; V[2] *= 0.5; if (Math.abs(V[0]) + Math.abs(V[2]) < 0.05) it.rest = true; } else V[ax] *= -0.25; }
-      else P[ax] = np[ax];
-    }
+    for (const ax of [0, 2]) { if (P[1] < 60) V[ax] *= -0.25; else P[ax] += V[ax] * dt; }
+    const ny = P[1] + V[1] * dt;
+    if (V[1] < 0 && ny < 60) { P[1] = 60.001; V[1] = 0; V[0] *= 0.5; V[2] *= 0.5; if (Math.abs(V[0]) + Math.abs(V[2]) < 0.05) { V[0] = V[2] = 0; it.rest = true; } }
+    else P[1] = ny;
     V[0] *= 0.9; V[2] *= 0.9;
   };
+  it.snap = () => { const d = { id: 'i1', type: 'item', k: 'stick', n: 1, p: it.p.map((c) => Math.round(c * 100) / 100) };
+    if (!it.rest) d.v = it.v.map((c) => Math.round(c * 100) / 100); return d; };
   return it;
 }
 
@@ -108,7 +112,7 @@ function run({ rate, fps, hic, hicMs, predict, tEnd = 14 }) {
     if (item) item.step();
     if (k % 2) continue;
     const list = [{ id: 'n1', type: 'npc', p: [1.8 * st, 60, 0], yaw: 0, anim: 'walk' }, { id: 'n2', type: 'npc', p: [5, 60, 5], yaw: 0, anim: 'talk' }];
-    if (item) list.push({ id: 'i1', type: 'item', k: 'stick', n: 1, p: item.p.map((c) => Math.round(c * 100) / 100) });
+    if (item) list.push(item.snap());
     packets.push({ at: real + 0.01 + rnd() * 0.02, m: { t: 'ents', tick: k, list } });
   }
   const R = { frames: 0, near: 0, ext: 0, v: [], slide: 0, idleLegs: 0, iy: [], ix: [], ghostAtKey: null, claimed: false, gfr: 0 };
@@ -185,6 +189,48 @@ try {
   for (let i = 1; i < xs.length; i++) maxStep = Math.max(maxStep, Math.abs(xs[i] - xs[i - 1]));
   out.late = { maxStep: +maxStep.toFixed(3), end: xs[xs.length - 1], x0, over: Math.max(...xs) - x0 };
 } catch (e) { out.lateError = String(e.stack || e); }
+
+// the game thread held up for 3 s (a long save, a fast-travel arrival): the lost ticks are never made up, so the
+// server's time steps back against the clock once - not a slower server. Afterwards the walker is drawn at its own
+// speed again within a second, and the clock keeps the rate it had learnt
+try {
+  NOW = 0; seed = 7;
+  const E = new Entities(mkGame());
+  E.labels = new El();
+  E.onApps({ w: { who: 'w' } });
+  const packets = [];
+  for (let k = 0, real = 0; real < 24; k++) {
+    if (k === 200) real += 3;
+    real += 0.05;
+    if (k % 2) continue;
+    packets.push({ at: real + 0.01 + rnd() * 0.02, m: { t: 'ents', tick: k, list: [{ id: 'w', type: 'npc', p: [1.8 * k * 0.05, 60, 0], yaw: 0, anim: 'walk' }] } });
+  }
+  let pi = 0, last = 0, prev = null, minRate = 1;
+  const v = [];
+  while (NOW < 24) {
+    NOW += 1 / 60;
+    while (pi < packets.length && packets[pi].at <= NOW) E.onSnapshot(packets[pi++].m);
+    E.update(Math.min(0.1, NOW - last), cam); const rdt = NOW - last; last = NOW;
+    const ew = E.map.get('w');
+    if (!ew || !ew.pos) continue;
+    const x = ew.pos[0];
+    if (prev !== null && NOW > 14) { v.push((x - prev) / rdt); minRate = Math.min(minRate, E.rate); }
+    prev = x;
+  }
+  const mu = v.reduce((a, b) => a + b, 0) / v.length;
+  out.stall = { mean: +mu.toFixed(3), cv: +(Math.sqrt(v.reduce((a, b) => a + (b - mu) ** 2, 0) / v.length) / mu).toFixed(3), minRate: +minRate.toFixed(3) };
+} catch (e) { out.stallError = String(e.stack || e); }
+
+// the predicted item lands where the server's does: on the top of a bottom slab, on a full block, after a long fall
+try {
+  const { ItemSim } = await import('./entities.mjs');
+  shapes.setup([{ name: 'air', shape: 'none' }, { name: 'stone', shape: 'cube', solid: true }, { name: 'slab', shape: 'slab', solid: true }]);
+  const world = (top) => ({ get: (x, y) => (y < 59 ? 1 : y === 59 ? top : 0), getMeta: () => 0 });
+  const fly = (w, p, vel) => { const it = new ItemSim(p, vel, w); for (let i = 0; i < 200 && !it.rest; i++) it.advance(w, 0.05); return it; };
+  out.sim = { slab: fly(world(2), [0.5, 61.4, 0.5], [1, 2.5, 0]).p[1], block: fly(world(1), [0.5, 61.4, 0.5], [1, 2.5, 0]).p[1],
+    far: fly(world(1), [0.5, 120, 0.5], [0, 0, 0]).p[1] };
+  shapes.setup([{ name: 'air', shape: 'none' }, { name: 'stone', shape: 'cube', solid: true }]);
+} catch (e) { out.simError = String(e.stack || e); }
 
 // models: thirty looks in one message are built a few per frame, nearest first; a changed look keeps the old body
 // drawn until the new one is built; a person far off is animated by all the time gone by
@@ -296,6 +342,20 @@ def main():
         check(la["maxStep"] < 0.1 and la["maxStep"] < la["over"] / 3 and abs(la["end"] - la["x0"]) < 0.01,
               "a stalled server whose walker turns out to have stopped: blended back, no jump (largest step %.3f m, carried on "
               "%.2f m, ends %.3f from the truth)" % (la["maxStep"], la["over"], la["end"] - la["x0"]))
+    if res.get("stallError"):
+        check(False, "stall run (%s)" % res["stallError"][:800])
+    else:
+        st = res["stall"]
+        check(abs(st["mean"] - 1.8) < 0.05 and st["cv"] < 0.1 and st["minRate"] > 0.95,
+              "a 3 s stall of the server: from a second after it the walker is drawn at its own speed again (%.2f m/s, "
+              "spread %.3f) and the clock keeps the server's rate (lowest %.3f)" % (st["mean"], st["cv"], st["minRate"]))
+    if res.get("simError"):
+        check(False, "item landing run (%s)" % res["simError"][:800])
+    else:
+        sm = res["sim"]
+        check(abs(sm["slab"] - 59.501) < 1e-6 and abs(sm["block"] - 60.001) < 1e-6 and abs(sm["far"] - 60.001) < 1e-6,
+              "a predicted drop lands where the server's does: on a slab's top %.3f, a block's %.3f, after a long fall %.3f"
+              % (sm["slab"], sm["block"], sm["far"]))
     if res.get("modelsError"):
         check(False, "models run (%s)" % res["modelsError"][:800])
     else:
