@@ -89,7 +89,8 @@ column as the server, so the white it paints and the snow blocks agree column fo
 the ground, roofs, leaves and bushes, and the top two to four texels of their sides (snow hanging over the edge),
 fading in over a few hundredths of a layer instead of popping. Per vertex the mesher writes the biome's snow
 factor, lasting snow (snowy lands, and high ground above y 96, 86 in version-1 worlds) and how open to the sky the
-vertex is.
+vertex is. These are blended across biome borders like the colours, except that a column whose own biome takes no
+snow gets none at all: the white never reaches into a desert, where the server lays no snow either.
 
 **Where the sky reaches.** The mesher computes, per column of its padded window, the height above the highest block
 that keeps rain and snow off (solid blocks except thin layers, liquids, leaves). A top face is as open as the four

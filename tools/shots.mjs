@@ -178,11 +178,13 @@ async function main() {
         const c = emit[k] || (emit[k] = [0, 0]);
         c[0]++; if (d < 16) c[1]++;
       }
-      return { parts, halos: e.glow ? e.glow.geo.instanceCount : 0, emit };
+      const pe = e._pe || {};
+      return { parts, halos: e.glow ? e.glow.geo.instanceCount : 0, emit, air: [pe.season, Math.round((pe.temp || 0) * 10) / 10, Math.round((pe.night || 0) * 100) / 100, Math.round((pe.raining || 0) * 100) / 100] };
     }).catch(() => null);
     if (fx) {
       console.log('  in the air: ' + (Object.entries(fx.parts).map(([k, n]) => k + ' ' + n).join(', ') || 'no particles') + '; ' + fx.halos + ' lamp halos; emitters '
-        + (Object.entries(fx.emit).map(([k, [n, near]]) => `${k} ${n} (${near} within 16)`).join(', ') || 'none'));
+        + (Object.entries(fx.emit).map(([k, [n, near]]) => `${k} ${n} (${near} within 16)`).join(', ') || 'none')
+        + (fx.air ? `; ${fx.air[0]}, ${fx.air[1]} C, night ${fx.air[2]}, rain ${fx.air[3]}` : ''));
     }
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(false));
   }
