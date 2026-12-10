@@ -100,7 +100,7 @@ function atlas() {
   // glow dot: a bright core and a soft halo
   for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
     const r = Math.hypot(x - 7.5, y - 7.5) / 7.5;
-    const a = Math.max(0, 1 - r) ** 2.2 + (r < 0.28 ? 0.6 : 0);
+    const a = Math.max(0, 1 - r) ** 1.7 * 0.8 + (r < 0.22 ? 0.55 : 0);
     if (a > 0.01) px(48 + x, y, Math.min(1, a));
   }
   const t = new THREE.CanvasTexture(c);
@@ -268,7 +268,7 @@ export class Particles {
     // fireflies: warm, dry, dark nights, over meadows and swamps round the camera
     const want = env.night > 0.55 && env.season !== 'winter' && env.temp > 7 && env.raining < 0.1;
     if (want) {
-      this.fireflyAcc += dt * 6 * dens;
+      this.fireflyAcc += dt * 10 * dens;
       while (this.fireflyAcc >= 1) { this.fireflyAcc -= 1; this._firefly(cam); }
     } else this.fireflyAcc = 0;
   }
@@ -317,7 +317,7 @@ export class Particles {
       p[o + X] = x - 0.5 + r(); p[o + Y] = y - 0.05; p[o + Z] = z - 0.5 + r();
       p[o + VX] = 0; p[o + VY] = -(petal ? 0.35 + r() * 0.2 : 0.55 + r() * 0.3); p[o + VZ] = 0;
       p[o + LIFE] = 22;
-      const s = petal ? 0.13 + r() * 0.05 : 0.2 + r() * 0.08;
+      const s = petal ? 0.16 + r() * 0.06 : 0.2 + r() * 0.08;
       p[o + S0] = s; p[o + S1] = s;
       p[o + ROTV] = (r() - 0.5) * (petal ? 5 : 3.5);
       const pal = COLORS[kind] || COLORS[EK.autumn];
@@ -367,7 +367,7 @@ export class Particles {
     p[o + HX] = x; p[o + HZ] = z; p[o + GROUND] = gy;
     p[o + VX] = 0; p[o + VY] = 0; p[o + VZ] = 0;
     p[o + LIFE] = 8 + r() * 8;
-    p[o + S0] = 0.3 + r() * 0.1; p[o + S1] = p[o + S0];
+    p[o + S0] = 0.5 + r() * 0.15; p[o + S1] = p[o + S0];
     p[o + ROT] = 0; p[o + ROTV] = 0; p[o + FLIP] = 1;
     p[o + R] = 0.78; p[o + G] = 1.0; p[o + B] = 0.36; p[o + A] = 1; p[o + LIT] = 1;
   }
