@@ -66,6 +66,18 @@ STATION_PROF = {k: prof for k, label, prof, store, col, motif in B.STATION_DEFS}
 PATH_BUDGET = 500          # path-search nodes expanded per game tick, shared by everyone planning a route
 SITU_BUDGET = 260          # ... and for looking over their surroundings (enclosure fills, see ai/situation.py)
 COLLAR_LEN = 4.2           # the NPC Collar's chain, collar ring to the player's hand (metres)
+# What the browser is told someone is doing while their body moves along the ground.  A body carried along by
+# something other than its own walk - a personal-space push (ai/society.py separate), a step taken while looking
+# round, a slide - keeps the anim of what the person is doing (talk, idle, look_around, eat...), and the browser would
+# draw a figure gliding over the ground with its legs still.  The snapshot shows such a body walking (or running)
+# instead; the person's own anim, and everything decided from it, stays as it is.
+SHOW_MOVING_SPEED = 0.5    # blocks/s over a snapshot interval (a push of a few cm in a tick and up)
+SHOW_RUN_SPEED = 3.2       # the browser's own walk/run threshold
+SHOW_TELEPORT_SPEED = 20.0  # faster than this between two snapshots is a teleport or a set-down, not a step
+KEEP_ANIMS = frozenset(("walk", "run", "sneak", "stalk", "retreat", "flee", "swim", "fly", "jump", "climb", "crawl",
+                        "dragged", "sit", "sleep", "dead", "faint", "unconscious", "vomit", "kneel", "pray", "crouch",
+                        "squat", "rest", "attack", "fight_stance", "embrace", "dance", "dizzy", "graze", "carried",
+                        "despair"))
 GENERIC_JOBS = {"field": "farmer", "guardroom": "guard", "mine": "miner", "pier": "fisher", "barracks": "soldier", "nave": "priest",
                 "classroom": "teacher", "library": "librarian", "ward": "doctor", "factory_floor": "laborer", "warehouse": "laborer",
                 "office": "clerk", "executive": "executive", "stable": "animal_trainer"}
@@ -5400,13 +5412,32 @@ class NPCManager:
         self.stats["bg_ms"] = res.get("ms", 0.0)
 
     # ================================================================== snapshots & protocol
+    def _shown_anim(self, n, last, tick):
+        """The anim a snapshot shows for n (see SHOW_MOVING_SPEED): walking or running while the body is moving over the
+        ground faster than a shuffle, whatever moved it; otherwise their own anim."""
+        anim = n.anim
+        if not last or anim in KEEP_ANIMS or n.sitting or n.sleeping or not n.alive or n.body.unconscious:
+            return anim
+        dt = (tick - last[0]) * 0.05
+        if dt <= 0 or dt > 0.25:
+            return anim                          # not in the last snapshot (or the same tick): nothing to measure
+        spd = math.hypot(n.pos[0] - last[1], n.pos[2] - last[2]) / dt
+        if SHOW_MOVING_SPEED < spd < SHOW_TELEPORT_SPEED:
+            return "run" if spd > SHOW_RUN_SPEED else "walk"
+        return anim
+
     def snapshots(self, ppos):
         out = []
         now = self.now()
+        tick = self.s.tick_n
+        prev = getattr(self, "_snap_last", None) or {}
+        seen = {}
         for n in self.active.values():
             d = math.dist(n.pos, ppos)
             if d > 72:
                 continue
+            shown = self._shown_anim(n, prev.get(n.id), tick)
+            seen[n.id] = (tick, n.pos[0], n.pos[2])
             look = None
             if n.look:
                 kind, val = n.look
@@ -5420,7 +5451,7 @@ class NPCManager:
                     look = ["yaw", round(val, 3)]
             br = self.brains.get(n.id)
             out.append({"id": n.id, "type": "npc", "p": [round(n.pos[0], 3), round(n.pos[1], 3), round(n.pos[2], 3)], "yaw": round(n.yaw, 3),
-                        "anim": n.anim, "pose": n.pose, "expr": [n.expression[0], round(n.expression[1], 2)], "look": look,
+                        "anim": shown, "pose": n.pose, "expr": [n.expression[0], round(n.expression[1], 2)], "look": look,
                         "held": n.held, "crouch": n.crouch, "duck": n.duck, "sit": bool(n.sitting), "sleep": n.sleeping,
                         "dead": not n.alive, "speech": n.speech, "name": n.name, "hp": round(n.body.health(), 2),
                         "v": n.d.get("app_v", 0), "act": br.current.label if br and br.current and n.alive else None,
@@ -5437,7 +5468,7 @@ class NPCManager:
                         out[-1]["pose"] = "dragged"                              # straining at the end of the chain
             if getattr(n, "preg", 0.0) > 0.0 and n.alive:
                 out[-1]["preg"] = round(n.preg, 3)
-                if n.preg > 0.55 and not out[-1]["pose"] and n.anim in ("idle", "talk") and not n.sitting:
+                if n.preg > 0.55 and not out[-1]["pose"] and out[-1]["anim"] in ("idle", "talk") and not n.sitting:
                     out[-1]["pose"] = "hand_on_belly"            # late on: a hand resting on the belly
             if not n.alive:
                 out[-1]["rot"] = round(getattr(n, "rot", 0.0), 3)
@@ -5452,6 +5483,7 @@ class NPCManager:
                 out[-1]["pain"] = round(n.body.pain, 2)
             if self.debug_all and d < 48:
                 out[-1]["dbg"] = self._debug_view(n, br)
+        self._snap_last = seen
         return out
 
     def _debug_view(self, n, br):
