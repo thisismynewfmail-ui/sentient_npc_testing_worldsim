@@ -561,8 +561,32 @@ class Weather:
             return "Cloudy"
         return "Clear"
 
+    def _env_sample(self, x, z):
+        """The few values of sample(x, z) that env_at uses (temp, speed, kind, storm), computed exactly as sample()
+        computes them - env_at is asked for every person every tick, and the rest of sample() is wasted there."""
+        G = self.G
+        fx = clamp(x / self.cell - 0.5, 0, G - 1.001)
+        fz = clamp(z / self.cell - 0.5, 0, G - 1.001)
+        ix, iz = int(fx), int(fz)
+        tx, tz = fx - ix, fz - iz
+        i00 = iz * G + ix
+        i01 = iz * G + min(G - 1, ix + 1)
+        i10 = min(G - 1, iz + 1) * G + ix
+        i11 = min(G - 1, iz + 1) * G + min(G - 1, ix + 1)
+        arr = self.temp
+        temp = (arr[i00] * (1 - tx) + arr[i01] * tx) * (1 - tz) + (arr[i10] * (1 - tx) + arr[i11] * tx) * tz
+        arr = self.precip
+        precip = (arr[i00] * (1 - tx) + arr[i01] * tx) * (1 - tz) + (arr[i10] * (1 - tx) + arr[i11] * tx) * tz
+        wu, wv = self.wind[i00]
+        speed = math.hypot(wu, wv)
+        kind = "none"
+        if precip > 0.18:
+            kind = "snow" if temp < 0.5 else ("sleet" if temp < 2.0 else "rain")
+        storm = clamp((precip - 0.6) * 2.5 + (speed - 8) / 10.0) if precip > 0.5 else 0.0
+        return {"temp": round(temp, 1), "kind": kind, "speed": round(speed, 2), "storm": round(storm, 2)}
+
     def env_at(self, pos):
-        st = self.sample(pos[0], pos[2])
+        st = self._env_sample(pos[0], pos[2])
         x, y, z = int(math.floor(pos[0])), int(math.floor(pos[1])), int(math.floor(pos[2]))
         sheltered = False
         w = self.s.world
