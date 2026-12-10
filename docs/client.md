@@ -27,9 +27,13 @@ down gently to hold it.
 * **The server's rate.** The server's game time does not always run at real speed: with many people about (or on a
   slower machine) its ticks take longer than 50 ms and the game runs at, say, 85%. `_clock` learns that rate as well
   as the offset, from the fastest deliveries: local time minus server time has a lower edge that is a straight line,
-  and its slope (from the fastest delivery of the older and of the newer half of the last 6 s) is how much slower the
-  server runs (`drift`, `rate = 1 - drift`, kept within 0.4-1.1); the edge's height is the fastest delivery of the last
-  second carried forward along it. `serverNow(now)` is the server time the
+  and its slope is how much slower the server runs (`drift`, `rate = 1 - drift`, kept within 0.4-1.1): the middle one
+  of the slopes between the fastest delivery of each second of the last 6 s and the next. A step in that edge - the
+  game thread held up for over half a second (a long save, a fast-travel arrival), whose lost ticks are never made up -
+  tilts one of those slopes, not the estimate (taken from the two halves of the window, a 3 s stall read as a server at
+  40% and everyone walked in slow motion for seconds after). The edge's height is the fastest delivery of the last
+  second carried forward along it; it follows deliveries that come later only slowly (12% a packet), unless every
+  delivery of that second came over 0.3 s late - a stall's step - and then at once. `serverNow(now)` is the server time the
   freshest delivery would carry now, and `_tickClock` advances `rt` at that rate. (It used to advance at real speed:
   with the server at 85-87% it ran into the extrapolation cap and sat there - 46-82% of frames - so everyone was pushed
   ahead, frozen until the next packet, then hurried on: stop-and-go, legs still.)
@@ -255,15 +259,17 @@ is full (at most every 30 s); part of a stack that fits is taken and the invento
 A thrown or dropped thing moves smoothly (`Entities._itemAt`): between snapshots along a monotone cubic curve per axis
 through them (Fritsch-Carlson slopes: the curve never rises while the snapshots fall and never steps back while they
 go forward; at the top of a throw the slope is zero; where it lands it comes in at its falling speed and leaves at
-rest); past the newest snapshot it flies on along its arc under gravity (22, as the server) down to the ground (the
-blocks it would land on: `sentient/sim/entities.py _solid`) for at most 0.3 s. (Straight 10 Hz steps, a height held
+rest); past the newest snapshot it flies on with the snapshot's `v` (the server's drag, gravity 22 taken off before each
+50 ms step) down to the ground (the tops of the blocks it would land on: `sentient/sim/entities.py _solid`, `_top`) for
+at most 0.3 s; a thing at rest (no `v`) stays put. (Straight 10 Hz steps, a height held
 while extrapolating and a snap back at the next snapshot made items shudder down.) An item is not shown before the
 render clock reaches its first snapshot: something thrown by someone else used to hang where it left their hand for
 the length of the jitter buffer, then fall.
 
 Q (or Shift+Q) does not wait for the server: `player.js` calls `Entities.predictDrop`, and the item leaves the hand at
 once, flying the way the server will throw it (`session.py _throw`: from the hand, 4.5 m/s forward and 2.5 up) in the
-server's own 50 ms steps (`ItemSim`, a copy of `ItemEntity.step` landing on top of the block it falls into), drawn
+server's own 50 ms steps (`ItemSim`, a copy of `ItemEntity.step` and `_landing`: down on the top of what it hits, a
+slab's too), drawn
 between its last two steps. When the server's item turns up in a snapshot (the same kind, first seen within 2.5 m of
 where the throw started, within 2 s) it takes over the prediction's place: it is drawn on the predicted flight until
 both have come to rest - the server's on the delayed render clock - then slides over to the server's place in 0.2 s
