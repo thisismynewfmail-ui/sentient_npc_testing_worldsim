@@ -261,12 +261,13 @@ class TownRegistry:
         return [a for a in e.get("anchors", []) if a["k"] == kind]
 
     def start_town(self, rng, mode=None):
-        towns = [t for t in self.s.towns if not t["destroyed"] and t["type"] in ("town", "village", "farm", "fishing")
+        known = [t for t in self.s.towns if not t.get("hidden")] or self.s.towns     # nobody starts among the hidden peoples
+        towns = [t for t in known if not t["destroyed"] and t["type"] in ("town", "village", "farm", "fishing")
                  and t["culture"] != "ashen"]
         if mode == "city":
-            towns = [t for t in self.s.towns if t["type"] in ("city", "metropolis")] or towns
+            towns = [t for t in known if t["type"] in ("city", "metropolis")] or towns
         if not towns:
-            towns = [t for t in self.s.towns if not t["destroyed"]] or self.s.towns
+            towns = [t for t in known if not t["destroyed"]] or known
         towns.sort(key=lambda t: t["id"])
         return rng.choice(towns) if towns else None
 
@@ -831,7 +832,7 @@ class TownRegistry:
     def http_get(self, path, q):
         if path == "towns":
             out = []
-            for t in self.s.towns:
+            for t in self.s.known_towns():
                 st = self.state.get(t["id"], {})
                 out.append({"id": t["id"], "name": t["name"], "type": t["type"], "culture": t["culture"], "x": t["x"], "z": t["z"],
                             "level": st.get("level"), "dev": round(st.get("dev", 0), 1), "treasury": round(st.get("treasury", 0)),

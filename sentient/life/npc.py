@@ -351,7 +351,7 @@ def _starting_items(rng, inv, d, wt):
         d.setdefault("favorites", {})["keepsake"] = fav[1]
     if wt >= 3 and rng.random() < 0.5:
         inv.add(I.make(rng.choice(["pocket_watch", "ring_gold", "necklace", "perfume"])))
-    if d["culture"] == "meridian" and wt >= 2 and rng.random() < 0.6:
+    if (d["culture"] == "meridian" and wt >= 2 and rng.random() < 0.6) or (d["culture"] == "neo" and wt >= 1 and rng.random() < 0.75):
         inv.add(I.make("smartphone"))
 
 

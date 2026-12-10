@@ -129,6 +129,38 @@ CULTURES = {
         "deity": "the Deep Father",
         "values": {"faith": 0.5, "nature": 0.3, "wealth": 0.6, "martial": 0.5, "knowledge": 0.5, "industry": 0.8, "honor": 0.8, "freedom": 0.4},
     },
+    # ---- generation 2 -------------------------------------------------------------------------------------
+    "neo": {
+        "label": "Neon Prefectures",
+        "desc": "Dense lantern-lit towns of narrow lanes, shrines and pagodas among glass towers; noodle bars, arcades and tea "
+                "houses that never close, and cherry blossom along the canals.",
+        "female": ["Aiko", "Yumi", "Sakura", "Mei", "Hana", "Rin", "Sora", "Nanami", "Kaede", "Emi", "Haruka", "Mio", "Akari",
+                   "Chihiro", "Natsuki", "Yuna", "Asuka", "Kiyomi", "Misaki", "Hotaru"],
+        "male": ["Haruki", "Kenta", "Ren", "Daichi", "Sho", "Takumi", "Kaito", "Riku", "Hiroshi", "Yuto", "Isamu", "Jiro",
+                 "Kazuki", "Makoto", "Noboru", "Shin", "Tatsuya", "Akira", "Kenji", "Ryo"],
+        "sur_a": [],
+        "sur_b": ["Takeda", "Mori", "Hoshino", "Aoki", "Fujikawa", "Kurosawa", "Ishida", "Nakamura", "Shimizu", "Tsukino",
+                  "Hayashi", "Kaneda", "Sakamoto", "Yoshida", "Arakawa", "Minami", "Ozawa", "Kitano", "Sugimoto", "Wada"],
+        "place_a": ["Hoshi", "Kuro", "Aka", "Shiro", "Kawa", "Yama", "Tsuki", "Kaze", "Hana", "Mizu", "Sakura", "Kiri", "Neo "],
+        "place_b": ["machi", "gawa", "zaka", "dera", "shima", "hara", "mura", "bashi", "oka", "no", "juku", "kawa"],
+        "deity": "the Thousand Lanterns",
+        "values": {"faith": 0.45, "nature": 0.55, "wealth": 0.7, "martial": 0.35, "knowledge": 0.75, "industry": 0.8, "honor": 0.75, "freedom": 0.55},
+    },
+    "elder": {
+        "label": "Elder Remnant",
+        "desc": "Keepers of the lost age, living hidden in mountain-ringed valleys among halls of jade and gold lit by rune lamps; "
+                "few outsiders have ever found them, and fewer were let go.",
+        "female": ["Aethra", "Myrrin", "Oshael", "Velis", "Zharra", "Ninaru", "Ithriel", "Selune", "Caedra", "Ysolde", "Amaru",
+                   "Lirael", "Tessaly", "Orwen"],
+        "male": ["Ilsevar", "Tesh", "Ulvane", "Quellan", "Aurek", "Dovran", "Kethris", "Morvain", "Sarith", "Thalen", "Vaelor",
+                 "Orrin", "Halvex", "Ebrim"],
+        "sur_a": ["Vael", "Ith", "Aur", "Oth", "Sel", "Myr", "Zan", "Quel", "Ras", "Thal"],
+        "sur_b": ["andir", "orath", "esh", "ion", "ael", "imar", "oneth", "uvar", "eris"],
+        "place_a": ["Ith", "Vael", "Aur", "Oth", "Myr", "Zan", "Sel", "Quel", "Thal", "Ras", "Esh"],
+        "place_b": ["aranth", "ion", "oreth", "imar", "uvel", "andis", "eshar", "ovan", "irith"],
+        "deity": "the Sleeping Core",
+        "values": {"faith": 0.75, "nature": 0.6, "wealth": 0.5, "martial": 0.4, "knowledge": 0.9, "industry": 0.3, "honor": 0.8, "freedom": 0.4},
+    },
 }
 
 CULTURE_KEYS = list(CULTURES.keys())
@@ -138,7 +170,7 @@ def given_name(rng, culture, sex):
     c = CULTURES[culture]
     pool = c["female"] if sex == "F" else c["male"]
     name = rng.choice(pool)
-    if rng.random() < 0.18 and culture not in ("meridian",):
+    if rng.random() < 0.18 and culture not in ("meridian", "neo"):
         # occasional syllable variation keeps names from repeating too often
         name = name[:max(2, len(name) - rng.randint(1, 2))] + rng.choice(["a", "e", "in", "ia", "o", "en", "ra", "an", "is"])
     return name
@@ -160,6 +192,8 @@ def place_name(rng, culture):
     name = (a + b).strip()
     if culture == "meridian":
         name = (a + b).strip()
+    if culture == "neo" and a.endswith(" "):
+        name = a + b[0].upper() + b[1:]            # "Neo Bashi", not "Neo bashi"
     return name[0].upper() + name[1:]
 
 
@@ -180,6 +214,17 @@ SHOP_NOUN = {
 
 
 def shop_name(rng, store_type, owner_last, culture):
+    if culture == "neo":
+        mod = {"Tavern": "Izakaya", "Eatery": "Diner", "Bakery": "Bakery", "General Store": "Mart", "Coffee Shop": "Kissaten",
+               "Noodle Bar": "Noodle Bar", "Arcade": "Arcade", "Convenience Store": "Konbini"}.get(store_type, store_type)
+        style = rng.random()
+        if style < 0.4:
+            return f"{owner_last} {mod}"
+        if style < 0.75:
+            return f"{rng.choice(['Lantern', 'Neon', 'Moon', 'Sakura', 'Kitsune', 'Starlight', 'Crane', 'Tsuki', 'Koi'])} {mod}"
+        return f"{mod} {rng.choice(['Hoshi', 'Akari', 'Kaze', 'Hana', 'Yume', 'Mirai'])}"
+    if culture == "elder":
+        return f"{rng.choice(['House of', 'Hall of', 'Vault of'])} {owner_last}"
     if culture == "meridian":
         mod = {"Bakery": "Bakehouse", "Tavern": "Bar & Grill", "Bank": "Financial", "Pawnshop": "Pawn & Loan",
                "General Store": "Market", "Boutique": "Boutique", "Clinic": "Medical Center", "Eatery": "Diner",

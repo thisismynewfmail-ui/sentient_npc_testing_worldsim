@@ -21,6 +21,8 @@ CULTURE_VALUES = {
     "meridian": {"tradition": 0.2, "community": 0.4, "piety": 0.2, "wealth": 0.8, "honor": 0.3, "freedom": 0.8, "modesty": 0.35},
     "ashen": {"tradition": 0.2, "community": 0.5, "piety": 0.2, "wealth": 0.5, "honor": 0.3, "freedom": 0.9, "modesty": 0.2},
     "stone": {"tradition": 0.8, "community": 0.7, "piety": 0.5, "wealth": 0.6, "honor": 0.7, "freedom": 0.4, "modesty": 0.6},
+    "neo": {"tradition": 0.5, "community": 0.75, "piety": 0.4, "wealth": 0.65, "honor": 0.75, "freedom": 0.55, "modesty": 0.6},
+    "elder": {"tradition": 0.95, "community": 0.85, "piety": 0.75, "wealth": 0.4, "honor": 0.85, "freedom": 0.3, "modesty": 0.65},
 }
 
 INTERESTS = ["music", "books", "gardening", "cooking", "fishing", "hunting", "gossip", "gambling", "drinking", "fashion", "religion",
@@ -79,7 +81,7 @@ def derive_tags(rng, temper, culture, wealth_tier, profession=None, age=30, sex=
     add("flirtatious", (t["romance"] - 0.55) * 1.2 + (t["extraversion"] - 0.5) * 0.6)
     # culture & tradition
     add("traditional", c["tradition"] * 0.8 - t["openness"] * 0.3)
-    add("modern", (1 - c["tradition"]) * 0.7 + (0.4 if culture == "meridian" else 0))
+    add("modern", (1 - c["tradition"]) * 0.7 + (0.4 if culture == "meridian" else (0.3 if culture == "neo" else 0)))
     add("proud", c["honor"] * 0.6 + (t["extraversion"] - 0.5) * 0.4)
     add("modest", c["modesty"] * 0.8 - t["extraversion"] * 0.2)
     add("community", c["community"] * 0.7 + t["agreeableness"] * 0.3 - 0.2)
@@ -122,7 +124,7 @@ def derive_tags(rng, temper, culture, wealth_tier, profession=None, age=30, sex=
     add("bookish", tags.get("intellectual", 0) * 0.6)
     add("spiritual", tags.get("pious", 0) * 0.6)
     add("bohemian", tags.get("creative", 0) * 0.4 + tags.get("freedom", 0) * 0.3)
-    add("natural", 0.4 if culture == "verdant" else 0.0)
+    add("natural", 0.4 if culture == "verdant" else (0.25 if culture == "elder" else 0.0))
     add("neat", tags.get("disciplined", 0) * 0.5)
     add("professional", tags.get("hardworking", 0) * 0.3 + (0.3 if wealth_tier >= 2 else 0))
     add("formal", tags.get("aristocratic", 0) * 0.6 + tags.get("refined", 0) * 0.3)

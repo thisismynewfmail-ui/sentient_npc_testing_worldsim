@@ -526,19 +526,19 @@ class WorldMap2(WorldMap):
                 if hgt < SEA - 0.5:
                     ocean[i] = 1
             if progress and gz % 16 == 0:
-                progress("Raising continents and mountain ranges", gz / G)
+                progress("Raising continents and mountain ranges", 0.4 * gz / G)
         if progress:
-            progress("Draining the land", 0.0)
+            progress("Draining the land", 0.4)
         filled, down, order = drainage(base, G, ocean)
         self._make_lakes(base, filled, ocean, G)
         river_cells, acc = self._make_rivers2(rng, base, filled, down, order, ocean, hum, G, cell)
         if progress:
-            progress("Carving rivers and filling lakes", 1.0)
+            progress("Carving rivers and filling lakes", 0.5)
         self._grid_data = {"base": base, "ocean": ocean, "river": river_cells, "acc": acc, "mm": mmv, "filled": filled}
         self.rebuild_index()
         self._place_sites2(rng, town_target or self.town_target())
         if progress:
-            progress("Surveying town sites", 1.0)
+            progress("Surveying town sites", 0.6)
         self.rebuild_index()
         self._compute_grid2(G, cell, fields, progress)
 
@@ -556,7 +556,7 @@ class WorldMap2(WorldMap):
                 hb[i] = max(0, min(255, h))
                 bb[i] = b
             if progress and gz % 16 == 0:
-                progress("Mapping biomes", gz / G)
+                progress("Mapping biomes", 0.6 + 0.4 * gz / G)
         self.grid = {"G": G, "cell": cell, "h": hb, "b": bb}
 
     # -- lakes ----------------------------------------------------------------
