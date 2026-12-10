@@ -8,8 +8,9 @@
 // sets the hour and the weather if asked, waits until the chunks around are meshed and saves a PNG.
 //
 // A shot: {"name": "town", "pos": [x, y, z] | "spawn" | {"town": "<id or index>", "dy": 30, "back": 40},
-//          "yaw": 0.6, "pitch": -0.35, "hour": 12, "weather": "snow"|"rain"|"clear"|"auto", "wait": 4, "hud": false,
-//          "debug": false}
+//          "yaw": 0.6, "pitch": -0.35, "hour": 12, "weather": "snow"|"rain"|"storm"|"overcast"|"fog"|"clear"|"auto",
+//          "snow": 2.5 (snow depth in layers laid everywhere), "wet": 0.8 (wet ground), "season": "autumn",
+//          "wait": 4, "hud": false, "debug": false}
 // Without --shots a default set is taken around the starting town.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -84,10 +85,14 @@ async function main() {
       p[1] = (col && col.h) || 70;
     }
     p = p.slice();
+    if (s.season !== undefined) {
+      const si = ['spring', 'summer', 'autumn', 'winter'].indexOf(s.season);
+      await api('settings', { gameplay: { season: si >= 0 ? si : null } });
+    }
     const yaw = s.yaw || 0;
     if (s.back) { p[0] += Math.sin(yaw) * s.back; p[2] += Math.cos(yaw) * s.back; }
     p[1] += s.dy || 0;
-    await page.evaluate(({ p, yaw, pitch, hour, weather, hud }) => {
+    await page.evaluate(({ p, yaw, pitch, hour, weather, hud, snow, wet }) => {
       const g = window.__boot.game;
       g.player.noclip = true;
       g.player.fly = true;
@@ -97,10 +102,10 @@ async function main() {
       g.player.yaw = yaw;
       g.player.pitch = pitch;
       if (hour !== undefined) g.link.send({ t: 'chat', text: '/time ' + hour });
-      if (weather) g.link.send({ t: 'weather_set', kind: weather, seconds: 3000 });
+      if (weather || snow !== undefined || wet !== undefined) g.link.send({ t: 'weather_set', kind: weather || null, seconds: 3000, depth: snow, wet });
       const ui = document.getElementById('ui');
       if (ui) ui.style.visibility = hud ? 'visible' : 'hidden';
-    }, { p, yaw, pitch: s.pitch || 0, hour: s.hour, weather: s.weather, hud: !!s.hud });
+    }, { p, yaw, pitch: s.pitch || 0, hour: s.hour, weather: s.weather, hud: !!s.hud, snow: s.snow, wet: s.wet });
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(true));
     // wait for the chunks around to be loaded and meshed (and the weather to settle in)
     const tw = Date.now();
@@ -112,7 +117,10 @@ async function main() {
       return ok >= all - 2 && w.loading.size === 0;
     }, null, { timeout: 180000, polling: 500 }).catch(() => console.log('  (not every chunk meshed in time)'));
     await sleep((s.wait || 3) * 1000);
-    await page.evaluate(({ p, yaw, pitch }) => { const g = window.__boot.game; g.player.setPos(p); g.player.yaw = yaw; g.player.pitch = pitch; }, { p, yaw, pitch: s.pitch || 0 });
+    // the clock ran on while we waited: set the hour again; and a slow headless browser eases the weather in slowly,
+    // so settle it to what the server sent
+    if (s.hour !== undefined) { await page.evaluate((hour) => window.__boot.game.link.send({ t: 'chat', text: '/time ' + hour }), s.hour); await sleep(1500); }
+    await page.evaluate(({ p, yaw, pitch }) => { const g = window.__boot.game; g.player.setPos(p); g.player.yaw = yaw; g.player.pitch = pitch; if (g.env.settle) g.env.settle(); }, { p, yaw, pitch: s.pitch || 0 });
     await sleep(400);
     // report (and hide) stray line objects so pictures are clean: the block outline, debug paths, a passing shot ...
     const lines = await page.evaluate(() => {
@@ -129,7 +137,7 @@ async function main() {
     });
     if (lines.length && args.verbose) console.log('  hidden lines: ' + JSON.stringify(lines));
     const file = path.join(out, s.name + '.png');
-    await page.screenshot({ path: file });
+    await page.screenshot({ path: file, timeout: 240000 });
     console.log(`${file}  at ${p.map((v) => v.toFixed(0)).join(',')}  (${((Date.now() - tw) / 1000).toFixed(1)}s)`);
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(false));
   }

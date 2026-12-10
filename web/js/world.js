@@ -1,9 +1,11 @@
 // Client world: chunk storage, streaming from the server, meshing through a worker pool,
-// the chunk shader (day/night, seasons, snow cover, wetness, fog) and voxel raycasting.
+// the chunk shader (day/night, seasons, biome colours, snow cover, wetness, cloud shadows, haze and fog) and voxel
+// raycasting.
 import * as THREE from 'three';
 import { fetchChunk } from './net.js';
 import { T, collisionBoxes, visualBoxes } from './shapes.js';
 import { hexToRgb } from './util.js';
+import { CLOUD_GLSL, cloudUniforms } from './cloudfield.js';
 
 export const CS = 16, H = 128, VOL = CS * CS * H;
 const PAD = 8;
@@ -22,6 +24,8 @@ export class ClientChunk {
     this.changeCounter = 0;
     this.height = new Uint8Array(256);   // highest rain-blocking block + 1 per column
     this.top = 0;
+    this.biomes = null;                  // biome id per column (index (lx << 4) | lz), from the chunk's BIOM trailer
+    this.emit = null;                    // what gives off particles or glows (emitters.js), from the mesher
   }
   computeHeights() {
     let top = 0;
@@ -49,21 +53,26 @@ in vec4 aLight;
 uniform float uTime;
 uniform float uWind;
 uniform vec2 uWindDir;
+uniform float uAltSnowY;
+uniform vec3 uSunDir;
 out vec3 vUv;
 out vec4 vTint;
 out vec3 vLight;
+out vec4 vExtra;
 out vec3 vNormal;
 out vec3 vWorld;
 out float vDist;
+out float vCloudLit;
 flat out float vFlag;
+${CLOUD_GLSL}
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   float flag = aTint.w;
-  if (flag == 2.0) {
+  if (flag == 2.0 || flag == 9.0) {
     float s = sin(uTime * 1.6 + wp.x * 0.6 + wp.z * 0.45 + wp.y * 0.3);
     wp.xz += uWindDir * s * 0.035 * (0.4 + uWind);
     wp.y += cos(uTime * 1.3 + wp.x * 0.8) * 0.01 * (0.4 + uWind);
-  } else if (flag == 4.0 || flag == 5.0 || flag == 7.0) {
+  } else if (flag == 4.0 || flag == 5.0 || flag == 7.0 || flag == 10.0) {
     float top = 1.0 - aUv.y / 16.0;
     float s = sin(uTime * 2.1 + wp.x * 0.9 + wp.z * 0.7);
     wp.xz += uWindDir * s * 0.09 * top * (0.3 + uWind);
@@ -76,19 +85,34 @@ void main() {
   vDist = length(mv.xyz);
   vUv = vec3(aUv / 16.0, aLayer);
   vTint = aTint;
-  vLight = aLight.xyz;
+  // light: sky and block light (0..240) and ambient occlusion; the same byte carries how open to the sky it is
+  float lz = aLight.z;
+  float e = floor(lz / 4.0);
+  vLight = vec3(aLight.x, aLight.y, (lz - e * 4.0) / 3.0);
+  // snow byte: snow factor (5 bits), lasting snow (2 bits), lasting snow up high (1 bit)
+  float sw = aLight.w;
+  float high = step(127.5, sw);
+  sw -= high * 128.0;
+  float perm = floor(sw / 32.0);
+  sw -= perm * 32.0;
+  vExtra = vec4(e / 63.0, sw / 16.0, max(perm / 3.0, high * step(uAltSnowY, wp.y)), aNor.w / 100.0);
   vNormal = aNor.xyz;
+  vCloudLit = cloudLit(wp.xyz, uSunDir);
   vFlag = flag;
 }`;
 
 const FRAG = /* glsl */`
 precision highp float;
+precision highp int;
 precision highp sampler2DArray;
 uniform sampler2DArray uAtlas;
 uniform float uDaylight;
 uniform vec3 uSkyColor;
 uniform vec3 uTorchColor;
 uniform vec3 uFogColor;
+uniform vec3 uFogSun;
+uniform vec3 uHazeDir;
+uniform float uHaze;
 uniform float uFogNear;
 uniform float uFogFar;
 uniform float uSnow;
@@ -103,12 +127,21 @@ uniform vec3 uAmbColor;
 uniform float uTime;
 uniform float uFlash;
 uniform float uCut;
+uniform float uSnowField[16];
+uniform vec4 uSnowWin;
+uniform float uGroundFx;
+uniform float uTintOn;
+uniform sampler2D uShadowMap;
+uniform mat4 uShadowMat;
+uniform float uShadowOn;
 in vec3 vUv;
 in vec4 vTint;
 in vec3 vLight;
+in vec4 vExtra;
 in vec3 vNormal;
 in vec3 vWorld;
 in float vDist;
+in float vCloudLit;
 flat in float vFlag;
 out vec4 fragColor;
 float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -116,6 +149,44 @@ float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
+}
+// the per-column snow threshold, exactly as sentient/sim/weather.py snow_threshold(): the same integer hash and
+// value noise, so the white here and the snow blocks the server lays agree column for column
+uint h32(int x, int z, uint s) {
+  uint h = uint(x) * 374761393u + uint(z) * 668265263u + s * 2246822519u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return h ^ (h >> 16u);
+}
+float u01(uint h) { return float(h & 0xffffffu) / 16777216.0; }
+float snowThreshold(ivec2 c) {
+  int gx = int(floor(float(c.x) / 8.0)), gz = int(floor(float(c.y) / 8.0));
+  float fx = float(c.x - gx * 8) / 8.0, fz = float(c.y - gz * 8) / 8.0;
+  float u = fx * fx * (3.0 - 2.0 * fx), v = fz * fz * (3.0 - 2.0 * fz);
+  float a = u01(h32(gx, gz, 1u)), b = u01(h32(gx + 1, gz, 1u)), cc = u01(h32(gx, gz + 1, 1u)), d = u01(h32(gx + 1, gz + 1, 1u));
+  float ab = a + (b - a) * u, cd = cc + (d - cc) * u;
+  return 0.15 + 0.7 * (ab + (cd - ab) * v) + 0.15 * u01(h32(c.x, c.y, 2u));
+}
+// the regional snow depth (layers) at a column centre: bilinear over the server's weather cells, as it samples them
+float snowDepth(vec2 p) {
+  float G = uSnowWin.z;
+  float fx = clamp(p.x / uSnowWin.w - 0.5, 0.0, G - 1.001), fz = clamp(p.y / uSnowWin.w - 0.5, 0.0, G - 1.001);
+  float ix = floor(fx), iz = floor(fz);
+  float tx = fx - ix, tz = fz - iz;
+  int lx = int(clamp(ix - uSnowWin.x, 0.0, 2.0)), lz = int(clamp(iz - uSnowWin.y, 0.0, 2.0));
+  float a = uSnowField[lz * 4 + lx], b = uSnowField[lz * 4 + lx + 1], c = uSnowField[lz * 4 + lx + 4], d = uSnowField[lz * 4 + lx + 5];
+  return (a * (1.0 - tx) + b * tx) * (1.0 - tz) + (c * (1.0 - tx) + d * tx) * tz;
+}
+// sun shadows (shadows.js): is this point behind something in the depth map drawn from the sun? 3 x 3 filtered,
+// fading out toward the edge of the map
+float sunShadow(vec3 wp, vec3 n, float ndl) {
+  vec4 sc = uShadowMat * vec4(wp + n * (0.03 + 0.09 * (1.0 - ndl)), 1.0);
+  vec3 p = sc.xyz / sc.w;
+  float edge = max(abs(p.x - 0.5), abs(p.y - 0.5));
+  if (edge > 0.5 || p.z > 1.0) return 1.0;
+  vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+  float s = 0.0;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) s += step(p.z - 0.00012, texture(uShadowMap, p.xy + vec2(float(i), float(j)) * texel).r);
+  return mix(s / 9.0, 1.0, smoothstep(0.42, 0.5, edge));
 }
 void main() {
   if (vWorld.y > uCut) discard;
@@ -128,25 +199,47 @@ void main() {
   }
   if (tex.a < uAlphaTest) discard;
   vec3 col = tex.rgb;
-  if (flag == 1.0 || flag == 4.0) {
+  // biome colour (blended across borders by the mesher) laid over the half-desaturated texture, so the painted detail
+  // stays; the season moves it from its summer look as far as this land and plant follow the seasons (vExtra.w)
+  float sr = vExtra.w;
+  vec3 bm = vTint.rgb / 128.0;
+  vec3 recol = mix(vec3(dot(tex.rgb, vec3(0.3, 0.59, 0.11))), tex.rgb, 0.5) * bm;
+  bool tint = uTintOn > 0.5;
+  if (flag == 1.0 || flag == 4.0 || flag == 8.0) {
     // meadows are never one flat green: broad drier (yellower) and lusher (deeper) patches, and a finer mottle
     float dry = smoothstep(0.35, 0.85, vnoise(vWorld.xz * 0.018 + 17.0));
     float lush = smoothstep(0.45, 0.9, vnoise(vWorld.xz * 0.031 - 5.0));
-    vec3 g = uGrass * mix(vec3(1.0), vec3(1.14, 1.02, 0.7), dry * 0.75) * mix(vec3(1.0), vec3(0.84, 0.92, 0.86), lush * 0.6);
-    col *= g * (0.93 + 0.14 * vnoise(vWorld.xz * 0.11));
+    vec3 season = uGrass / vec3(1.0, 1.0, 0.86);
+    vec3 base = tint ? recol : tex.rgb * vec3(1.0, 1.0, 0.86);
+    if (tint) season = mix(vec3(1.0), season, sr);
+    vec3 grass = base * season * mix(vec3(1.0), vec3(1.14, 1.02, 0.7), dry * 0.75) * mix(vec3(1.0), vec3(0.84, 0.92, 0.86), lush * 0.6)
+      * (0.93 + 0.14 * vnoise(vWorld.xz * 0.11));
+    // a grass block's side: only its green fringe takes the colour
+    col = flag == 8.0 ? mix(col, grass, smoothstep(0.0, 0.05, tex.g - max(tex.r, tex.b))) : grass;
   }
-  else if (flag == 2.0) col *= uLeaf * (0.94 + 0.12 * vnoise(vWorld.xz * 0.11 + vWorld.y));
+  else if (flag == 2.0) {
+    vec3 season = uLeaf / vec3(0.92, 1.0, 0.88);
+    vec3 base = tint ? recol : tex.rgb * vec3(0.92, 1.0, 0.88);
+    if (tint) season = mix(vec3(1.0), season, sr);
+    col = base * season * (0.94 + 0.12 * vnoise(vWorld.xz * 0.11 + vWorld.y));
+  }
+  else if (flag == 9.0) col *= 0.95 + 0.1 * vnoise(vWorld.xz * 0.11 + vWorld.y);
+  else if (flag == 10.0) col *= mix(vec3(1.0), uGrass / vec3(1.0, 1.0, 0.86), 0.3);
   else if (flag == 5.0) { float wht = step(0.7, min(tex.r, min(tex.g, tex.b))); col = mix(col, vTint.rgb / 255.0, wht * 0.92); }
   else if (flag == 7.0) col *= mix(vec3(1.0), uGrass, 0.35);
+  else if (flag == 3.0 && tint) col *= bm;
   float sky = vLight.x / 240.0;
   float blk = vLight.y / 240.0;
-  float ao = vLight.z / 3.0;
+  float ao = vLight.z;
   float skyF = pow(sky, 1.7);
   float blkF = pow(blk, 1.5);
   vec3 N = normalize(vNormal + vec3(0.0001));
   // outdoors: cool light from the whole sky (strongest on upward faces) plus warm direct sun (or moon) on the
-  // faces turned toward it - shadowed sides go cool and soft, sunlit ones warm, like real daylight
-  float sunF = max(0.0, dot(N, uSunDir));
+  // faces turned toward it - shadowed sides go cool and soft, sunlit ones warm, like real daylight; drifting
+  // clouds take the direct light away as their shadows pass
+  float ndl = max(0.0, dot(N, uSunDir));
+  float sunF = ndl * vCloudLit;
+  if (uShadowOn > 0.5 && ndl > 0.0 && sky > 0.3) sunF *= sunShadow(vWorld, N, ndl);
   float hemi = 0.7 + 0.3 * N.y;
   vec3 outdoor = uAmbColor * hemi + uSunColor * sunF;
   vec3 light = outdoor * skyF * uDaylight + uTorchColor * blkF * (1.0 - 0.45 * skyF * uDaylight);
@@ -158,14 +251,39 @@ void main() {
   float dirShade = mix(fixedShade, 1.0, direct * 0.85);
   float aoF = 0.38 + 0.62 * ao;
   col *= light * dirShade * aoF;
-  if (uSnow > 0.001 && vNormal.y > 0.5 && sky > 0.93 && flag != 3.0) {
-    float n = vnoise(floor(vWorld.xz * 4.0) * 0.37) * 0.8 + vnoise(vWorld.xz * 0.15) * 0.4;
-    float cover = smoothstep(n - 0.12, n + 0.12, uSnow * 1.35);
-    col = mix(col, vec3(0.92, 0.95, 1.0) * (light * aoF), cover);
+  // snow: lies where the regional depth (times how snowy this biome is, and deeper up high) passes the column's
+  // threshold - white on the tops of the ground, roofs and leaves, hanging over the top edge of their sides - only
+  // where the sky reaches; lasting snow in the snowy lands and up high
+  float expo = smoothstep(0.55, 0.95, vExtra.x);
+  float snowAmt = 0.0;
+  bool plant = flag == 4.0 || flag == 5.0 || flag == 7.0 || flag == 10.0;
+  if (uGroundFx > 0.5 && expo > 0.001 && flag != 3.0 && flag != 6.0 && !plant && (vExtra.y > 0.001 || vExtra.z > 0.001) && N.y > -0.5) {
+    bool top = N.y > 0.5;
+    vec2 colp = floor(vWorld.xz - N.xz * 0.5);
+    float yb = floor(vWorld.y - 0.01);
+    float d = snowDepth(colp + 0.5) * vExtra.y * (1.0 + clamp((yb - 80.0) / 30.0, 0.0, 1.0) * 0.5);
+    d = max(d, vExtra.z * 1.2);
+    float t = snowThreshold(ivec2(colp));
+    float cover = smoothstep(t - 0.05, t + 0.05, d);
+    if (top) snowAmt = cover * expo;
+    else {
+      // the top two to four texels of a side, ragged
+      float px = floor(vUv.x * 32.0);
+      float rows = (2.0 + floor(u01(h32(int(colp.x * 7.0 + px), int(colp.y * 5.0 + yb), 5u)) * 3.0)) * cover;
+      snowAmt = step(vUv.y * 32.0, rows) * cover * step(0.5, vExtra.x);
+    }
+    if (snowAmt > 0.0) {
+      vec3 snowCol = vec3(0.93, 0.955, 1.0) * light * mix(1.0, dirShade, 0.6) * aoF;
+      float glint = step(0.997, h2(floor(vWorld.xz * 32.0) + floor(uTime * 0.5))) * sunF * 0.25;
+      col = mix(col, snowCol + glint, snowAmt * 0.97);
+    }
   }
-  if (uWet > 0.001 && sky > 0.85 && flag != 3.0) {
-    col *= 1.0 - 0.3 * uWet;
-    if (vNormal.y > 0.5) col += vec3(0.06, 0.07, 0.09) * uWet * uDaylight * vnoise(vWorld.xz * 2.0 + uTime * 0.2);
+  // wet ground after rain: darker, with a faint sheen on open tops
+  float wetE = N.y > 0.5 ? expo : step(0.93, sky) * 0.7;
+  float wet = uWet * wetE * (1.0 - snowAmt) * uGroundFx;
+  if (wet > 0.001 && flag != 3.0) {
+    col *= 1.0 - 0.3 * wet;
+    if (N.y > 0.5) col += vec3(0.06, 0.07, 0.09) * wet * uDaylight * vnoise(vWorld.xz * 2.0 + uTime * 0.2);
   }
   if (flag == 6.0) col = max(col, tex.rgb * 0.92);
   float alpha = tex.a;
@@ -179,8 +297,13 @@ void main() {
   col = col / (1.0 + 0.22 * max(col - 0.62, 0.0)) ;
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(vec3(lum), col, 1.07);
-  float fog = smoothstep(uFogNear, uFogFar, vDist);
-  col = mix(col, uFogColor, fog);
+  // distance: a gentle haze that thickens with distance (warmer toward the sun), then the edge of the loaded world
+  // fades out completely
+  vec3 vdir = normalize(vWorld - cameraPosition);
+  float haze = (1.0 - exp(-vDist * uHaze)) * 0.88;
+  float fog = max(haze, smoothstep(uFogNear, uFogFar, vDist));
+  vec3 fogC = uFogColor + uFogSun * pow(max(0.0, dot(vdir, uHazeDir)), 5.0);
+  col = mix(col, fogC, fog);
   fragColor = vec4(col, alpha);
 }`;
 
@@ -192,6 +315,14 @@ export function makeChunkMaterials(atlasTex) {
     uLeaf: { value: new THREE.Color(1, 1, 1) }, uMinLight: { value: 0.05 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uSunColor: { value: new THREE.Color(0.6, 0.57, 0.52) }, uAmbColor: { value: new THREE.Color(0.5, 0.55, 0.62) },
     uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(1, 0) }, uFlash: { value: 0 }, uCut: { value: 9999 },
+    // haze and fog: colour toward the horizon, extra (warm) haze toward the sun, density
+    uFogSun: { value: new THREE.Color(0, 0, 0) }, uHazeDir: { value: new THREE.Vector3(0, 1, 0) }, uHaze: { value: 0.002 },
+    // the regional snow depth around the player (4 x 4 weather cells: x0, z0, cells across the world, cell size)
+    uSnowField: { value: new Float32Array(16) }, uSnowWin: { value: new THREE.Vector4(0, 0, 16, 128) }, uAltSnowY: { value: 96 },
+    uGroundFx: { value: 1 }, uTintOn: { value: 1 },
+    // sun shadows (shadows.js; off by default)
+    uShadowMap: { value: null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
+    ...cloudUniforms(),
   };
   const mk = (alphaTest, transparent, side) => new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -235,6 +366,7 @@ export class World {
     this.stats = { meshed: 0, meshMs: 0, loaded: 0, faces: 0 };
     this.listeners = [];
     this.maxConcurrent = 6;
+    this.emitVersion = 0;        // counts chunks (re)meshed: particles and glow refresh their emitter lists by it
   }
 
   init(reg, tex, scene) {
@@ -339,9 +471,11 @@ export class World {
       c.height[col] = hgt;
     }
     c.changeCounter++;
-    // remesh this chunk and neighbours that see the change (faces at borders, light within PAD)
+    // remesh this chunk and neighbours that see the change (faces at borders, light within PAD); snow settling or
+    // melting (thin layers, air) changes nothing next door
     const lightChange = T.light[id] !== T.light[old] || T.opaque[id] !== T.opaque[old];
-    const reach = lightChange ? PAD : 1;
+    const thin = (b) => !b || T.shape[b] === 'layer';
+    const reach = lightChange ? PAD : (thin(id) && thin(old) ? 0 : 1);
     const lx = x & 15, lz = z & 15;
     this._markDirty(c, true);
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
@@ -424,6 +558,11 @@ export class World {
       c.tiles = tl ? JSON.parse(tj) : {};
     } catch (e) { c.tiles = {}; }
     for (const key in c.tiles) { const t = c.tiles[key]; if (t.type === 'flower' && t.color) t.rgb = hexToRgb(t.color); }
+    // trailer: the biome of every column
+    const bo = off + VOL * 3 + tl;
+    if (buf.byteLength >= bo + 4 + 256 && dv.getUint8(bo) === 66 && dv.getUint8(bo + 1) === 73 && dv.getUint8(bo + 2) === 79 && dv.getUint8(bo + 3) === 77) {
+      c.biomes = new Uint8Array(buf.slice(bo + 4, bo + 4 + 256));
+    }
     c.version = version;
     c.computeHeights();
     this.stats.loaded++;
@@ -439,7 +578,9 @@ export class World {
   _unload(k, c) {
     for (const m of c.meshes) { this.group.remove(m); m.geometry.dispose(); }
     c.meshes = [];
+    c.emit = null;
     this.chunks.delete(k);
+    this.emitVersion++;
   }
 
   _markDirty(c, urgent) {
@@ -490,6 +631,15 @@ export class World {
         meta.set(n.meta.subarray(src, src + H), dst);
       }
     }
+    // the biomes of the padded window (255 where a neighbour has none)
+    const bio = new Uint8Array(W * W).fill(255);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const n = this.chunks.get((c.cx + dx) + ',' + (c.cz + dz));
+      if (!n || !n.biomes) continue;
+      const ax = dx < 0 ? 16 - PAD : 0, bx = dx > 0 ? PAD : 16;
+      const az = dz < 0 ? 16 - PAD : 0, bz = dz > 0 ? PAD : 16;
+      for (let lx = ax; lx < bx; lx++) for (let lz = az; lz < bz; lz++) bio[(lx + dx * 16 + PAD) * W + lz + dz * 16 + PAD] = n.biomes[(lx << 4) | lz];
+    }
     const tiles = {};
     for (const k in c.tiles) { const t = c.tiles[k]; if (t.type === 'flower' && t.rgb) tiles[k] = t.rgb; }
     c.meshing = true;
@@ -498,8 +648,8 @@ export class World {
     c.jobCounter = c.changeCounter;
     w.idle = false;
     w.job = { c, t0: performance.now() };
-    w.postMessage({ type: 'mesh', key: this.key(c.cx, c.cz), cx: c.cx, cz: c.cz, pad: PAD, ids, meta, tiles, version: c.changeCounter },
-      [ids.buffer, meta.buffer]);
+    w.postMessage({ type: 'mesh', key: this.key(c.cx, c.cz), cx: c.cx, cz: c.cz, pad: PAD, ids, meta, tiles, bio, version: c.changeCounter },
+      [ids.buffer, meta.buffer, bio.buffer]);
   }
 
   _onWorker(w, m) {
@@ -521,6 +671,8 @@ export class World {
     if (!c) { this._schedule(); return; }
     this.stats.meshed++;
     c.light = m.light;
+    c.emit = m.emit || null;
+    this.emitVersion++;
     for (const mesh of c.meshes) { this.group.remove(mesh); mesh.geometry.dispose(); }
     c.meshes = [];
     let faces = 0;

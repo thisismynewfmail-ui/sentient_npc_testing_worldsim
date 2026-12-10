@@ -13,6 +13,7 @@ A world lives in `<data>/saves/<name>/`:
 | `towns/<tid>.json`, `towns/aesthetics.json` | `TownRegistry.save` | buildings with anchors, town state; the beauty network |
 | `economy.json` | `Economy.save` | markets, stores, companies, the price predictor |
 | `growth.json` | `Interact.save` | crops and growing things |
+| `weather.json` | `Weather.save` | the weather grid, snow depth, wet ground and frost per cell, air masses, cyclones, an admin override, the weather's random state (see weather.md) |
 | `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks |
 
 Settings and the profile live in `<data>/settings.json` and `<data>/profile.json`.

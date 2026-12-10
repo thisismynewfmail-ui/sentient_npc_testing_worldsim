@@ -1,18 +1,48 @@
 // Chunk mesher (Web Worker): sky + block light flood fill, smooth lighting with ambient
 // occlusion, and geometry for every block shape. Receives a padded volume (the chunk plus a
 // border of PAD blocks from its neighbours) so light and face culling are seamless.
+// Vertices also carry the biome look of their spot (grass, foliage and water tints blended across biome borders,
+// how strongly the seasons shift them, how snow lies there) and whether the sky reaches them (no snow, wetness or
+// rain look under a roof); and each chunk reports what in it gives off ambient particles or glows (emitters).
 import { T, setup, collisionBoxes, visualBoxes, DIRS } from './shapes.js';
+import { packBiomes, BIOME_STRIDE } from './biomes.js';
+import { EK } from './emitters.js';
 
 const H = 128;
 let FACES = null;     // Uint16Array(n*6): layer per face [bottom, top, north, south, west, east]
 let FRONT = null;     // Int32Array(n): front layer or -1
 let COLOR = null;     // block base colours (for flowers)
 let LEAVESMASK = null;
+let EMIT = null;        // Uint8Array(n): what a block gives off (EK in emitters.js), 0 nothing
+let EVERGREEN = null;   // Uint8Array(n): needle and palm foliage keeps its colour through the seasons
+let COVERS = null;      // Uint8Array(n): blocks that keep rain and snow off what is under them (not thin layers)
+const BIO = packBiomes();
+const BS = BIOME_STRIDE;
+const LEAF_EMITTERS = 40, GLOW_EMITTERS = 64;     // at most per chunk
+const EVERGREEN_LEAVES = ['leaves_pine', 'leaves_spruce', 'leaves_redwood', 'leaves_palm', 'leaves_jungle'];
+
+function buildTables() {
+  const n = T.n;
+  EMIT = new Uint8Array(n); EVERGREEN = new Uint8Array(n); COVERS = new Uint8Array(n);
+  const named = { coffee_cup: EK.cup, stove: EK.kitchen, cooking_range: EK.kitchen, noodle_counter: EK.kitchen, espresso_machine: EK.kitchen,
+    bakery_oven: EK.kitchen, chimney_top: EK.chimney, campfire: EK.campfire, brazier: EK.brazier, leaves_maple: EK.maple,
+    leaves_golden: EK.golden, leaves_autumn: EK.autumn, leaves_blossom: EK.blossom, leaves_oak: EK.deciduous, leaves_birch: EK.deciduous,
+    leaves_dark: EK.deciduous, leaves_acacia: EK.deciduous, leaves_willow: EK.deciduous };
+  for (let i = 0; i < n; i++) {
+    const name = T.name[i];
+    if (named[name]) EMIT[i] = named[name];
+    else if (T.light[i] >= 9 && !T.liquid[i]) EMIT[i] = EK.glow;
+    if (EVERGREEN_LEAVES.includes(name)) EVERGREEN[i] = 1;
+    const sh = T.shape[i];
+    COVERS[i] = ((T.solid[i] && sh !== 'layer' && sh !== 'carpet') || T.liquid[i] || T.leaves[i]) ? 1 : 0;
+  }
+}
 
 self.onmessage = (ev) => {
   const m = ev.data;
   if (m.type === 'init') {
     setup(m.blocks);
+    buildTables();
     FACES = m.faces;
     FRONT = m.front;
     COLOR = m.colors;
@@ -25,6 +55,7 @@ self.onmessage = (ev) => {
       const transfer = [];
       for (const k of ['opaque', 'cutout', 'blend']) if (out[k]) for (const a of Object.values(out[k])) if (a && a.buffer) transfer.push(a.buffer);
       transfer.push(out.light.buffer);
+      if (out.emit) transfer.push(out.emit.buffer);
       self.postMessage(out, transfer);
     } catch (e) {
       self.postMessage({ type: 'error', key: m.key, error: String(e && e.stack || e) });
@@ -54,19 +85,25 @@ class Builder {
     const ni = new Uint32Array(c * 1.5); ni.set(this.idx); this.idx = ni;
     this.cap = c;
   }
-  // corners: 4 x [x,y,z] in 1/16 units relative to the chunk; uvs 4 x [u,v] in pixels
-  quad(cs, uvs, nx, ny, nz, layer, tint, flag, lights, flip) {
+  // corners: 4 x [x,y,z] in 1/16 units relative to the chunk; uvs 4 x [u,v] in pixels.  tint: [r,g,b(,a)] for the
+  // whole quad or 4 x [r,g,b] per corner; lights: per corner [sky, block, ao | exposure << 2, snow byte];
+  // season: per corner (or one) seasonal response 0..100, kept in the normal's 4th byte
+  quad(cs, uvs, nx, ny, nz, layer, tint, flag, lights, flip, season) {
     if (this.n + 4 > this.cap) this.grow();
     const b = this.n;
+    const per = Array.isArray(tint[0]);
+    const sv = season === undefined ? 0 : season;
     for (let k = 0; k < 4; k++) {
       const i = b + k;
       this.pos[i * 3] = cs[k][0]; this.pos[i * 3 + 1] = cs[k][1]; this.pos[i * 3 + 2] = cs[k][2];
       this.nor[i * 4] = nx; this.nor[i * 4 + 1] = ny; this.nor[i * 4 + 2] = nz;
+      this.nor[i * 4 + 3] = typeof sv === 'number' ? sv : sv[k];
       this.uv[i * 2] = uvs[k][0]; this.uv[i * 2 + 1] = uvs[k][1];
       this.layer[i] = layer;
-      this.tint[i * 4] = tint[0]; this.tint[i * 4 + 1] = tint[1]; this.tint[i * 4 + 2] = tint[2]; this.tint[i * 4 + 3] = flag;
+      const t = per ? tint[k] : tint;
+      this.tint[i * 4] = t[0]; this.tint[i * 4 + 1] = t[1]; this.tint[i * 4 + 2] = t[2]; this.tint[i * 4 + 3] = flag;
       const L = lights[k];
-      this.light[i * 4] = L[0]; this.light[i * 4 + 1] = L[1]; this.light[i * 4 + 2] = L[2];
+      this.light[i * 4] = L[0]; this.light[i * 4 + 1] = L[1]; this.light[i * 4 + 2] = L[2]; this.light[i * 4 + 3] = L[3] || 0;
     }
     this.n += 4;
     const ii = this.ni;
@@ -139,6 +176,16 @@ function meshChunk(m) {
     if (id && T.light[id]) { blk[i] = T.light[id]; q[qt++] = i; }
   }
   flood(blk, q, 0, qt);
+
+  // ---- where the sky reaches: per padded column the height above the highest block that keeps rain and snow off
+  // (solid blocks except thin layers, liquids, leaves).  A face is open to the sky when nothing covers its column above it.
+  const cov = new Uint8Array(W * W);
+  for (let x = 0; x < W; x++) for (let z = 0; z < W; z++) {
+    const base = (x * W + z) * H;
+    for (let y = H - 1; y >= 0; y--) { const id = ids[base + y]; if (id && COVERS[id]) { cov[x * W + z] = y + 1; break; } }
+  }
+  const look = biomeTables(m.bio, P, W);
+  const LC = look.corner, LK = look.col;
 
   function flood(L, q, qh, qt) {
     const cap = q.length;
@@ -220,14 +267,38 @@ function meshChunk(m) {
     return L;
   }
 
-  function tintOf(id, f, wx, wy, wz, li) {
+  // what the shader does with a face (aTint.w): 0 plain, 1 grass top, 2 tinted foliage, 3 water, 4 tinted plant,
+  // 5 flower (rgb = its colour), 6 glowing, 7 crop, 8 grass side (the green fringe takes the grass tint), 9 leaves
+  // with their own colour (sway and snow caps, no tint), 10 a plant with its own colour (sways, no tint)
+  function flagOf(id, f) {
     const tt = T.tint[id];
-    if (tt === 1) return f === 1 ? [255, 255, 255, 1] : [255, 255, 255, 0];
-    if (tt === 2) return [255, 255, 255, 2];
-    if (tt === 3) return [255, 255, 255, 3];
-    if (T.light[id] >= 10) return [255, 255, 255, 6];
-    return [255, 255, 255, 0];
+    if (tt === 1) return f === 1 ? 1 : (f >= 2 ? 8 : 0);
+    if (tt === 2) return 2;
+    if (tt === 3) return 3;
+    if (T.leaves[id]) return 9;
+    if (T.light[id] >= 10) return 6;
+    return 0;
   }
+  function tintOf(id, f) { return [128, 128, 128, flagOf(id, f)]; }
+
+  // what gives off particles or glows: leaves only where they hang over open air (they fall from there), lamps
+  // only where some side of them can be seen; both thinned out evenly to a few dozen per chunk
+  const emit = [], leafC = [], glowC = [];
+  function addEmitter(k, id, x, y, z, lx, lz) {
+    if (k >= EK.maple && k <= EK.deciduous) { if (getId(x, y - 1, z) === 0) leafC.push(lx, y, lz, k, id); return; }
+    if (k === EK.glow) {
+      if (opq[getId(x + 1, y, z)] && opq[getId(x - 1, y, z)] && opq[getId(x, y + 1, z)] && opq[getId(x, y - 1, z)]
+        && opq[getId(x, y, z + 1)] && opq[getId(x, y, z - 1)]) return;
+      glowC.push(lx, y, lz, k, id);
+      return;
+    }
+    emit.push(lx, y, lz, k, id);
+  }
+  const thin = (src, max) => {
+    const n = src.length / 5;
+    if (n <= max) { for (const v of src) emit.push(v); return; }
+    for (let j = 0; j < max; j++) { const i = Math.floor((j + 0.5) * n / max) * 5; for (let k = 0; k < 5; k++) emit.push(src[i + k]); }
+  };
 
   const x0 = P, x1 = P + 16;
   for (let x = x0; x < x1; x++) for (let z = x0; z < x1; z++) {
@@ -239,6 +310,7 @@ function meshChunk(m) {
       const sh = T.shape[id];
       const mt = meta[base + y];
       if (sh === 'none') continue;
+      if (EMIT[id]) addEmitter(EMIT[id], id, x, y, z, lx, lz);
       if (sh === 'cube' || sh === 'station') {
         cube(id, mt, x, y, z, lx, lz);
       } else if (sh === 'liquid') {
@@ -322,7 +394,23 @@ function meshChunk(m) {
       uvs.push(uvFor(f, px, py, pz));
     }
     const flip = (lights[0][2] + lights[2][2]) < (lights[1][2] + lights[3][2]);
-    b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], faceLayer(id, mt, f), tintOf(id, f), tintOf(id, f)[3], lights, flip);
+    const flag = flagOf(id, f);
+    const tints = [], seas = [];
+    for (let k = 0; k < 4; k++) {
+      const c = corners[k];
+      const o = ((lx + c[0]) * 17 + (lz + c[2])) * BS;
+      tints.push(tintFor(LC, o, flag));
+      seas.push(seasonFor(LC, o, flag, id));
+      // exposure: a top face is as open as the columns round its corner are; side faces go by their own column
+      let e;
+      if (f === 1) {
+        const X = x + c[0], Z = z + c[2], top = y + 1;
+        e = ((cov[(X - 1) * W + Z - 1] <= top) + (cov[X * W + Z - 1] <= top) + (cov[(X - 1) * W + Z] <= top) + (cov[X * W + Z] <= top)) / 4;
+      } else e = f === 0 ? 0 : (cov[x * W + z] <= y + 1 ? 1 : 0);
+      const L = lights[k];
+      lights[k] = [L[0], L[1], L[2] | (Math.round(e * 63) << 2), snowByte(LC, o)];
+    }
+    b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], faceLayer(id, mt, f), tints, flag, lights, flip, seas);
   }
 
   function rotUV(uvs, id, mt, f) {
@@ -358,6 +446,7 @@ function meshChunk(m) {
   function boxes(id, mt, x, y, z, lx, lz, list) {
     const b = pick(id);
     const own = lightAt(x, y, z);
+    const colO = (lx * 16 + lz) * BS;
     const isDoor = T.shape[id] === 'door';
     for (const bb of list) {
       const [ax, ay, az, bx, by, bz] = bb;
@@ -371,7 +460,8 @@ function meshChunk(m) {
           if (nid && opq[nid] && !(f === 1 && by > 1)) continue;
         }
         const L = onB ? lightAt(x + d.n[0], y + d.n[1], z + d.n[2]) : own;
-        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3];
+        const e = f === 0 ? 0 : (cov[x * W + z] <= y + 1 ? 1 : 0);
+        const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | (e * 63 << 2), snowByte(LK, colO)];
         const corners = FACE_CORNERS[f];
         const cs = [], uvs = [], lights = [];
         for (let k = 0; k < 4; k++) {
@@ -392,7 +482,9 @@ function meshChunk(m) {
           if (ov.front && FRONT[id] >= 0 && f === [2, 5, 3, 4][mt & 3]) { layer = FRONT[id]; tint = [255, 255, 255, 6]; }
         }
         else if (T.shape[id] === 'lamp_post') tint = [255, 255, 255, 0];
-        b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], layer, tint, tint[3], lights, false);
+        const fl = tint[3];
+        b.quad(cs, rotUV(uvs, id, mt, f), d.n[0], d.n[1], d.n[2], layer, fl === 5 || fl === 6 ? tint : tintFor(LK, colO, fl), fl, lights, false,
+          seasonFor(LK, colO, fl, id));
       }
     }
   }
@@ -408,9 +500,10 @@ function meshChunk(m) {
   function cross(id, mt, x, y, z, lx, lz) {
     const b = bCut;
     const L = lightAt(x, y, z);
-    const li = [L[0] * 16, L[1] * 16, 3];
+    const colO = (lx * 16 + lz) * BS;
+    const li = [L[0] * 16, L[1] * 16, 3 | ((cov[x * W + z] <= y + 1 ? 63 : 0) << 2), snowByte(LK, colO)];
     const layer = FACES[id * 6 + 2];
-    let tint = [255, 255, 255, 4];
+    let tint = [255, 255, 255, T.tint[id] === 1 || T.tint[id] === 2 ? 4 : 10];
     const name = T.name[id];
     let hgt = 1;
     if (T.shape[id] === 'crop') { hgt = 0.3 + 0.7 * ((mt & 7) / 7); tint = [255, 255, 255, 7]; }
@@ -422,6 +515,9 @@ function meshChunk(m) {
     }
     if (T.tint[id] === 1) tint = [255, 255, 255, 4];
     if (T.light[id] >= 8) tint = [255, 255, 255, 6];
+    const fl = tint[3];
+    const sea = seasonFor(LK, colO, fl, id);
+    if (fl === 4 || fl === 7) { const g = tintFor(LK, colO, fl); tint = [g[0], g[1], g[2], fl]; }
     const Y0 = y * 16, Y1 = Math.round((y + hgt) * 16);
     const quads = T.shape[id] === 'crop'
       ? [[[4, 0], [4, 16]], [[12, 0], [12, 16]], [[0, 4], [16, 4]], [[0, 12], [16, 12]]].map(([a, bq]) => [a, bq])
@@ -435,8 +531,8 @@ function meshChunk(m) {
       const vTop = Math.round((1 - hgt) * 16);
       const uvs = [[0, 16], [16, 16], [16, vTop], [0, vTop]];
       const nx = Math.sign(bz - az), nz = -Math.sign(bx - ax);
-      b.quad(cs, uvs, nx, 0, nz, layer, tint, tint[3], [li, li, li, li], false);
-      b.quad([cs[1], cs[0], cs[3], cs[2]], [uvs[1], uvs[0], uvs[3], uvs[2]], -nx, 0, -nz, layer, tint, tint[3], [li, li, li, li], false);
+      b.quad(cs, uvs, nx, 0, nz, layer, tint, tint[3], [li, li, li, li], false, sea);
+      b.quad([cs[1], cs[0], cs[3], cs[2]], [uvs[1], uvs[0], uvs[3], uvs[2]], -nx, 0, -nz, layer, tint, tint[3], [li, li, li, li], false, sea);
     }
   }
 
@@ -464,7 +560,10 @@ function meshChunk(m) {
     const above = getId(x, y + 1, z);
     const full = above === id;
     const h = full ? 1 : (lvl === 0 ? 14 / 16 : Math.max(2 / 16, (14 - lvl * 1.6) / 16));
-    const tint = T.tint[id] === 3 ? [255, 255, 255, 3] : [255, 255, 255, 6];
+    const colO = (lx * 16 + lz) * BS;
+    let tint = [255, 255, 255, 6];
+    if (T.tint[id] === 3) { const wt = tintFor(LK, colO, 3); tint = [wt[0], wt[1], wt[2], 3]; }
+    const sb = snowByte(LK, colO);
     for (let f = 0; f < 6; f++) {
       const d = FD[f];
       const nid = getId(x + d.n[0], y + d.n[1], z + d.n[2]);
@@ -472,7 +571,7 @@ function meshChunk(m) {
       else if (nid === id || opq[nid]) continue;
       const L = lightAt(x + d.n[0], y + d.n[1], z + d.n[2]);
       const own = lightAt(x, y, z);
-      const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3];
+      const li = [Math.max(L[0], own[0]) * 16, Math.max(L[1], own[1]) * 16, 3 | ((f === 1 && cov[x * W + z] <= y + 1 ? 63 : 0) << 2), sb];
       const corners = FACE_CORNERS[f];
       const cs = [], uvs = [];
       for (let k = 0; k < 4; k++) {
@@ -495,7 +594,67 @@ function meshChunk(m) {
     const src = ((lx + P) * W + (lz + P)) * H, dst = ((lx << 4) | lz) * H;
     for (let y = 0; y < H; y++) light[dst + y] = (sky[src + y] << 4) | blk[src + y];
   }
-  return { type: 'mesh', key: m.key, cx: m.cx, cz: m.cz, version: m.version, opaque: bOpaque.result(), cutout: bCut.result(), blend: bBlend.result(), light };
+  thin(leafC, LEAF_EMITTERS);
+  thin(glowC, GLOW_EMITTERS);
+  return { type: 'mesh', key: m.key, cx: m.cx, cz: m.cz, version: m.version, opaque: bOpaque.result(), cutout: bCut.result(), blend: bBlend.result(), light,
+    emit: new Int16Array(emit) };
+}
+
+// ----------------------------------------------------------------------------- biome look
+// The biome values (biomes.js) of every corner (17 x 17) and column (16 x 16) of the chunk, blended over an 8 x 8
+// box of columns so tints, seasons and snow fade smoothly across biome borders.  bio: the padded window's biome
+// ids (255 where unknown: the nearest column of the chunk itself stands in).
+function biomeTables(bio, P, W) {
+  const S = BS, R = 4, W1 = W + 1;
+  const id = new Uint8Array(W * W);
+  for (let x = 0; x < W; x++) for (let z = 0; z < W; z++) {
+    let v = bio ? bio[x * W + z] : 4;
+    if (v === 255 && bio) {
+      const cx = Math.min(P + 15, Math.max(P, x)), cz = Math.min(P + 15, Math.max(P, z));
+      v = bio[cx * W + cz];
+    }
+    id[x * W + z] = v === 255 ? 4 : v;
+  }
+  // summed-area table of every value over the window
+  const sat = new Float32Array(W1 * W1 * S);
+  for (let x = 0; x < W; x++) for (let z = 0; z < W; z++) {
+    const o = id[x * W + z] * S;
+    const i = ((x + 1) * W1 + z + 1) * S, a = (x * W1 + z + 1) * S, b = ((x + 1) * W1 + z) * S, c = (x * W1 + z) * S;
+    for (let k = 0; k < S; k++) sat[i + k] = BIO[o + k] + sat[a + k] + sat[b + k] - sat[c + k];
+  }
+  const corner = new Float32Array(17 * 17 * S), col = new Float32Array(16 * 16 * S);
+  const n = 4 * R * R;
+  for (let cx = 0; cx <= 16; cx++) for (let cz = 0; cz <= 16; cz++) {
+    const x0 = P + cx - R, z0 = P + cz - R, x1 = P + cx + R, z1 = P + cz + R;
+    const A = (x1 * W1 + z1) * S, B = (x0 * W1 + z1) * S, C = (x1 * W1 + z0) * S, D = (x0 * W1 + z0) * S, o = (cx * 17 + cz) * S;
+    for (let k = 0; k < S; k++) corner[o + k] = (sat[A + k] - sat[B + k] - sat[C + k] + sat[D + k]) / n;
+  }
+  for (let lx = 0; lx < 16; lx++) for (let lz = 0; lz < 16; lz++) {
+    const o = (lx * 16 + lz) * S, a = (lx * 17 + lz) * S, b = ((lx + 1) * 17 + lz) * S, c = (lx * 17 + lz + 1) * S, d = ((lx + 1) * 17 + lz + 1) * S;
+    for (let k = 0; k < S; k++) col[o + k] = (corner[a + k] + corner[b + k] + corner[c + k] + corner[d + k]) * 0.25;
+  }
+  return { corner, col };
+}
+
+// rgb tint multiplier (1.0 = 128) of a face with this flag at table offset o: grass for grass, plants and crops,
+// foliage for leaves, water for water
+function tintFor(tab, o, flag) {
+  let k = -1;
+  if (flag === 1 || flag === 4 || flag === 7 || flag === 8) k = 0;
+  else if (flag === 2) k = 3;
+  else if (flag === 3) k = 6;
+  if (k < 0) return [128, 128, 128];
+  return [Math.min(255, Math.round(tab[o + k] * 128)), Math.min(255, Math.round(tab[o + k + 1] * 128)), Math.min(255, Math.round(tab[o + k + 2] * 128))];
+}
+// how strongly the seasons recolour it (0..100): needles and palms hardly at all
+function seasonFor(tab, o, flag, id) {
+  if (flag === 1 || flag === 4 || flag === 7 || flag === 8) return Math.round(tab[o + 9] * 100);
+  if (flag === 2) return Math.round(tab[o + 10] * (EVERGREEN[id] ? 25 : 100));
+  return 0;
+}
+// snow factor (5 bits, /16), lasting snow (2 bits, /3) and lasting snow up high (1 bit)
+function snowByte(tab, o) {
+  return Math.min(31, Math.round(tab[o + 11] * 16)) | (Math.round(Math.min(1, tab[o + 12]) * 3) << 5) | (tab[o + 13] >= 0.5 ? 128 : 0);
 }
 
 // corners per face: [x, y, z, su, sv] with su/sv = sign along the face's u/v axis for AO sampling

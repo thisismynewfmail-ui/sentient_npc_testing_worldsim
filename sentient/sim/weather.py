@@ -1,4 +1,5 @@
-"""Dynamic weather: air masses, fronts, wind, humidity, clouds, rain, storms and blizzards.
+"""Dynamic weather: air masses, fronts, wind, humidity, clouds, rain, storms and blizzards, and what they leave
+on the ground (snow, wet surfaces, ice).
 
 A coarse grid (cells of 128 blocks) carries temperature, humidity, pressure,
 cloud cover, precipitation and wind.  Air masses (warm-moist maritime, cold-
@@ -8,21 +9,132 @@ Fronts form where the temperature gradient between neighbouring cells is
 steep; lifting along fronts, mountains (orographic) and afternoon heating
 (convection) condense humidity into cloud and precipitation.  Cyclones are
 low-pressure vortices that strengthen wind and rain; when it is cold they
-become blizzards.  Snow accumulates block by block in loaded chunks near the
-player while it snows and melts again when it warms up.
+become blizzards.
+
+The same grid keeps what the weather leaves behind: a regional snow depth (in snow layers, eighths of a block)
+that grows while it snows - faster the colder it is - and shrinks while it is warm (faster in sun and rain), how
+wet the ground is, and how long it has been freezing (frost, which turns still water to ice).  Snow is laid in
+the loaded chunks from that depth, column by column, by a fixed threshold per column (smooth patches of 8 blocks
+with a little jitter): as the depth grows more columns pass their threshold, so the cover spreads evenly over
+the land and then deepens; as it shrinks the snow goes the same way.  Snow lies only on the topmost block of a
+column (where the sky reaches: never inside a building), as a thin layer on leaves, never in hot lands, and
+deeper in cold ones and up high.  The browser draws the same cover with the same thresholds (world.js
+snowThreshold), so the white on the ground and the snow blocks go together.  Everything is saved in
+weather.json and restored exactly.
 """
 import math
+import os
 import random
+import time
+from collections import deque
 
 from ..core.rng import hash64, clamp
+from ..persist import writer
 from ..world import blocks as B
+from ..world.chunk import H
 from ..world.worldmap import BIOMES, SEA
 
 CELL = 128
 SNOW = B.bid("snow_layer")
 ICE = B.bid("ice")
 WATER = B.bid("water")
+STONE = B.bid("stone")
 SEASON_TEMP = [(0.0, 3.0), (8.0, 4.0), (-1.0, 3.0), (-12.0, 4.0)]  # (offset, north-south amplitude extra) spring..winter
+SAVE_VERSION = 2
+WEATHER_ICE = 1          # meta of ice the weather made (it thaws again); generated and placed ice has meta 0
+
+# -- how snow lies, per biome: (snow factor, deepest snow meta).  The factor scales the regional depth: 0 means it
+# never lies there (hot lands), more than 1 means it piles up faster and stays longer (cold lands).  Mirrored in
+# the browser (world.js BIOME_LOOK) - keep the two in step.
+SNOW_LOOK = {
+    "desert": (0.0, 0), "savanna": (0.0, 0), "jungle": (0.0, 0), "badlands": (0.0, 0), "tropical_beach": (0.0, 0),
+    "bamboo_forest": (0.0, 0), "volcanic": (0.15, 1), "beach": (0.6, 2), "wasteland": (0.6, 2), "swamp": (0.8, 3),
+    "ocean": (0.8, 2), "deep_ocean": (0.8, 2), "river": (1.0, 3), "plains": (1.0, 3), "meadow": (1.0, 3),
+    "forest": (1.0, 3), "birch_forest": (1.0, 3), "dark_forest": (0.9, 3), "autumn_forest": (1.0, 3),
+    "cherry_grove": (0.95, 3), "highlands": (1.1, 3), "taiga": (1.3, 4), "giant_taiga": (1.2, 4),
+    "alpine_meadow": (1.3, 4), "mountains": (1.3, 4), "snowy_taiga": (1.5, 4), "tundra": (1.5, 4), "snowy_peaks": (1.5, 4),
+}
+SNOW_F = [SNOW_LOOK.get(b, (1.0, 3))[0] for b in BIOMES] + [1.0] * (256 - len(BIOMES))
+SNOW_MAX = [SNOW_LOOK.get(b, (1.0, 3))[1] for b in BIOMES] + [3] * (256 - len(BIOMES))
+# how readily still water freezes (oceans hardly, hot lands never)
+ICE_F = [0.0 if SNOW_F[i] == 0.0 else (0.3 if i < len(BIOMES) and BIOMES[i] in ("ocean", "deep_ocean") else 1.0)
+         for i in range(256)]
+_BID = {b: i for i, b in enumerate(BIOMES)}
+# snow the world generators lay that never melts: the snowy lands, and high ground in some others (version 1 laid a
+# hairline on the tundra and up high, version 2 a full layer)
+PERM_ALWAYS = {2: {"snowy_taiga": 1, "tundra": 1, "snowy_peaks": 2}, 1: {"tundra": 0, "snowy_peaks": 1}}
+PERM_HIGH = {2: (96, ("alpine_meadow", "mountains", "taiga", "giant_taiga"), 1), 1: (86, ("taiga", "mountains"), 0)}
+
+# -- what snow can lie on (the top block of a column).  1: a full flat top (ground, roofs, rock), 2: leaves (a thin
+# layer only), 3: still water (freezes), 4: ice the weather made (thaws).  Stairs, slabs, fences, plants on them and
+# everything else that is not flat on top hold no snow.
+_SUPPORT = [0] * B.NUM_BLOCKS
+for _b in B.BLOCKS:
+    _i, _sh = _b["id"], _b["shape"]
+    if _i in (0, SNOW, ICE) or _b["name"] in ("lava", "cactus", "farmland"):
+        continue
+    if B.IS_LEAVES[_i]:
+        _SUPPORT[_i] = 2
+    elif _i == WATER:
+        _SUPPORT[_i] = 3
+    elif _sh in ("cube", "station", "counter_cube") and _b["solid"]:
+        _SUPPORT[_i] = 1
+    elif _sh == "farmland" and _b["name"] == "path":
+        _SUPPORT[_i] = 1
+# wild ground cover the snow buries (and gives back when it melts); grass_tip is the upper half of tall grass
+_COVER = set()
+for _n in ("tall_grass", "fern", "grass_tip", "dead_bush", "flower", "leaf_litter", "moss_carpet", "pebbles"):
+    if _n in B.BY_NAME:
+        _COVER.add(B.bid(_n))
+GRASS_TIP = B.BY_NAME["grass_tip"]["id"] if "grass_tip" in B.BY_NAME else -1
+# a roof keeps the rain off: anything opaque, and solid flat blocks that let light through (glass, slabs, stairs)
+ROOF = [bool(b["opaque"] or (b["solid"] and b["shape"] in ("cube", "slab", "stairs", "station"))) and not B.IS_LEAVES[b["id"]]
+        for b in B.BLOCKS]
+
+SYNC_BUDGET = 0.003      # seconds of game-thread time per tick for laying and melting snow
+SYNC_EDITS = 260         # block changes per tick (soft: a chunk is always finished)
+SYNC_EVERY = (60, 140, 300)    # a chunk is brought up to date at most every this many ticks: within 2 chunks of the
+                               # player, within 5, farther (each update re-meshes the chunk in the browser)
+
+
+# -- the per-column snow threshold: the same integer hash and value noise run in the browser (world.js), so the
+# white on the ground and the snow blocks agree column for column
+def _h32(x, z, s):
+    h = (x * 374761393 + z * 668265263 + s * 2246822519) & 0xffffffff
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xffffffff
+    return h ^ (h >> 16)
+
+
+def _u01(h):
+    return (h & 0xffffff) / 16777216.0
+
+
+def _vnoise8(x, z, s):
+    """Value noise on a lattice of 8 blocks, at integer column (x, z): smooth patches."""
+    gx, gz = x >> 3, z >> 3
+    fx, fz = (x & 7) / 8.0, (z & 7) / 8.0
+    u = fx * fx * (3.0 - 2.0 * fx)
+    v = fz * fz * (3.0 - 2.0 * fz)
+    a, b = _u01(_h32(gx, gz, s)), _u01(_h32(gx + 1, gz, s))
+    c, d = _u01(_h32(gx, gz + 1, s)), _u01(_h32(gx + 1, gz + 1, s))
+    ab = a + (b - a) * u
+    cd = c + (d - c) * u
+    return ab + (cd - ab) * v
+
+
+def snow_threshold(x, z):
+    """Snow depth (layers) at which column (x, z) gets its first layer: 0.15 .. 1.0."""
+    return 0.15 + 0.7 * _vnoise8(x, z, 1) + 0.15 * _u01(_h32(x, z, 2))
+
+
+def ice_threshold(x, z):
+    """Frost at which still water in column (x, z) freezes: 0.5 .. 1.9."""
+    return 0.5 + 1.2 * _vnoise8(x, z, 3) + 0.2 * _u01(_h32(x, z, 4))
+
+
+def altitude_factor(y):
+    """Snow lies deeper and longer up high."""
+    return 1.0 + clamp((y - 80) / 30.0) * 0.5
 
 
 class AirMass:
@@ -31,6 +143,15 @@ class AirMass:
     def __init__(self, x, z, r, dt, dh, kind, life):
         self.x, self.z, self.r, self.dt, self.dh, self.kind, self.age, self.life = x, z, r, dt, dh, kind, 0.0, life
 
+    def to_json(self):
+        return [self.x, self.z, self.r, self.dt, self.dh, self.kind, self.age, self.life]
+
+    @classmethod
+    def from_json(cls, d):
+        m = cls(d[0], d[1], d[2], d[3], d[4], d[5], d[7])
+        m.age = d[6]
+        return m
+
 
 class Cyclone:
     __slots__ = ("x", "z", "r", "strength", "vx", "vz", "age", "life")
@@ -38,12 +159,22 @@ class Cyclone:
     def __init__(self, x, z, r, strength, vx, vz, life):
         self.x, self.z, self.r, self.strength, self.vx, self.vz, self.age, self.life = x, z, r, strength, vx, vz, 0.0, life
 
+    def to_json(self):
+        return [self.x, self.z, self.r, self.strength, self.vx, self.vz, self.age, self.life]
+
+    @classmethod
+    def from_json(cls, d):
+        c = cls(d[0], d[1], d[2], d[3], d[4], d[5], d[7])
+        c.age = d[6]
+        return c
+
 
 class Weather:
     def __init__(self, session):
         self.s = session
         wm = session.wm
         self.size = wm.size
+        self.gen = int(getattr(wm, "version", 1) or 1)
         self.G = max(8, self.size // CELL)
         self.rng = random.Random(hash64(session.seed, "weather"))
         G = self.G
@@ -70,14 +201,26 @@ class Weather:
         self.press = [1013.0] * (G * G)
         self.wind = [(0.0, 0.0)] * (G * G)
         self.front = [0.0] * (G * G)
+        # what the weather leaves on the ground
+        self.snow = [0.0] * (G * G)       # snow depth, layers (eighths of a block)
+        self.wet = [0.0] * (G * G)        # how wet the ground is, 0..1
+        self.frost = [0.0] * (G * G)      # how long and hard it has been freezing (ice on still water)
         self.masses = []
         self.cyclones = []
         self.timer = 0.0
         self.lightning = []
         self.snow_timer = 0.0
-        self.override = None          # admin forced weather {"kind": "clear"/"rain"/"storm"/"snow"/"blizzard", "until": t}
+        self.override = None          # admin forced weather {"kind": "clear"/"rain"/"storm"/"snow"/"blizzard"/"fog"/"overcast", "until": t}
+        # laying snow in the loaded chunks
+        self._queue = deque()
+        self._queue_t = -1e9
+        self._pcc = (0, 0)
+        self._synced = {}             # chunk key -> (signature, when)
+        self._thr = {}                # chunk key -> (snow thresholds, ice thresholds) per column
+        self.stats = {"edits": 0, "chunks": 0, "ms": 0.0}
         self._spawn_initial()
         self.update(0.0)
+        self._spin_up()
 
     # ------------------------------------------------------------------
     def _spawn_initial(self):
@@ -85,6 +228,15 @@ class Weather:
             self._spawn_mass()
         for _ in range(2):
             self._spawn_cyclone()
+
+    def _spin_up(self):
+        """A new world (or one saved before the weather kept its ground state) starts with the snow and ice its
+        climate has been building: cold lands are already white."""
+        for i in range(self.G * self.G):
+            t = self.temp[i]
+            if t < -1.0:
+                self.snow[i] = min(3.0, (-1.0 - t) * 0.4)
+                self.frost[i] = min(3.0, (-1.0 - t) * 0.3)
 
     def _spawn_mass(self):
         r = self.rng
@@ -122,10 +274,7 @@ class Weather:
             gdt = self.timer * self.s.clock.scale
             self.timer = 0.0
             self.update(gdt)
-        self.snow_timer += dt
-        if self.snow_timer >= 0.5:
-            self._accumulate(self.snow_timer)
-            self.snow_timer = 0.0
+        self._lay_snow()
         if self.lightning:
             self.lightning = [l for l in self.lightning if self.s.clock.t - l[3] < 2.0]
 
@@ -229,11 +378,20 @@ class Weather:
                 if kind == "clear":
                     self.cloud[i] *= 0.2
                     self.precip[i] = 0.0
+                elif kind == "overcast":
+                    self.cloud[i] = max(self.cloud[i], 0.92)
+                    self.precip[i] = min(self.precip[i], 0.1)
+                elif kind == "fog":
+                    self.cloud[i] = min(max(self.cloud[i], 0.5), 0.7)
+                    self.precip[i] = 0.0
+                    self.hum[i] = max(self.hum[i], 0.97)
                 elif kind in ("rain", "snow"):
                     self.cloud[i] = max(self.cloud[i], 0.85)
                     self.precip[i] = max(self.precip[i], 0.55)
                     if kind == "snow":
                         self.temp[i] = min(self.temp[i], -3.0)
+                    else:
+                        self.temp[i] = max(self.temp[i], 4.0)
                 elif kind in ("storm", "blizzard"):
                     self.cloud[i] = 1.0
                     self.precip[i] = 1.0
@@ -241,6 +399,10 @@ class Weather:
                     self.wind[i] = (wu * 2.5 + 8, wv * 2.5)
                     if kind == "blizzard":
                         self.temp[i] = min(self.temp[i], -9.0)
+                    else:
+                        self.temp[i] = max(self.temp[i], 8.0)
+        if gdt > 0:
+            self._ground(gdt)
         # lightning in strong warm storms near the player
         px, py, pz = self.s.player.pos
         st = self.sample(px, pz)
@@ -252,7 +414,64 @@ class Weather:
             if hasattr(self.s, "npcs"):
                 self.s.npcs.hear_noise((lx, py + 30, lz), 1.0, "thunder", None)
 
+    def _ground(self, gdt):
+        """Snow depth, wetness and frost of every cell over gdt game seconds (one game hour is 50 s)."""
+        gh = gdt / 50.0
+        clock = self.s.clock
+        sun = max(0.0, clock.sun()[0])
+        for i in range(self.G * self.G):
+            t, p = self.temp[i], self.precip[i]
+            falling = p > 0.18
+            snowing = falling and t < 0.5
+            sleet = falling and 0.5 <= t < 2.0
+            raining = falling and t >= 2.0
+            sunny = sun * (1.0 - self.cloud[i])
+            d = self.snow[i]
+            acc = 0.0
+            if snowing:
+                acc = p * 1.8 * clamp((1.0 - t) / 2.0, 0.3, 1.0)       # dry cold snow piles up fastest
+            elif sleet:
+                acc = p * 0.3
+            melt = 0.0
+            if t > 0.3 and d > 0.0:
+                melt = (0.18 + 0.11 * (t - 0.3)) * (1.0 + 0.8 * sunny) * (1.0 + (1.5 * p if (raining or sleet) else 0.0))
+            nd = clamp(d + (acc - melt) * gh, 0.0, 8.0)
+            melted = max(0.0, d - nd) if melt > 0 else 0.0
+            self.snow[i] = nd
+            # wet ground: rain and melting snow wet it; sun, warmth and wind dry it (slowly when freezing)
+            w = self.wet[i]
+            if raining:
+                w += p * 1.5 * gh
+            elif sleet:
+                w += p * 0.8 * gh
+            w += melted * 0.25
+            if not (raining or sleet):
+                speed = math.hypot(*self.wind[i])
+                dry = (0.05 + 0.02 * max(0.0, t) + 0.25 * sunny + 0.01 * speed) * gh
+                w -= dry * (0.3 if t < 0 else 1.0)
+            self.wet[i] = clamp(w)
+            # frost: degree-hours below freezing, thawing above
+            f = self.frost[i]
+            if t < -1.0:
+                f += (-1.0 - t) * 0.08 * gh
+            elif t > 0.5:
+                f -= ((t - 0.5) * 0.15 + 0.02) * gh
+            self.frost[i] = clamp(f, 0.0, 3.0)
+
     # ------------------------------------------------------------------
+    def _field(self, arr, x, z):
+        """Bilinear value of a cell field at (x, z), sampled exactly as sample() does."""
+        G = self.G
+        fx = clamp(x / CELL - 0.5, 0, G - 1.001)
+        fz = clamp(z / CELL - 0.5, 0, G - 1.001)
+        ix, iz = int(fx), int(fz)
+        tx, tz = fx - ix, fz - iz
+        a = arr[iz * G + ix]
+        b_ = arr[iz * G + min(G - 1, ix + 1)]
+        c = arr[min(G - 1, iz + 1) * G + ix]
+        d = arr[min(G - 1, iz + 1) * G + min(G - 1, ix + 1)]
+        return (a * (1 - tx) + b_ * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz
+
     def sample(self, x, z):
         G = self.G
         fx = clamp(x / CELL - 0.5, 0, G - 1.001)
@@ -283,6 +502,16 @@ class Weather:
     def state(self, pos):
         st = self.sample(pos[0], pos[2])
         st["label"] = self.describe(st)
+        # the ground: snow depth (layers) and wetness here, and the snow depth of the 4 x 4 cells around (for the
+        # browser's snow cover, which uses the same per-column thresholds as the snow blocks)
+        st["snow"] = round(self._field(self.snow, pos[0], pos[2]), 3)
+        st["wet"] = round(self._field(self.wet, pos[0], pos[2]), 3)
+        G = self.G
+        ix = int(clamp(pos[0] / CELL - 0.5, 0, G - 1.001))
+        iz = int(clamp(pos[2] / CELL - 0.5, 0, G - 1.001))
+        gx0, gz0 = max(0, min(G - 4, ix - 1)), max(0, min(G - 4, iz - 1))
+        st["snowf"] = {"x0": gx0, "z0": gz0, "G": G, "cell": CELL, "gen": self.gen,
+                       "v": [round(self.snow[(gz0 + j) * G + gx0 + i], 3) for j in range(4) for i in range(4)]}
         return st
 
     def describe(self, st):
@@ -311,55 +540,244 @@ class Weather:
         w = self.s.world
         for yy in range(y + 2, min(127, y + 24)):
             v = w.get(x, yy, z)
-            if v and B.OPAQUE[v]:
+            if v and ROOF[v]:
                 sheltered = True
                 break
         raining = st["kind"] in ("rain", "sleet") and not sheltered
         return {"temp_c": st["temp"] - (st["speed"] * 0.4 if not sheltered else 0), "wet": 0.6 if raining else 0.0,
                 "raining": raining, "sheltered": sheltered, "storm": st["storm"]}
 
-    # ------------------------------------------------------------------
-    def _accumulate(self, dt):
-        """Snow builds up block by block near the player while it snows, and melts when it is warm."""
+    # ------------------------------------------------------------------ snow and ice in the loaded chunks
+    def _thresholds(self, cx, cz):
+        """Snow and ice thresholds of every column of a chunk (index (lx << 4) | lz), as snow_threshold() and
+        ice_threshold() give them - computed from the 3 x 3 lattice points the chunk spans, then kept."""
+        key = (cx, cz)
+        t = self._thr.get(key)
+        if t is not None:
+            return t
+        x0, z0 = cx * 16, cz * 16
+        gx0, gz0 = x0 >> 3, z0 >> 3
+        out = []
+        for (sn, sj, lo, span, jit) in ((1, 2, 0.15, 0.7, 0.15), (3, 4, 0.5, 1.2, 0.2)):
+            lat = [[_u01(_h32(gx0 + i, gz0 + j, sn)) for j in range(3)] for i in range(3)]
+            arr = [0.0] * 256
+            for lx in range(16):
+                x = x0 + lx
+                i, fx = (x >> 3) - gx0, (x & 7) / 8.0
+                u = fx * fx * (3.0 - 2.0 * fx)
+                la, lb = lat[i], lat[i + 1]
+                for lz in range(16):
+                    z = z0 + lz
+                    j, fz = (z >> 3) - gz0, (z & 7) / 8.0
+                    v = fz * fz * (3.0 - 2.0 * fz)
+                    a, b, c, d = la[j], lb[j], la[j + 1], lb[j + 1]
+                    ab = a + (b - a) * u
+                    cd = c + (d - c) * u
+                    arr[(lx << 4) | lz] = lo + span * (ab + (cd - ab) * v) + jit * _u01(_h32(x, z, sj))
+            out.append(arr)
+        t = self._thr[key] = (out[0], out[1])
+        return t
+
+    def _signature(self, cx, cz):
+        x, z = cx * 16 + 8, cz * 16 + 8
+        return (int(self._field(self.snow, x, z) * 25), int(self._field(self.frost, x, z) * 12))
+
+    def _lay_snow(self):
+        """Bring the snow and ice of the loaded chunks in line with the regional depth, nearest chunks first, a few
+        milliseconds per tick (a chunk whose depth has not changed since it was last brought up to date is skipped)."""
         s = self.s
-        px, py, pz = s.player.pos
-        st = self.sample(px, pz)
         w = s.world
-        r = self.rng
-        snowing = st["kind"] == "snow"
-        melting = st["temp"] > 2.0
-        if not snowing and not melting:
+        t0 = time.perf_counter()
+        tick = s.tick_n
+        if tick - self._queue_t >= 20:
+            px, pz = s.player.pos[0], s.player.pos[2]
+            pcx, pcz = int(math.floor(px)) >> 4, int(math.floor(pz)) >> 4
+            with w.lock:
+                keys = [k for k, c in w.chunks.items() if c.generated]
+            keys.sort(key=lambda k: (k[0] - pcx) ** 2 + (k[1] - pcz) ** 2)
+            self._queue = deque(keys)
+            self._queue_t = tick
+            self._pcc = (pcx, pcz)
+            if len(self._thr) > 3000 or len(self._synced) > 3000:
+                loaded = set(keys)
+                self._thr = {k: v for k, v in self._thr.items() if k in loaded}
+                self._synced = {k: v for k, v in self._synced.items() if k in loaded}
+        if not self._queue:
             return
-        n = int((st["precip"] * 60 if snowing else 25) * dt)
-        for _ in range(n):
-            x = int(px + r.uniform(-48, 48))
-            z = int(pz + r.uniform(-48, 48))
-            y = w.surface_y(x, z)
-            if y is None or y == 255 or y >= 126:
+        edits = 0
+        done = 0
+        pcx, pcz = self._pcc
+        while self._queue and edits < SYNC_EDITS and time.perf_counter() - t0 < SYNC_BUDGET:
+            key = self._queue.popleft()
+            c = w.chunks.get(key)
+            if c is None:
                 continue
-            top = w.get(x, y, z)
-            if snowing:
+            sig = self._signature(*key)
+            prev = self._synced.get(key)
+            if prev is not None:
+                if prev[0] == sig:
+                    continue
+                far = max(abs(key[0] - pcx), abs(key[1] - pcz))
+                if tick - prev[1] < SYNC_EVERY[0 if far <= 2 else (1 if far <= 5 else 2)]:
+                    continue
+            edits += self.sync_chunk(c)
+            self._synced[key] = (sig, tick)
+            done += 1
+        if done:
+            self.stats["edits"] += edits
+            self.stats["chunks"] += done
+        self.stats["ms"] = round(self.stats["ms"] * 0.95 + (time.perf_counter() - t0) * 1000 * 0.05, 3)
+
+    def target_meta(self, x, z, y, biome, kind=1):
+        """The snow meta column (x, z) should carry on top of its supporting block at height y (kind 1: flat ground or
+        roof, 2: leaves), or -1 for none - exactly what sync_chunk lays there."""
+        f = SNOW_F[biome]
+        m = -1
+        if f > 0.0:
+            d = self._field(self.snow, x + 0.5, z + 0.5) * f * altitude_factor(y)
+            t = snow_threshold(x, z)
+            if d >= t:
+                m = min(SNOW_MAX[biome], 1 + int(d - t))
+        m = max(m, self._perm(biome, y))
+        if kind == 2 and m > 1:
+            m = 1                       # a thin layer on leaves
+        return m
+
+    def _perm(self, biome, y):
+        """Snow the world generator laid here that never melts (-1: none)."""
+        if biome >= len(BIOMES):
+            return -1
+        name = BIOMES[biome]
+        pa = PERM_ALWAYS.get(self.gen, PERM_ALWAYS[2])
+        if name in pa:
+            return pa[name]
+        hy, names, m = PERM_HIGH.get(self.gen, PERM_HIGH[2])
+        if name in names and y > hy:
+            return m
+        return -1
+
+    def sync_chunk(self, c):
+        """Lay, deepen, thin or melt the snow (and freeze or thaw still water) in one chunk to match the regional
+        depth.  Returns the number of blocks changed."""
+        w = self.s.world
+        cx, cz = c.cx, c.cz
+        x0, z0 = cx * 16, cz * 16
+        snow_f, frost_f = self.snow, self.frost
+        d00, d10 = self._field(snow_f, x0 + 0.5, z0 + 0.5), self._field(snow_f, x0 + 15.5, z0 + 0.5)
+        d01, d11 = self._field(snow_f, x0 + 0.5, z0 + 15.5), self._field(snow_f, x0 + 15.5, z0 + 15.5)
+        f00, f10 = self._field(frost_f, x0 + 0.5, z0 + 0.5), self._field(frost_f, x0 + 15.5, z0 + 0.5)
+        f01, f11 = self._field(frost_f, x0 + 0.5, z0 + 15.5), self._field(frost_f, x0 + 15.5, z0 + 15.5)
+        thr_s, thr_i = self._thresholds(cx, cz)
+        bio = c.biomes if c.biomes is not None and len(c.biomes) == 256 else None
+        hm, ids, meta, tiles = c.heightmap, c.ids, c.meta, c.tiles
+        gen = self.gen
+        pa = PERM_ALWAYS.get(gen, PERM_ALWAYS[2])
+        hy, hnames, hm_meta = PERM_HIGH.get(gen, PERM_HIGH[2])
+        cause = ("weather", None)
+        edits = 0
+        for lx in range(16):
+            ax = lx / 15.0
+            for lz in range(16):
+                col = (lx << 4) | lz
+                y = hm[col]
+                if y == 255 or y < 2 or y > H - 3:
+                    continue
+                base = col * H
+                top = ids[base + y]
+                biome = bio[col] if bio is not None else 4
+                az = lz / 15.0
+                x, z = x0 + lx, z0 + lz
+                # where snow lies and what holds it up
+                cur = -1
+                buried = None
                 if top == SNOW:
-                    m = w.get_meta(x, y, z)
-                    if m < 6 and r.random() < 0.35:
-                        w.set(x, y, z, SNOW, m + 1, ("weather", None))
-                elif top == WATER:
-                    if st["temp"] < -4 and r.random() < 0.2:
-                        w.set(x, y, z, ICE, 0, ("weather", None))
-                elif top and B.OPAQUE[top] and B.SHAPE[top] == "cube" and not B.IS_LEAVES[top] or (top and B.IS_LEAVES[top] and r.random() < 0.3):
-                    if w.get(x, y + 1, z) == 0:
-                        w.set(x, y + 1, z, SNOW, 0, ("weather", None))
-                elif top and B.REPLACEABLE[top] and top != SNOW and B.SHAPE[top] == "cross":
-                    w.set(x, y, z, SNOW, 0, ("weather", None))
-            else:
-                if top == SNOW and r.random() < min(1.0, (st["temp"] - 2.0) * 0.15 + 0.2):
-                    m = w.get_meta(x, y, z)
-                    if m > 0:
-                        w.set(x, y, z, SNOW, m - 1, ("weather", None))
+                    sy, sup_y = y, y - 1
+                    cur = meta[base + y]
+                    tl = tiles.get(base + y)
+                    if tl and tl.get("type") == "buried":
+                        buried = tl
+                        sup_y = y - 1
+                elif top in _COVER:
+                    sy = y - 1 if (top == GRASS_TIP and ids[base + y - 1] in _COVER) else y
+                    sup_y = sy - 1
+                else:
+                    sy, sup_y = y + 1, y
+                sup = ids[base + sup_y]
+                kind = _SUPPORT[sup] if sup < len(_SUPPORT) else 0
+                if top == ICE and meta[base + y] == WEATHER_ICE:
+                    kind = 4
+                    sy, sup_y = y, y
+                # still water freezes over, the weather's ice thaws
+                if kind in (3, 4) and sup_y == y:
+                    fr = ((f00 * (1 - ax) + f10 * ax) * (1 - az) + (f01 * (1 - ax) + f11 * ax) * az) * ICE_F[biome]
+                    ti = thr_i[col]
+                    if kind == 3 and top == WATER and (meta[base + y] & 15) == 0 and fr >= ti:
+                        w.set(x, y, z, ICE, WEATHER_ICE, cause)
+                        edits += 1
+                    elif kind == 4 and fr < ti - 0.1:
+                        w.set(x, y, z, WATER, 0, cause)
+                        edits += 1
+                    continue
+                if kind not in (1, 2):
+                    if cur < 0:
+                        continue
+                    kind = 1                    # snow already lying on something odd melts and deepens like ground snow
+                # the snow this column should carry
+                m = -1
+                f = SNOW_F[biome]
+                if f > 0.0:
+                    depth = (d00 * (1 - ax) + d10 * ax) * (1 - az) + (d01 * (1 - ax) + d11 * ax) * az
+                    d = depth * f * altitude_factor(sup_y)
+                    t = thr_s[col]
+                    if d >= t:
+                        m = min(SNOW_MAX[biome], 1 + int(d - t))
+                if biome < len(BIOMES):
+                    name = BIOMES[biome]
+                    pm = pa.get(name, -1)
+                    if pm < 0 and name in hnames and sup_y > hy:
+                        pm = hm_meta
+                    if pm > m:
+                        m = pm
+                if kind == 2 and m > 1:
+                    m = 1
+                if m == cur:
+                    continue
+                if m >= 0:
+                    if cur >= 0:
+                        w.set(x, sy, z, SNOW, m, cause)                     # deeper or thinner
+                        edits += 1
+                    elif sy == y + 1:
+                        if sy < H - 1 and ids[base + sy] == 0:
+                            w.set(x, sy, z, SNOW, m, cause)                 # first snow on bare ground, a roof, leaves
+                            edits += 1
                     else:
-                        w.set(x, y, z, 0, 0, ("weather", None))
-                elif top == ICE and st["temp"] > 4 and r.random() < 0.1:
-                    w.set(x, y, z, WATER, 0, ("weather", None))
+                        # wild plants and litter go under the snow; they come back when it melts
+                        stack = [[ids[base + yy], meta[base + yy]] for yy in range(sy, y + 1)]
+                        under = tiles.get(base + sy)
+                        tile = {"type": "buried", "b": stack}
+                        if under:
+                            tile["t"] = under
+                        for yy in range(y, sy, -1):
+                            w.set(x, yy, z, 0, 0, cause)
+                            edits += 1
+                        w.set(x, sy, z, SNOW, m, cause, tile=tile)
+                        edits += 1
+                elif cur >= 0:
+                    # melted away: give back what lay under it
+                    if buried and buried.get("b"):
+                        stack = buried["b"]
+                        under = buried.get("t")
+                        tiles.pop(base + sy, None)
+                        w.set(x, sy, z, stack[0][0], stack[0][1], cause, tile=under)
+                        edits += 1
+                        for k, (bid, bm) in enumerate(stack[1:], 1):
+                            if sy + k < H and ids[base + sy + k] == 0:
+                                w.set(x, sy + k, z, bid, bm, cause)
+                                edits += 1
+                    else:
+                        w.set(x, sy, z, 0, 0, cause)
+                        edits += 1
+        return edits
 
     # ------------------------------------------------------------------
     def on_message(self, conn, msg):
@@ -367,8 +785,18 @@ class Weather:
             kind = msg.get("kind")
             if kind == "auto":
                 self.override = None
-            else:
+            elif kind:
                 self.override = {"kind": kind, "until": self.s.clock.t + float(msg.get("seconds", 900))}
+            # admin: lay snow (depth in layers) or wet the ground everywhere at once
+            try:
+                if msg.get("depth") is not None:
+                    d = clamp(float(msg["depth"]), 0.0, 8.0)
+                    self.snow = [d] * (self.G * self.G)
+                    self._synced = {}
+                if msg.get("wet") is not None:
+                    self.wet = [clamp(float(msg["wet"]))] * (self.G * self.G)
+            except (TypeError, ValueError):
+                pass
             self.update(0.0)
             return True
         return False
@@ -379,12 +807,87 @@ class Weather:
                                    for m in self.masses],
                 "cyclones": [{"x": round(c.x), "z": round(c.z), "r": round(c.r), "s": round(c.strength, 2)} for c in self.cyclones],
                 "cloud": [round(v, 2) for v in self.cloud], "precip": [round(v, 2) for v in self.precip],
-                "temp": [round(v, 1) for v in self.temp], "front": [round(v, 2) for v in self.front]}
+                "temp": [round(v, 1) for v in self.temp], "front": [round(v, 2) for v in self.front],
+                "snow": [round(v, 2) for v in self.snow], "wet": [round(v, 2) for v in self.wet],
+                "frost": [round(v, 2) for v in self.frost], "lay": dict(self.stats)}
 
     def http_get(self, path, q):
         if path == "weather":
             return 200, self.debug(), "json"
         return None
 
+    # ------------------------------------------------------------------ persistence
+    def to_json(self):
+        st = self.rng.getstate()
+        return {"v": SAVE_VERSION, "G": self.G, "size": self.size,
+                "temp": self.temp, "hum": self.hum, "cloud": self.cloud, "precip": self.precip, "press": self.press,
+                "wind": [list(w) for w in self.wind], "front": self.front,
+                "snow": self.snow, "wet": self.wet, "frost": self.frost,
+                "masses": [m.to_json() for m in self.masses], "cyclones": [c.to_json() for c in self.cyclones],
+                "timer": self.timer, "snow_timer": self.snow_timer, "override": self.override,
+                "rng": [st[0], list(st[1]), st[2]]}
+
+    def from_json(self, d):
+        """Restore a saved state; anything missing or of the wrong shape keeps its fresh value."""
+        G = self.G
+        if not isinstance(d, dict) or int(d.get("G", -1)) != G:
+            return False
+        n = G * G
+
+        def arr(key, cur):
+            v = d.get(key)
+            if isinstance(v, list) and len(v) == n:
+                try:
+                    return [float(x) for x in v]
+                except (TypeError, ValueError):
+                    return cur
+            return cur
+        self.temp = arr("temp", self.temp)
+        self.hum = arr("hum", self.hum)
+        self.cloud = arr("cloud", self.cloud)
+        self.precip = arr("precip", self.precip)
+        self.press = arr("press", self.press)
+        self.front = arr("front", self.front)
+        self.snow = arr("snow", self.snow)
+        self.wet = arr("wet", self.wet)
+        self.frost = arr("frost", self.frost)
+        wv = d.get("wind")
+        if isinstance(wv, list) and len(wv) == n:
+            try:
+                self.wind = [(float(a), float(b)) for a, b in wv]
+            except (TypeError, ValueError):
+                pass
+        try:
+            if isinstance(d.get("masses"), list):
+                self.masses = [AirMass.from_json(m) for m in d["masses"]]
+            if isinstance(d.get("cyclones"), list):
+                self.cyclones = [Cyclone.from_json(c) for c in d["cyclones"]]
+        except (TypeError, ValueError, IndexError):
+            pass
+        self.timer = float(d.get("timer", 0.0) or 0.0)
+        self.snow_timer = float(d.get("snow_timer", 0.0) or 0.0)
+        ov = d.get("override")
+        self.override = ov if isinstance(ov, dict) and ov.get("kind") else None
+        r = d.get("rng")
+        if isinstance(r, list) and len(r) == 3 and isinstance(r[1], list):
+            try:
+                self.rng.setstate((r[0], tuple(r[1]), r[2]))
+            except (TypeError, ValueError):
+                pass
+        self._synced = {}
+        self._queue = deque()
+        return True
+
     def save(self):
-        pass
+        writer.write_json(os.path.join(self.s.dir, "weather.json"), self.to_json())
+
+    def restore(self):
+        writer.flush()
+        path = os.path.join(self.s.dir, "weather.json")
+        try:
+            import json
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return             # a world saved before the weather kept its state: the fresh weather (spun up) stays
+        self.from_json(d)

@@ -6,7 +6,8 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 |---|---|
 | `main.js`, `game.js` | boot, menu, the game loop (`Game._frame`), input actions |
 | `world.js`, `mesher_worker.js`, `textures.js` | chunk meshes (in workers), the block atlas, the world shader |
-| `env.js` | sky, sun, moon, clouds, weather, and the light shared by world and people |
+| `env.js` | sky, sun, moon, stars, haze, rain and snow, and the light shared by world and people |
+| `clouds.js`, `cloudfield.js`, `particles.js`, `emitters.js`, `glow.js`, `biomes.js` | blocky clouds and their shadows, ambient particles, lamp glow, biome colours (weather.md) |
 | `entities.js` | NPCs, creatures and items from snapshots: interpolation, models, labels, speech bubbles |
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
@@ -56,6 +57,10 @@ the world shader uniforms (`uSunDir`, `uSunColor`, `uAmbColor`) and to `PERSON_L
 material). Blocks are lit by sky light (from the light engine) times sky + sun, plus warm torch light, smooth
 ambient occlusion and fixed face shading indoors; people get wrap lighting, a faint rim and the warm tint of
 nearby lamps (`setLight(brightness, torchShare)`). Both finish with the same soft highlight roll-off.
+
+The direct light is golden and strong with the sun just above the horizon, and dimmed where cloud shadows pass.
+Sky, clouds, haze, biome colours, snow cover and wet ground, ambient particles and lamp glow are described in
+weather.md.
 
 ## Debug views
 

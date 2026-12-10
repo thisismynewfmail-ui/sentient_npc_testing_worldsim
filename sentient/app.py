@@ -37,6 +37,9 @@ DEFAULT_SETTINGS = {
             "max_tokens": 320, "temperature": None, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
             "use_endpoint_sampling": True, "think": "off", "timeout": 25, "concurrency": 2},
 }
+# the look of the world (web/js/env.js, world.js, clouds.js, particles.js, glow.js): each effect can be switched off
+DEFAULT_SETTINGS["graphics"].update({"cloud_shadows": True, "ambient_particles": True, "glow": True, "biome_colors": True,
+                                     "ground_fx": True, "sun_shadows": False})
 
 
 def deep_merge(base, over):
