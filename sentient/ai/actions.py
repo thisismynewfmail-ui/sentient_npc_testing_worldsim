@@ -1302,6 +1302,16 @@ class Build(Action):
                         return "run"
         if self.phase == "plan":
             return self._plan(npc, ctx)
+        if self.phase in self.MOVING and self.target is not None and self.phase != "aside" and self._hard(self.target[0]) >= 2:
+            # the block holding up the building may now be laid any way at all: stop and do it from here
+            self.mover, self.search = None, None
+            npc.vel[0] = npc.vel[2] = 0.0
+            self.carry = max(self.carry, 1)
+            self.scaffold = None
+            self.phase, self.t = "lay", 0.0
+            self._dbg(npc, state="laying it any way we can")
+            self._count(npc, "anyway")
+            return "run"
         if self.phase in self.MOVING:
             r = self.move(npc, ctx, dt)
             self.move_t += dt
@@ -1439,6 +1449,8 @@ class Build(Action):
             self.phase = "plan"                  # moved off, or the spot was taken: find another
             return "run"
         r = ctx.build_place(npc, self.tid, self.proj, i)
+        if self._hard(i) >= 2:
+            self._count(npc, "anyway_false" if r is False else ("anyway_none" if r is None else "anyway_ok"))
         if r is False:
             self.waits += 1
             w = (self.proj.get("wait") or {}).get("res")
@@ -1504,7 +1516,7 @@ class Build(Action):
             return "run"
         i, cell = nxt
         self.target = nxt
-        if self.carry <= 0 and ctx.build_needs_material(self.proj, i):
+        if self.carry <= 0 and ctx.build_needs_material(self.proj, i) and self._hard(i) < 2:
             depot = ctx.build_depot(self.tid, self.proj)
             if depot:
                 self._count(npc, "fetch")
@@ -1546,7 +1558,9 @@ class Build(Action):
             self.scaffold = list(col)
             self.scaffold_up = []
             self.scaffold_top = col[-1]
-            base = ctx.build_spot_near(npc, col[0]) or col[0]
+            # the column's foot is on the ground outside the building: walk to it (not to the nearest standing place,
+            # which can be on the far side of a wall)
+            base = col[0] if ctx.build_standable(col[0]) else (ctx.build_spot_near(npc, col[0]) or col[0])
             self._dbg(npc, state="going to put up scaffolding", spot=list(col[-1]))
             self.phase = "scaffold_go"
             if not self.go(npc, ctx, base, near=1.5, max_nodes=3000):
