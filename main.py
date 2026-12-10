@@ -64,18 +64,26 @@ def main(argv=None):
     print("=" * 64)
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
-    # closing the console window (Windows: SIGBREAK) or a terminate request: save, then stop
+    # closing the console window (Windows: SIGBREAK) or a terminate request: save, then stop. The handler only raises a
+    # plain flag: setting the Event inside a signal handler could deadlock when a second signal arrives while the first
+    # is still inside Event.set() (it holds the Event's lock), leaving the server running and its port taken
     import signal
+    asked = []
+
+    def _on_signal(*_):
+        asked.append(1)
+
     for sig_name in ("SIGBREAK", "SIGTERM"):
         sig = getattr(signal, sig_name, None)
         if sig is not None:
             try:
-                signal.signal(sig, lambda *a: app.shutdown_event.set())
+                signal.signal(sig, _on_signal)
             except (ValueError, OSError):
                 pass
     try:
-        while not app.shutdown_event.is_set():
+        while not app.shutdown_event.is_set() and not asked:
             time.sleep(0.25)
+        app.shutdown_event.set()              # (from here, not from the handler: anyone waiting on it hears)
         print("Goodbye.")
     except KeyboardInterrupt:
         print("Saving and shutting down...")
