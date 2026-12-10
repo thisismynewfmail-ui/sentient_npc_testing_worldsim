@@ -4336,6 +4336,8 @@ class NPCManager:
         eye = (a["pos"][0], a["pos"][1] + 1.6, a["pos"][2])
         dark = 1.0 - P.light_at(self.s.world, t["pos"], self.s.clock.daylight(), self.light_cache)
         res = CB.resolve(a, t, self.rng, None, dist, self.s.world, eye, t["pos"], dark * 0.6)
+        if target_id not in self.active and target_id != self.s.player.id:
+            self.s.creatures.attacked(target_id, a["id"], res)      # an animal struck at fights back or runs
         if res.get("noise"):
             self.hear_noise(a["pos"], res["noise"], "gunshot", a["id"])
             self.s.app.broadcast({"t": "fx", "kind": "shot", "from": a["pos"], "to": t["pos"], "hit": res.get("hit")})
