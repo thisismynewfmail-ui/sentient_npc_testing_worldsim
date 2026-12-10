@@ -183,8 +183,9 @@ What makes the largest worlds possible:
   (`WorldMap2._rows_parallel`: the same numbers one process would compute);
 * town counts grow more slowly than the area beyond 8192 (`town_target`), and the lost age's regions are larger;
 * spatial buckets wherever every town or site was compared with every other (`place_pois`, `settle_pois` - exactly the same
-  choices), fewer samples for a town site's level, the map's grid to rule out the sea before a slow column look-up, and the
-  weather's climate read from the map grid (`Weather.__init__`);
+  choices), fewer samples for a town site's level, the map's grid to rule out the sea before a slow column look-up, the
+  weather's climate read from the map grid and a weather grid that stays 64 x 64 (`Weather.__init__`), and the town at a
+  point found in 256-block buckets (`TownRegistry.town_at`);
 * **dormant towns** (`TownRegistry.dormant`, from `options.LAZY_SIZE` = 16384): at creation only the towns within
   `HOME_RADIUS` (1500 blocks) of where you start, and the capitals, are surveyed and peopled. The others are planned and on
   the map (their chunks generate as usual) but have no building directory and nobody living there yet. A dormant town wakes
