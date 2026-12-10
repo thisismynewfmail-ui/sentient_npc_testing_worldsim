@@ -647,6 +647,9 @@ export class Entities {
     if (e.model.setCollar) e.model.setCollar(!!(e.last && e.last.collar));
     const s = st.s;
     if (s.type === 'item') {
+      // not shown before the render clock reaches its first snapshot: a thing thrown by someone would otherwise hang
+      // where it left their hand for the length of the jitter buffer, then fall (a predicted drop is drawn already)
+      if (e.model.group) e.model.group.visible = !!e.ghost || this.rt === undefined || this.rt >= e.snaps[0].t - 1e-6;
       e.obj.rotation.y = now * 1.5 + (e.created % 7);
       e.obj.position.y += 0.25 + Math.sin(now * 2 + e.created) * 0.06;
       return null;
