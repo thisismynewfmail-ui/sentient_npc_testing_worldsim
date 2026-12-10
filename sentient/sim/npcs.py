@@ -1255,7 +1255,7 @@ class NPCManager:
         self._watched(n, aware, daylight)
         # bodies and items
         for e in self.s.entities.near(n.pos, 14):
-            seen.append({"kind": "item", "id": e.id, "pos": e.pos, "item": e.item, "owner": e.owner})
+            seen.append({"kind": "item", "id": e.id, "pos": e.pos, "item": e.item, "owner": e.owner, "dist": round(math.dist(e.pos, n.pos), 2)})
         n.percepts = seen
         appraise_sight(n, [x for x in seen if x["kind"] in ("person", "weapon_aimed", "corpse", "fire", "beauty")], now)
         for pc in seen:
@@ -2484,10 +2484,15 @@ class NPCManager:
         (a clothier they can afford), 'home' (their wardrobe) - nearest first, or None."""
         options = []
         for pc in n.percepts:
-            if pc["kind"] == "item" and str(pc["item"].get("k", "")).startswith("cloth:") and pc["dist"] < 20:
+            if pc["kind"] == "item" and str((pc.get("item") or {}).get("k", "")).startswith("cloth:"):
+                d = pc.get("dist")
+                if d is None:
+                    d = math.dist(pc["pos"], n.pos)
+                if d >= 20:
+                    continue
                 g = pc["item"]
                 if g.get("slot") and g["slot"] not in n.outfit and (not pc.get("owner") or pc.get("owner") == n.id):
-                    options.append((pc["dist"] * 0.6, "ground", {"item": pc["id"]}))
+                    options.append((d * 0.6, "ground", {"item": pc["id"]}))
         for pc in n.percepts:
             if pc["kind"] != "person" or pc["dist"] > 25 or pc.get("player"):
                 continue

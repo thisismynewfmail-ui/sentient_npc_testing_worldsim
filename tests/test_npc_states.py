@@ -229,6 +229,49 @@ def main():
         check(len(seen_by) >= 1, "the people around take it in (%d of %d)" % (len(seen_by), len(others)))
         check(bare.modesty_exposure() < ex0 or {"put_on", "ask_clothes", "buy", "hide", "pickup"} & acts,
               "and they see to it (%s; exposure %.2f -> %.2f)" % (sorted(acts), ex0, bare.modesty_exposure()))
+
+        # ---- a garment lying on the ground near someone without a top: they see it and go for it (deciding what to
+        # do about it used to crash every time: item percepts had no distance)
+        import random as _r
+        bare2 = next((x for x in cand if x is not bare and x.alive and not x.sleeping), None)
+        if bare2 is not None:
+            c2 = nav.nearest_standable(w, int(bare2.pos[0]), int(bare2.pos[1]), int(bare2.pos[2]), 2)
+            for slot in list(bare2.outfit):
+                if slot not in keep:                     # down to their underwear, as above: they need something on
+                    s._handle(conn, {"t": "npc_admin", "id": bare2.id, "op": "toggle_slot", "slot": slot})
+            for i, it in enumerate(bare2.inv.slots):
+                if it and it["k"].startswith("cloth:"):
+                    bare2.inv.slots[i] = None
+            tmpl = "tshirt" if "tshirt" in C.CLOTHES else next(k for k, t in C.CLOTHES.items() if t["slot"] == "outer_top" and t["g"] == "u")
+            shirt = C.garment(tmpl, _r.Random(5), q=3)
+            ent = s.entities.drop(shirt, [c2[0] + 2.5, c2[1] + 0.2, c2[2] + 0.5], delay=0.0)
+            errs = []
+            orig_decide = mgr.brains[bare2.id].decide
+
+            def decide(ctx, force=False, _o=orig_decide):
+                try:
+                    return _o(ctx, force)
+                except Exception as ex:                  # (the NPC manager would only print it, every tick)
+                    errs.append(repr(ex))
+                    raise
+            mgr.brains[bare2.id].decide = decide
+            ticks(s, 40)
+            src = None
+            try:
+                src = mgr.clothes_source(bare2)
+            except Exception as ex:
+                errs.append(repr(ex))
+            got = False
+            for i in range(900):
+                s._tick(0.05)
+                if ent.id not in s.entities.items or any(it and it.get("k") == shirt["k"] for it in bare2.inv.slots) \
+                        or (bare2.outfit.get("outer_top") or {}).get("k") == shirt["k"]:
+                    got = True
+                    break
+            mgr.brains[bare2.id].decide = orig_decide
+            check(not errs, "a garment on the ground near them breaks nothing (%s)" % (errs[:2],))
+            check(src is not None and src[0] == "ground", "they know it is there to put on (%s)" % (src,))
+            check(got, "and they go and pick it up (%s; exposure %.2f)" % (bare2.d.get("activity"), bare2.modesty_exposure()))
     finally:
         try:
             app.unload()
