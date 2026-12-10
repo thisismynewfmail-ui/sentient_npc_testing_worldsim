@@ -233,6 +233,11 @@ drops the chain if the two end up far apart (the collar stays on; the chain trai
 `relief`, `cold`); the calm ones go back to what they were doing (`_restore_activity`). Everything is saved
 (`n.d["collar"]`, `player.leash`) and picked up after a reload.
 
+Fixed to a hook (`collar_hook`): `collar["hook"] = {block, face, at, item}`. The person runs their ordinary brain
+(no `Leashed`) and `_tether` holds them within `COLLAR_LEN` of `at` after each update; escapes that hit the chain
+count as tries, and `Brain._captive` adds calling for help and despair for the chained. `collar_unhook` gives the
+item back (first free slot) and the chain to the hand; a hook whose block is gone drops the item there.
+
 ## Pausing an NPC's meters (admin)
 
 The admin panel's **Pause meters** box (next to God mode) sets `n.d["paused"]`: `NPCManager._hold_meters`
