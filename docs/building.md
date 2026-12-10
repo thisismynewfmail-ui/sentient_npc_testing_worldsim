@@ -124,6 +124,13 @@ substitutes and the scaffolding up. The F7 diagnostics show the planner and stre
 - **A new builder behaviour**: keep it inside `Build`'s phases and answer questions through `ctx.build_*` hooks so
   the action stays testable.
 
+## Known limits
+
+- Roof eaves and the outer courses of big roofs are the hardest blocks to reach: the scaffolding for them often
+  cannot be got to (a neighbour's wall, a fence) and they end up laid with a pole, or any way at all once the
+  front has waited too long - on a three-storey house about one block in ten.
+- A crew forced to work round the clock collapses from exhaustion: builders rest like everyone else.
+
 ## Pitfalls
 
 - Projects are saved with the town: never store a Blueprint or any object in a project dict (the caches in

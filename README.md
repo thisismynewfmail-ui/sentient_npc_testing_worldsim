@@ -144,6 +144,13 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   nothing is known unless someone saw it or was told. Talking with someone persists between visits and
   what they agree to do they actually do (follow you, wait, go home, give you something, dance, hug...),
   shown live in the conversation window.
+* **Explorers** — two to four in a village, about ten in a city, given the calling at world creation, gather
+  in explorers' guilds: a leader recruits friends, picks a goal from rumours, leads and unexplored directions,
+  packs supplies, and the party walks routes planned over the land (bridges and fords, roads preferred,
+  slopes and swamps slower), camps by its fire at night, explores, and comes home to report - or phones in
+  from where there is a line. People see the land: distant towns, ruins, peaks, lakes and rivers by line of
+  sight, ore in a rock face, cave mouths. Finds - sites of the lost age, resources, even the hidden people's
+  towns - go into the chronicle and the news, and bring work orders, new roads, trade or trouble.
 * **Survival** — people drink at wells, taps, kegs, rivers and from their pantries, eat full meals, warm
   themselves by fires or under blankets, get out of the rain, bind their wounds, shoo vermin away, and
   sleep wherever is sheltered if they cannot reach a bed; the body defends its temperature (shivering,
