@@ -64,11 +64,11 @@ START_KEYS = [s[0] for s in STARTS]
 # ------------------------------------------------------------------------------------------------ sizes
 # measured on a 4-core machine (see docs/worldgen.md, "Sizes"): creation time, peak memory, save size right after creation
 SIZES = [
-    {"size": 2048, "label": "Region", "secs": 14, "mem": 70, "disk": 13, "towns": "50-60"},
-    {"size": 4096, "label": "Continent", "secs": 31, "mem": 130, "disk": 38, "towns": "about 150"},
-    {"size": 8192, "label": "Vast lands", "secs": 44, "mem": 240, "disk": 83, "towns": "about 370"},
-    {"size": 16384, "label": "Huge", "secs": 35, "mem": 280, "disk": 20, "towns": "about 800", "lazy": True},
-    {"size": 32768, "label": "Immense", "secs": 60, "mem": 330, "disk": 31, "towns": "about 1700", "lazy": True},
+    {"size": 2048, "label": "Region", "secs": 10, "mem": 80, "disk": 13, "towns": "50-60"},
+    {"size": 4096, "label": "Continent", "secs": 20, "mem": 160, "disk": 38, "towns": "about 150"},
+    {"size": 8192, "label": "Vast lands", "secs": 35, "mem": 300, "disk": 83, "towns": "about 370"},
+    {"size": 16384, "label": "Huge", "secs": 30, "mem": 260, "disk": 22, "towns": "about 800", "lazy": True},
+    {"size": 32768, "label": "Immense", "secs": 40, "mem": 310, "disk": 25, "towns": "about 1700", "lazy": True},
 ]
 SIZE_KEYS = [s["size"] for s in SIZES]
 LAZY_SIZE = 16384          # from this size on, towns are surveyed and peopled when someone first comes near (see npcs.py)

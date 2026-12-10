@@ -169,15 +169,20 @@ Mixed is the world as before eras: towns without `era` are planned and built exa
 ### Sizes
 
 `options.SIZES` lists the sizes offered and what creating one costs (shown on the New World screen). Measured on the 4-core
-development machine while other work was running on it (expect somewhat less on a quiet machine):
+development machine (seed 1234, default options) while other work kept it busy (a load of 6-7; at a load of 20 the same
+took about twice as long):
 
 | Size | Towns | Creation | Peak memory | Save after creation | People at creation |
 |---|---|---|---|---|---|
-| 2048 Region | 57 | 14 s | 66 MB | 12.5 MB | 991 |
-| 4096 Continent | 150 | 31 s | 130 MB | 37.5 MB | 3,123 |
-| 8192 Vast lands | 369 | 44 s | 241 MB | 82.5 MB | 6,930 |
-| 16384 Huge | 802 | 25-51 s | 278 MB | 20 MB | about 1,000 (the rest as their towns wake) |
-| 32768 Immense | 1,743 | 44-60 s | 332 MB | 31 MB | about 1,200 (the rest as their towns wake) |
+| 2048 Region | 57 | 7 s | 77 MB | 12.5 MB | 991 |
+| 4096 Continent | 150 | 16 s | 161 MB | 37.5 MB | 3,123 |
+| 8192 Vast lands | 369 | 31 s | 296 MB | 82.5 MB | 6,930 |
+| 16384 Huge | 802 | 22 s | 249 MB | 22 MB | 1,308 (the rest as their towns wake) |
+| 32768 Immense | 1,743 | 28 s | 302 MB | 24 MB | 1,188 (the rest as their towns wake) |
+
+In play, a 16384 world ticks like a 4096 one (median 10 ms, 99th percentile 77 ms over 800 ticks with people around; the
+spikes are path searches, as in every world); a dormant town 900 blocks away wakes about a second after the player comes in
+range and is peopled within the next second.
 
 What makes the largest worlds possible:
 

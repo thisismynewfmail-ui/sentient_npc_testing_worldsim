@@ -37,6 +37,7 @@ sys.path.insert(0, ROOT)
 FAILS = []
 SEED = 4321
 SIZE = 2048
+GOLD_DEFAULT_2048 = {"map": "bcc800968b18c1bf", "hist": "1c89ec32e536b627"}     # seed 1234, no options (see defaults_checks)
 
 
 def check(ok, what):
@@ -136,6 +137,14 @@ def defaults_checks():
     check(dig(f0) == dig(f1) and dig(h0.to_json()) == dig(h1.to_json()) and d0 == d1,
           "default options make exactly the world no options make (map, history, %d chunks)" % len(cells))
     print("     (a %d world: %.1fs)" % (SIZE, t1 - t0))
+    # ...and that world is the one made before world options existed: digests of the map and history of the default
+    # 2048 world of seed 1234, recorded from the generation the options were added to (re-record them only for a deliberate
+    # change of default generation-2 worlds - which must not happen: saved worlds regenerate their chunks from these)
+    wm_g, h_g = world(None, seed=1234)
+    fg = wm_g.to_features()
+    fg.pop("opts", None)
+    check(dig(fg)[:16] == GOLD_DEFAULT_2048["map"] and dig(h_g.to_json())[:16] == GOLD_DEFAULT_2048["hist"],
+          "a default world is exactly the world made before options existed (recorded digests of its map and history)")
 
 
 # ================================================================================================ terrain types
