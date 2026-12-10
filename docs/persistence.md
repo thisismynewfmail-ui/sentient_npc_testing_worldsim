@@ -115,7 +115,14 @@ anyone no longer in the canister back into their life and drops entries for peop
   own carry no `dress_v`: when their record is first loaded (`NPC.__init__` -> `clothing.refresh_wardrobe`) they
   get a wardrobe of their people's clothes, the same for the same person every time, and change into it if they
   were wearing one of their own old outfits (given or found clothes, being half dressed, and the dead are left as
-  they are). New records get `dress_v` at birth.
+  they are). New records get `dress_v` at birth. A baby of theirs gets a newborn's clothes of their people only if
+  that is what they had; a toddler dressed like any child gets a child's wardrobe.
+* Babies born in play before newborns had anything over their legs (a little top over underwear) get what their
+  people put over a baby's legs added to their newborn's clothes when their record is loaded (`clothing.cover_newborn`,
+  the same garment every time), and anyone who has outgrown their clothes (a newborn's at `clothing.BABY_AGE`)
+  gets a wardrobe for their age when they come into the world (`NPCManager.outgrow`).
+* Garments are told apart by their `seed`: a person's wardrobe sets are their own clothes, everything else they have
+  is in their outfit or pockets (see npc-mind.md). Records keep the same fields - nothing new to default.
 * If a format really must change, bump `VERSION` and convert on load.
 * The writer never fails a whole file for one bad value: anything that isn't JSON (a runtime object left in a
   dict) is skipped with a warning (`writer._fallback`) - but keep runtime objects out of saved dicts anyway

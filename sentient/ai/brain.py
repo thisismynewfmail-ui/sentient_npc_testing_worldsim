@@ -345,6 +345,10 @@ class Brain:
             wd = ctx.my_wardrobe(n)
             if wd:
                 add(outfit_need[0], A.ChangeClothes, outfit_need[2], anchor=wd, outfit=outfit_need[1])
+            elif C.in_nightwear(n.outfit):
+                spot = ctx.dress_spot(n)           # a home with no wardrobe: out of the nightwear by the bed, where it went on
+                if spot:
+                    add(outfit_need[0], A.ChangeClothes, outfit_need[2], spot=spot, outfit=outfit_need[1])
         # --- social & leisure ----------------------------------------------
         social = (1 - m.needs["social"]) * (0.6 + n.tags.get("outgoing", 0) * 0.6 - n.tags.get("shy", 0) * 0.3)
         social += m.emotions.get("loneliness", 0) * 0.4 + m.emotions.get("sadness", 0) * 0.2

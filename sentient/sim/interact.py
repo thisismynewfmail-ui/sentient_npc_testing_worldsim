@@ -449,11 +449,13 @@ class Interact:
         if furn == "wardrobe":
             wealth = min(4, tier)
             sex = rng.choice("mf")
+            # the clothes of the people whose town it stands in (building entries carry no culture of their own: their
+            # key is "<town id>:...")
+            culture = (self.s.world.plot_culture(e["key"]) if e and e.get("key") else None) or "hearth"
             for _ in range(rng.randint(2, 5)):
                 tags = {"casual": 0.6, "practical": 0.5, "formal": 0.3 * wealth}
                 try:
-                    outfit = C.make_outfit(rng, sex, tags, None, (e or {}).get("culture", "hearth") if e else "hearth", wealth,
-                                           "spring", False)
+                    outfit = C.make_outfit(rng, sex, tags, None, culture, wealth, "spring", False)
                     pick = rng.choice(list(outfit.values())) if outfit else None
                     if pick:
                         out.append(pick)
