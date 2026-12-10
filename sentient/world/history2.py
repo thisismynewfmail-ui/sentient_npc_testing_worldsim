@@ -394,7 +394,7 @@ class History2(History):
             order = keep + rest_c
             if self.era == "mixed":
                 order = sorted(order, key=lambda c: -(fit[c] + (0.25 if c in keep else 0.0) + r.random() * 0.1))
-        if self.n_civs > len(order):
+        if self.n_civs > len(order) and self.wm.size > 8192:
             order = order + [c for c in order if c not in ("neo",)]   # (the largest worlds: kindred peoples rise apart)
         caps = []
         used = []
