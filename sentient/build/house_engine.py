@@ -874,10 +874,13 @@ class HouseEngine(Furnisher, Interiors):
                 self.floors = k + 1
                 break
             bp.phase = PH_WALL              # the stairs go up with their storey: builders climb them to the next one
+            # (they were interiors before the storey order: bp.mark_was keeps that for projects started back then)
             for i, x in enumerate(xs):
                 bp.set(x, f + 1 + i, zr, st, face)
+                bp.mark_was(x, f + 1 + i, zr, PH_INTERIOR)
                 for yy in range(f + 1, f + 1 + i):
                     bp.set(x, yy, zr, support)
+                    bp.mark_was(x, yy, zr, PH_INTERIOR)
                 for yy in range(f + 2 + i, f + 4 + i):
                     if yy != f + storey_h or i < 3:
                         bp.clear(x, yy, zr)
@@ -888,6 +891,7 @@ class HouseEngine(Furnisher, Interiors):
             for (rx, rz) in rails:
                 if 1 <= rx <= w - 2 and 1 <= rz <= d - 2:
                     bp.set(rx, uy, rz, p["rail"])
+                    bp.mark_was(rx, uy, rz, PH_INTERIOR)
             cells_upper = [(xs[0], zr), (xs[1], zr), (xs[2], zr), (xs[3], zr)] + \
                           [(rx, rz) for (rx, rz) in rails if 1 <= rx <= w - 2 and 1 <= rz <= d - 2]
             s = {

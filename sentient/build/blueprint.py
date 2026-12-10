@@ -51,8 +51,34 @@ def rotate_dir(f, rot):
     return (f + rot) & 3
 
 
+def substitutes(bid, subst):
+    """The blocks a crew may have laid where the design wants `bid`: the design block itself, then its substitute, the
+    substitute's own substitute when that ran out in its turn, and so on (subst {str(block): block}, a project's or the
+    chunk generator's) - followed to the end, never round in a circle."""
+    out = [bid]
+    if not subst or not bid:
+        return out
+    cur = bid
+    while True:
+        nxt = subst.get(str(cur))
+        if nxt is None:
+            return out
+        nxt = int(nxt or 0)
+        if nxt in out:
+            return out
+        out.append(nxt)
+        if not nxt:
+            return out
+        cur = nxt
+
+
+def substituted(bid, subst):
+    """The block the crew lays where the design wants `bid`, after every substitute (see substitutes)."""
+    return substitutes(bid, subst)[-1]
+
+
 class Blueprint:
-    __slots__ = ("w", "d", "blocks", "tiles", "anchors", "rooms", "phase", "kind", "meta", "top", "_ordered", "floor_y")
+    __slots__ = ("w", "d", "blocks", "tiles", "anchors", "rooms", "phase", "kind", "meta", "top", "_ordered", "floor_y", "was")
 
     def __init__(self, w, d, kind="building"):
         self.w = w
@@ -67,6 +93,9 @@ class Blueprint:
         self.top = 0
         self._ordered = None
         self.floor_y = 0
+        # cells whose construction phase generation 2's storey order changed: {cell: the phase they had before}
+        # (the stairs go up with their storey now; projects started before keep the old phase order, see ordered)
+        self.was = None
 
     # -- primitives -----------------------------------------------------
     def set(self, x, y, z, b, meta=0):
@@ -145,36 +174,57 @@ class Blueprint:
         return r
 
     # -- ordering ---------------------------------------------------------
-    def ordered(self):
+    def ordered(self, order=None):
         """Blocks in construction order: list of (x, y, z, id, meta).
 
         Default (generation 1): phase by phase - every foundation, then every floor slab, then the walls...
         meta["order"] == "storey" (generation 2, what NPC builders follow): the site is cleared, then the structure
         goes up layer by layer (slab, walls, the stairs to the next storey, openings), so the floor a builder stands
-        on and the stairs they climb exist before the work above them; roofs follow, interiors and furniture last."""
-        if self._ordered is None:
-            if self.meta.get("order") == "storey":
-                def stage(ph, bid):
-                    if ph == PH_CLEAR:
-                        return 0
-                    if ph in (PH_FOUND, PH_FLOOR, PH_WALL, PH_UPPER, PH_OPEN):
-                        return 1
-                    if ph == PH_ROOF:
-                        return 2
-                    return 3
-                # (the site is cleared from the top down - dug, not tunnelled; everything else goes up from the bottom)
-                items = []
-                for (x, y, z), v in self.blocks.items():
-                    st = stage(v[2], v[0])
-                    items.append((st, -y if st == 0 else y, v[2], x, z, v[0], v[1], y))
-                items.sort()
-                self._ordered = self._supported([(x, y, z, b, m) for (st, yk, ph, x, z, b, m, y) in items],
-                                                [(st, yk) for (st, yk, ph, x, z, b, m, y) in items])
-            else:
-                items = [(v[2], y, x, z, v[0], v[1]) for (x, y, z), v in self.blocks.items()]
-                items.sort()
-                self._ordered = [(x, y, z, b, m) for (ph, y, x, z, b, m) in items]
-        return self._ordered
+        on and the stairs they climb exist before the work above them; roofs follow, interiors and furniture last.
+        order="phase" asks a storey blueprint for the phase order it had before the storey order existed (the stairs
+        among the interiors again): the order of a project started then, whose progress is a prefix of it."""
+        mode = "phase" if order == "phase" or self.meta.get("order") != "storey" else "storey"
+        cache = self._ordered
+        if not isinstance(cache, dict):
+            cache = self._ordered = {}
+        got = cache.get(mode)
+        if got is not None:
+            return got
+        if mode == "storey":
+            def stage(ph, bid):
+                if ph == PH_CLEAR:
+                    return 0
+                if ph in (PH_FOUND, PH_FLOOR, PH_WALL, PH_UPPER, PH_OPEN):
+                    return 1
+                if ph == PH_ROOF:
+                    return 2
+                return 3
+            # (the site is cleared from the top down - dug, not tunnelled; everything else goes up from the bottom)
+            items = []
+            for (x, y, z), v in self.blocks.items():
+                st = stage(v[2], v[0])
+                items.append((st, -y if st == 0 else y, v[2], x, z, v[0], v[1], y))
+            items.sort()
+            got = self._supported([(x, y, z, b, m) for (st, yk, ph, x, z, b, m, y) in items],
+                                  [(st, yk) for (st, yk, ph, x, z, b, m, y) in items])
+        else:
+            was = self.was or {}
+            items = []
+            for (x, y, z), v in self.blocks.items():
+                ph = v[2]
+                if ph == PH_WALL and was:
+                    ph = was.get((x, y, z), ph)          # (re-tagged by the storey order: back where it was)
+                items.append((ph, y, x, z, v[0], v[1]))
+            items.sort()
+            got = [(x, y, z, b, m) for (ph, y, x, z, b, m) in items]
+        cache[mode] = got
+        return got
+
+    def mark_was(self, x, y, z, phase):
+        """Block (x, y, z), just set in a phase the storey order gave it, had `phase` before (see ordered)."""
+        if self.was is None:
+            self.was = {}
+        self.was[(x, y, z)] = phase
 
     @staticmethod
     def _supported(order, layers):

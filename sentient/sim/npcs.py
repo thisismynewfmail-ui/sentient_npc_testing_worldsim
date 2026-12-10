@@ -1147,14 +1147,7 @@ class NPCManager:
                     v[1] = max(v[1], -0.9)        # on a ladder or scaffolding people climb down; they don't fall
                     n.fall_start = None
                 n.pos, n.vel, n.on_ground = p, v, og
-        if not n.on_ground and (getattr(n, "clinging", False) or nav.is_ladder(
-                self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))):
-            # climbing down a ladder or scaffolding (along a path, too) is not falling: a fall starts where they let go
-            n.fall_start = None
-        elif not n.on_ground and n.fall_start is None and n.vel[1] < -1:
-            n.fall_start = n.pos[1]
-        if n.on_ground and n.fall_start is not None:
-            self._landed(n)
+        self._track_fall(n)
         n.expression = n.mind.expression()
         face = {"cry": ("crying", 1.0), "despair": ("crying", 1.0), "cheer": ("happy", 1.0), "giddy": ("happy", 0.8),
                 "rage": ("angry", 1.0), "sulk": ("bored", 0.8)}.get(n.anim)
@@ -1171,6 +1164,18 @@ class NPCManager:
             n.crouch = True
         if n.speech and now - n.speech_t > 6:
             n.speech = None
+
+    def _track_fall(self, n):
+        """Where a fall starts and where it ends.  Anyone in a ladder or scaffolding cell - climbing down it along a
+        path, holding on, whatever they are doing and whatever the last step said about the ground under them - is not
+        falling: a fall starts where they let go (a short drop off the foot of a column is no fall that hurts)."""
+        if getattr(n, "clinging", False) or nav.is_ladder(self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)),
+                                                          int(math.floor(n.pos[2]))):
+            n.fall_start = None
+        elif not n.on_ground and n.fall_start is None and n.vel[1] < -1:
+            n.fall_start = n.pos[1]
+        if n.on_ground and n.fall_start is not None:
+            self._landed(n)
 
     def _landed(self, n):
         h = n.fall_start - n.pos[1] if n.fall_start is not None else 0
@@ -3453,6 +3458,8 @@ class NPCManager:
         act = br.current if br is not None else None
         shut = reg.closed_over(act.tid, act.proj) if climbs and act is not None and act.name == "build" and getattr(act, "proj", None) \
             and getattr(act, "tid", None) is not None and act.proj.get("kind") != "addition" else None
+        if shut is not None and shut(int(math.floor(n.pos[0])), here_y, int(math.floor(n.pos[2]))):
+            shut = None                            # in there already (pushed, set down): any way out is a good way
 
         def keys(x, y, z):
             return self.has_key(n, x, y, z)
@@ -3720,13 +3727,12 @@ class NPCManager:
         return self.s.townreg.world_cell(tid, proj, i)
 
     def build_block_of(self, tid, proj, i):
-        """The block that goes at index i (after the crew's substitutes), or 0."""
+        """The block that goes at index i (after the crew's substitutes, followed to the end), or 0."""
+        from ..build.blueprint import substituted
         order, _ = self.s.townreg.project_order(proj)
         if i >= len(order):
             return 0
-        bid = order[i][3]
-        sub = (proj.get("subst") or {}).get(str(bid))
-        return int(sub or 0) if sub is not None else bid
+        return substituted(order[i][3], proj.get("subst"))
 
     def build_needs_material(self, proj, i):
         return self.s.townreg.needs_material(proj, i)
@@ -3821,7 +3827,8 @@ class NPCManager:
         return nav.nearest_standable(self.s.world, int(cell[0]), int(cell[1]), int(cell[2]), 3)
 
     def build_in_the_way(self, n, tid, proj):
-        """Is this builder standing where a block of the building is still to go (their feet or head)?"""
+        """Is this builder standing where a block of the building is still to go (their feet or head) - or up inside it
+        where the rest of it will close over them (pushed there, set down there): either way they step aside?"""
         cells, _ = self.s.townreg.project_cells(tid, proj)
         x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
         w = self.s.world
@@ -3830,17 +3837,37 @@ class NPCManager:
                 cur = w.get(*c)
                 if not (cur and B.SOLID[cur]):
                     return True
-        return False
+        return proj.get("kind") != "addition" and self.s.townreg.closed_over(tid, proj)(x, y, z)
 
-    def build_step_aside(self, n, tid, proj):
-        """The nearest place to stand that no block of the building will take (same level first) - and not one the
-        building will close over."""
+    @staticmethod
+    def _box_in(pos, c):
+        """Does a standing body with its feet at pos reach into block c (the box place_index keeps blocks out of)?"""
+        return abs(pos[0] - (c[0] + 0.5)) < 0.8 and abs(pos[2] - (c[2] + 0.5)) < 0.8 and pos[1] - 0.1 < c[1] + 1 and pos[1] + 1.8 > c[1]
+
+    def build_step_aside(self, n, tid, proj, blocked=None):
+        """The nearest place to stand that no block of the building will take (same level first), and not one the
+        building will close over - where, standing in its middle, their body is clear of the blocks still to go that it
+        is in the way of now (`blocked`: the one they were asked to make room for).  Never the cell they stand in while
+        their body is in the way from there: stepping aside to where they are is not stepping aside."""
         cells, _ = self.s.townreg.project_cells(tid, proj)
         shut = self.s.townreg.closed_over(tid, proj)
         x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
         w = self.s.world
         taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
                  for o in self.active.values() if o is not n}
+        # the blocks still to go that their body reaches into from where they stand (feet, head, a wall cell beside them
+        # they stand across), and the one they were asked to make room for
+        block = set()
+        for cx in range(x - 1, x + 2):
+            for cz in range(z - 1, z + 2):
+                for cy in (y - 1, y, y + 1):
+                    c = (cx, cy, cz)
+                    if c in cells and self._box_in(n.pos, c):
+                        cur = w.get(*c)
+                        if not (cur and B.SOLID[cur]):
+                            block.add(c)
+        if blocked and self._box_in(n.pos, blocked):
+            block.add(tuple(blocked))
         best = None
         for dy in (0, 1, -1, 2, -2, 3, -3, 4, -4):
             for dx in range(-3, 4):
@@ -3848,6 +3875,8 @@ class NPCManager:
                     c = (x + dx, y + dy, z + dz)
                     if c in cells or (c[0], c[1] + 1, c[2]) in cells or c in taken:
                         continue
+                    if block and (c == (x, y, z) or any(b[0] == c[0] and b[2] == c[2] and c[1] - 1 <= b[1] <= c[1] + 1 for b in block)):
+                        continue                     # (from the middle of c their body would still be in the way)
                     if shut(*c):
                         continue
                     ok = nav.node_ok(w, *c)
@@ -3869,43 +3898,48 @@ class NPCManager:
         ok = self.s.townreg.put_scaffold(tid, proj, cell)
         if ok:
             self.hear_noise(n.pos, 0.4, "break", n.id)
+            self.s.townreg.renew_claim(proj, n.id)          # (getting on with their stretch)
         return ok
 
     def build_place(self, n, tid, proj, i):
         r = self.s.townreg.place_index(tid, proj, i, place=True)
         if r is False:
-            # someone in the way: a crewmate standing there is asked to step aside (and the debug view says who)
+            # someone in the way: a crewmate standing there is asked to step aside - told which block, so they step where
+            # their body is clear of it - and the debug view says who (the dead are no one in the way: they are moved)
             c = self.s.townreg.world_cell(tid, proj, i)
             d = n.d.setdefault("bld", {})
             d["blocked_by"] = None
             for o in self.active.values():
-                if o is not n and c and abs(o.pos[0] - (c[0] + 0.5)) < 0.8 and abs(o.pos[2] - (c[2] + 0.5)) < 0.8 \
-                        and o.pos[1] - 0.1 < c[1] + 1 and o.pos[1] + 1.8 > c[1]:
+                if o is not n and o.alive and c and self._box_in(o.pos, c):
                     d["blocked_by"] = o.name.split(" ")[0]
                     if o.d.get("bld"):
-                        o.d["bld"]["nudge"] = True
+                        o.d["bld"]["nudge"] = list(c)
             pp = self.s.player.pos
-            if c and d["blocked_by"] is None and abs(pp[0] - (c[0] + 0.5)) < 0.8 and abs(pp[2] - (c[2] + 0.5)) < 0.8 \
-                    and pp[1] - 0.1 < c[1] + 1 and pp[1] + 1.8 > c[1]:
+            if c and d["blocked_by"] is None and self._box_in(pp, c):
                 d["blocked_by"] = "you"
         if r:
             self.swarm.deposit(tid, n.pos, "build", 0.35)
             self.hear_noise(n.pos, 0.5, "break", n.id)
+            self.s.townreg.renew_claim(proj, n.id)          # (getting on with their stretch: nobody else is handed it)
             d = n.d.setdefault("bld", {})
             d["last"] = list(r[:3])
             d["state"] = "laying"
         return r
 
     def build_settle(self, n, tid, proj, i):
-        """Tick off block i if it is already as designed (nothing to lay there); True if it was."""
+        """Tick off block i if it is already as designed (nothing to lay there); True if it was - never charged for, never
+        torn out for a substitute (place_index looks before it asks the stock)."""
         reg = self.s.townreg
         if reg.satisfied(tid, proj, i):
-            reg.place_index(tid, proj, i, place=True)
-            return True
+            return bool(reg.place_index(tid, proj, i, place=True))
         return False
 
     def build_release(self, n, tid, proj):
         self.s.townreg.release_slice(proj, n.id)
+
+    def build_renew(self, n, tid, proj):
+        """They got on with their stretch (brought materials up, say): their claim stays theirs."""
+        self.s.townreg.renew_claim(proj, n.id)
 
     def build_signal(self, n, tid, kind):
         self.swarm.deposit(tid, n.pos, kind, 1.5)
@@ -3914,21 +3948,23 @@ class NPCManager:
         return self.s.townreg.upgrade_station(a, n.id)
 
     def station_to_upgrade(self, n):
-        """A store owner's profession block that the town's stock could now raise a tier (or None)."""
+        """A store owner's profession block that the town's stock could now raise a tier (or None): the stock covers the
+        upgrade's real cost (what upgrade_station charges), so nobody hammers away at one that can only fail."""
         job = n.d.get("job") or {}
         if not job.get("key") or not job.get("anchor"):
             return None
         e = self.s.townreg.by_key.get(job["key"])
         if not e or e.get("owner") != n.id:
             return None
-        from ..items import crafting as K
         st = self.s.townreg.state.get(n.town) or {}
         for a in e.get("anchors", []):
             if a.get("k") == "station" and list(a.get("p", [])) == list(job["anchor"]):
                 tier = int(a.get("tier", 1) or 1)
-                if tier >= 3 or not K.UPGRADES.get((a.get("station"), tier + 1)):
+                cost = self.s.townreg.upgrade_cost(a.get("station"), tier)
+                if cost is None:
                     return None
-                if st.get("stock", {}).get("ore", 0) < 6 or st.get("treasury", 0) < 150 + 200 * tier:
+                stock = st.get("stock", {})
+                if any(stock.get(r, 0.0) < c for r, c in cost.items()) or st.get("treasury", 0) < 150 + 200 * tier:
                     return None
                 return a
         return None
@@ -4525,11 +4561,39 @@ class NPCManager:
         if sm:
             sm["wallet"] = round(sm.get("wallet", 0) + amount, 2)
 
-    def occupies(self, x, y, z):
+    def occupies(self, x, y, z, living=False):
+        """Is anybody's body in block (x, y, z)?  living: only the living who are really in the world count (a body
+        lying there does not hold up a builder: place_index moves it aside, see move_dead_from)."""
         for n in self.active.values():
+            if living and (not n.alive or getattr(n, "state", None) == "capsule"):
+                continue
             if abs(n.pos[0] - (x + 0.5)) < 0.8 and abs(n.pos[2] - (z + 0.5)) < 0.8 and n.pos[1] - 0.1 < y + 1 and n.pos[1] + 1.8 > y:
                 return True
         return False
+
+    def move_dead_from(self, x, y, z, avoid=()):
+        """A block is about to be laid in (x, y, z): the dead lying there are moved to the nearest free place beside it
+        (outside the building's blocks, feet and head) instead of being walled in."""
+        w = self.s.world
+        for n in self.active.values():
+            if n.alive or not self._box_in(n.pos, (x, y, z)):
+                continue
+            fx, fy, fz = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
+            best = None
+            for dy in (0, 1, -1, 2, -2):
+                for dx in range(-3, 4):
+                    for dz in range(-3, 4):
+                        c = (fx + dx, fy + dy, fz + dz)
+                        if c in avoid or (c[0], c[1] + 1, c[2]) in avoid or self._box_in((c[0] + 0.5, c[1], c[2] + 0.5), (x, y, z)):
+                            continue
+                        ok = nav.node_ok(w, *c)
+                        if ok and ok[1] >= nav.STAND_H:
+                            d = dx * dx + dz * dz + dy * dy * 3
+                            if best is None or d < best[0]:
+                                best = (d, c, ok[0])
+            if best is not None:
+                n.pos = [best[1][0] + 0.5, best[2], best[1][2] + 0.5]
+                n.vel = [0.0, 0.0, 0.0]
 
     def trader_pool(self):
         out = []
@@ -4950,9 +5014,7 @@ class NPCManager:
         for i in (getattr(act, "queue", None) or [])[:8]:
             c = reg.world_cell(tid, proj, i)
             if c:
-                order, _ = reg.project_order(proj)
-                bid = order[i][3]
-                bid = int((proj.get("subst") or {}).get(str(bid), bid))
+                bid = self.build_block_of(tid, proj, i)
                 nxt.append([c[0], c[1], c[2], B.BLOCKS[bid]["name"] if bid else "air"])
         crew = []
         for nid in (proj.get("claims") or {}):
