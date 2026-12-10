@@ -17,6 +17,13 @@ Rule: any code that is not the game thread must hold `session.lock` (an `RLock`)
 world state, or post a message to `session.inbox` for the game thread to handle. `App.http_get/http_post`
 already take the lock for session endpoints.
 
+The loop sleeps to the next 50 ms mark; a slow tick is caught up by the next ones (more than 0.5 s behind, ticks
+are dropped), so the game runs slower than real time only when ticks take more than 50 ms on average. Python's full
+garbage collection would stop it for 50-90 ms (more on a slower machine) at a moment of its own choosing, every 20 s or
+so with a big town about: `Session._gc_settle` runs it where a pause goes unnoticed - as the loop starts (the world
+just loaded) and right after each autosave - and freezes what is left (`gc.freeze`), so the collections in between
+walk only what was made since. `stop()` unfreezes.
+
 ## The tick (`Session._tick`)
 
 1. Drain `inbox` (client messages, LLM replies) and new chunks (`chunk_hooks`). While the player is on the road (fast
@@ -30,7 +37,11 @@ already take the lock for session endpoints.
 
 The NPC manager (`sim/npcs.py` `NPCManager.step`) updates every *active* NPC each tick (people within 72 m of
 the player; the rest live on in the coarse background simulation in `sim/background.py`). Path searches share
-a node budget per tick (`PATH_BUDGET`) and the update order rotates, so no tick stalls. A town's background job
+a node budget per tick (`PATH_BUDGET`) and the update order rotates, so no tick stalls. With a crowd about (the 48
+active people of a big town) a tick costs about 0.25 ms per person; most of it is the shared path budget, the body's
+physiology and the senses. Work asked for over and over is kept: a town's spawn point (`TownRegistry.spawn_point`, a
+whole town plan otherwise) per town record, the seats taken per `find_seat` call, node_ok's per-chunk cache read
+straight from `PathSearch.step`. A town's background job
 (`NPCManager.bg_dispatch`) covers the time since the town was last simulated, at most `BG_SPAN` (two game days) at a
 time: a longer gap is caught up by the following jobs.
 
@@ -54,7 +65,14 @@ To add a subsystem: create the class with a reference to the session, add it to 
 
 * `ents` (10 Hz): one record per nearby NPC/creature/item - position, yaw, `anim`, `pose`, `expr` (face),
   `em` (strongest feeling, for body language), `cold`, `pain`, `held`, `sit`, `sleep`, `speech`, `act` (label).
-  `web/js/entities.js` interpolates them on the server's tick clock (see client.md).
+  `web/js/entities.js` interpolates them on the server's tick clock (see client.md). The `anim` sent is what the
+  person is doing, except that a body moving over the ground faster than 0.5 blocks/s since the last snapshot (and
+  short of a teleport) is sent as `walk` (`run` past 3.2) in place of a plain standing anim (`SHOW_AS_WALK`: idle,
+  look_around) - whatever moved it (its own steps, a personal-space push): see `NPCManager._shown_anim`. Any other
+  anim (talk, eat, work, kneel, fight...) is sent as it is: the browser's legs follow the motion it draws anyway, and
+  swapping it for the snapshot or two a push lasts made the arms twitch to a walk and back. Only the snapshot changes; `n.anim`
+  and everything decided from it stay as they are. An item in flight or sliding carries `v`, its velocity in
+  blocks/s (gravity `entities.GRAV` = 22 pulls it down); an item at rest has none.
 * `blocks`, chunk payloads, `hud`, `say`, `npc_reply`, `npc_menu`, `fx`, `combat` and window data.
 
 Adding a field to an NPC snapshot: add it in `NPCManager.snapshots` (keep it small, round floats, omit it when

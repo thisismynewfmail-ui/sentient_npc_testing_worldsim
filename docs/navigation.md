@@ -57,7 +57,9 @@ building.md).
 A search that starts on a ladder or scaffolding marks its first node `ladder`.
 
 The heuristic is slightly greedy (x1.25) so searches stay small. A search runs a few hundred nodes per tick
-(`step(budget)`); all NPCs share `PATH_BUDGET` nodes per tick (`NPCManager.path_budget`). A failed search gives
+(`step(budget)`); all NPCs share `PATH_BUDGET` nodes per tick (`NPCManager.path_budget`). The budget counts nodes,
+so what a node costs is what a tick costs: `step` reads `node_ok`'s per-chunk cache (`World.nav_cache`) directly, one
+lookup per neighbouring column, and falls through to `node_ok` only on a miss (the same answers). A failed search gives
 the partial path to the closest reachable cell. If the person stands in a cell shared with a thin post
 (a fence by a balcony edge) the search starts beside it.
 

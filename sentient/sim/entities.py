@@ -21,6 +21,27 @@ def _solid(world, x, y, z):
     return v > 0 and B.SOLID[v] and B.SHAPE[v] not in ("carpet", "layer", "door", "fence", "pane", "gate", "torch", "sign")
 
 
+_TOPS = {}
+
+
+def _top(world, x, y, z):
+    """Height of the top of what a falling item lands on in this (solid) cell: 1.0 for a full block, 0.5 for a
+    bottom slab, and so on."""
+    xi, yi, zi = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
+    v = world.get(xi, yi, zi)
+    if not v:
+        return 1.0
+    key = (v, world.get_meta(xi, yi, zi))
+    t = _TOPS.get(key)
+    if t is None:
+        try:
+            boxes = B.collision_boxes(v, key[1])
+        except Exception:
+            boxes = ()
+        t = _TOPS[key] = max([b[4] for b in boxes] or [1.0])
+    return t
+
+
 class ItemEntity:
     __slots__ = ("id", "item", "pos", "vel", "age", "owner", "pickup_delay", "thrown_by", "rest")
 
@@ -43,30 +64,62 @@ class ItemEntity:
         if self.rest:
             return
         self.vel[1] -= GRAV * dt
-        for axis in (0, 2, 1):
+        for axis in (0, 2):
             np_ = list(self.pos)
             np_[axis] += self.vel[axis] * dt
-            if _solid(world, np_[0], np_[1] + (0.0 if axis != 1 else 0.0), np_[2]):
-                if axis == 1 and self.vel[1] < 0:
-                    self.pos[1] = math.floor(self.pos[1]) + 0.001 if _solid(world, self.pos[0], self.pos[1] - 0.01, self.pos[2]) else self.pos[1]
-                    self.vel[1] = 0.0
-                    self.vel[0] *= 0.5
-                    self.vel[2] *= 0.5
-                    if abs(self.vel[0]) + abs(self.vel[2]) < 0.05:
-                        self.rest = True
-                else:
-                    self.vel[axis] *= -0.25
+            if _solid(world, np_[0], np_[1], np_[2]):
+                self.vel[axis] *= -0.25
             else:
                 self.pos[axis] = np_[axis]
+        ny = self.pos[1] + self.vel[1] * dt
+        if self.vel[1] < 0:
+            land = self._landing(world, ny)
+            if land is not None:
+                # down onto the ground: set it on the surface it hit, in that same tick (no hovering above it and
+                # dropping again in little hops)
+                self.pos[1] = land
+                self.vel[1] = 0.0
+                self.vel[0] *= 0.5
+                self.vel[2] *= 0.5
+                if abs(self.vel[0]) + abs(self.vel[2]) < 0.05:
+                    self.vel[0] = self.vel[2] = 0.0
+                    self.rest = True
+            else:
+                self.pos[1] = ny
+        elif _solid(world, self.pos[0], ny, self.pos[2]):
+            self.vel[1] *= -0.25                     # up against a ceiling
+        else:
+            self.pos[1] = ny
         self.vel[0] *= (1 - 2.0 * dt)
         self.vel[2] *= (1 - 2.0 * dt)
         if self.pos[1] < -5:
             self.pos[1] = -5
             self.rest = True
 
+    def _landing(self, world, ny):
+        """Where an item falling from its height to ny this tick comes down: the top of the first solid thing in the
+        cells it passes through (a fast fall can cross more than one cell in a tick), or None if nothing is in the way.
+        An item already stuck inside a block stays where it is (as it always did)."""
+        x, z, y = self.pos[0], self.pos[2], self.pos[1]
+        for cy in range(int(math.floor(y)), int(math.floor(ny)) - 1, -1):
+            if not _solid(world, x, cy, z):
+                continue
+            surf = cy + _top(world, x, cy, z)
+            if surf > y + 1e-6:
+                return math.floor(y) + 0.001 if _solid(world, x, y - 0.01, z) else y     # inside it: stays put
+            if ny < surf:
+                return surf + 0.001
+            return None                              # above a slab or a step in its cell: still falling onto it
+        return None
+
     def snapshot(self):
-        return {"id": self.id, "type": "item", "k": self.item["k"], "n": self.item["n"], "p": [round(c, 2) for c in self.pos],
-                "col": self.item.get("col"), "q": self.item.get("q")}
+        d = {"id": self.id, "type": "item", "k": self.item["k"], "n": self.item["n"], "p": [round(c, 2) for c in self.pos],
+             "col": self.item.get("col"), "q": self.item.get("q")}
+        if not self.rest:
+            # in flight or sliding: its velocity (blocks/s; gravity GRAV pulls vy down) so the browser can carry it
+            # smoothly between snapshots instead of drawing straight chords and holding it in the air
+            d["v"] = [round(c, 2) for c in self.vel]
+        return d
 
 
 class EntityManager:

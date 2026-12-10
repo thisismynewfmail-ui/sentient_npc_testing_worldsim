@@ -463,7 +463,10 @@ export class Player {
       }
     }
     if (input.wasPressed('drop') && held) {
-      g.link.send({ t: 'inv', op: 'drop', a: g.inv.hotbar, n: input.isDown('sprint') ? held.n : 1 });
+      const n = input.isDown('sprint') ? held.n : 1;
+      g.link.send({ t: 'inv', op: 'drop', a: g.inv.hotbar, n });
+      // it leaves the hand at once (drawn flying until the server's item takes over: entities.js predictDrop)
+      if (g.entities && g.entities.predictDrop) g.entities.predictDrop(held, n);
     }
     if (input.wasPressed('holster')) {
       this.drawn = !this.drawn;

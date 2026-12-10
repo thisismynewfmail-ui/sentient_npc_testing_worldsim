@@ -408,6 +408,17 @@ then only counted (and kept in `errors.log`), a person whose update keeps failin
 goes on living, and the browser's questions about looks are always answered.
 
 ```bash
+python tests/test_motion_client.py
+```
+
+A few seconds: the browser's own code in Node, on a fake clock, shows people and things moving smoothly when the
+server's game time runs slower than real time (86%) and snapshots come in clumps: the render clock learns the server's
+rate and stays inside the snapshots, a walker is drawn at an even speed with the walk cycle following what is drawn
+(nobody slides with still legs or walks on the spot), a late snapshot is blended in rather than jumped to, a thrown item
+falls without rising, hanging or stepping back, an item dropped with Q leaves the hand at once and is handed over to the
+server's item without a jump, and people's models are built a few per frame, nearest first.
+
+```bash
 python tests/test_browser_play.py
 ```
 
@@ -446,6 +457,16 @@ edge; no bee colony or other animal that goes for whoever comes near lives in a 
 the street; a hound struck in town snaps back, set on by two it is driven off with its pack; nothing bites through a closed
 door; someone who sees a raider cries out, the weak get indoors and shut the door, a guard goes for it; a raid is
 announced, the bell rings and the raiders withdraw before it costs the town more than a raid may.
+
+```bash
+python tests/test_lag.py            # --quick: the made-up-world part only (a second)
+```
+
+Lag with many people about, on the server. A dropped item comes down on the top of what it hits in the tick it hits it
+(no hovering above the ground and falling again in little hops) and its snapshots carry its velocity while it flies; a
+body standing about (idle, looking round) that is pushed or steps along is shown walking, never someone sitting or a
+teleport, someone talking, eating or at work keeps showing that while pushed, and what the person is doing is left as it was; the seat a person picks, a town's spawn point and the weather a body feels
+are exactly what they were before the work was cut down; the game loop's garbage collector is settled at load.
 
 ```bash
 python tests/test_collision.py

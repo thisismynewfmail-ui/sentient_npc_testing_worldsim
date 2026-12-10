@@ -60,10 +60,14 @@ def block_boxes(world, x, y, z, bid=None, meta=None, doors_open=False):
 def _overlaps(world, x0, y0, z0, x1, y1, z1, doors_open=False):
     """List of world-space boxes intersecting the AABB."""
     out = []
+    get = world.get
     for bx in range(int(math.floor(x0)), int(math.floor(x1 - 1e-9)) + 1):
         for by in range(int(math.floor(y0)) - 1, int(math.floor(y1 - 1e-9)) + 1):
             for bz in range(int(math.floor(z0)), int(math.floor(z1 - 1e-9)) + 1):
-                for b in block_boxes(world, bx, by, bz, doors_open=doors_open):
+                bid = get(bx, by, bz)
+                if bid == 0:
+                    continue                     # air (most of the cells a body takes up): no boxes
+                for b in block_boxes(world, bx, by, bz, bid, doors_open=doors_open):
                     ax0, ay0, az0, ax1, ay1, az1 = bx + b[0], by + b[1], bz + b[2], bx + b[3], by + b[4], bz + b[5]
                     if ax1 > x0 and ax0 < x1 and ay1 > y0 and ay0 < y1 and az1 > z0 and az0 < z1:
                         out.append((ax0, ay0, az0, ax1, ay1, az1))
@@ -411,9 +415,11 @@ def holding_on(world, pos, w=W_HALF):
     return not standing(world, pos, w)
 
 
+_WATER = B.bid("water")
+
+
 def is_water(world, x, y, z):
-    v = world.get(x, y, z)
-    return v == B.bid("water")
+    return world.get(x, y, z) == _WATER
 
 
 _DIRS8 = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142)]
@@ -491,6 +497,11 @@ class PathSearch:
         world, openh, came, gcost, info = self.world, self.openh, self.came, self.gcost, self.info
         gx, gy, gz = self.goal
         near, cost_fn, h = self.near, self.cost_fn, self.h
+        # node_ok's per-chunk cache, read here directly: the search asks it thousands of times a tick, and the lookup
+        # (the same answer node_ok gives; a miss falls through to it) is most of the cost of a step
+        nc = getattr(world, "nav_cache", None)
+        nc_get = nc.get if nc is not None else None
+        MISS = _MISS
         n = 0
         while openh and self.expanded < self.max_nodes and n < budget:
             f, gc, cur = heapq.heappop(openh)
@@ -515,8 +526,11 @@ class PathSearch:
                 diag = dx != 0 and dz != 0
                 if back is not None and ((dx, dz) == back or (diag and ((dx, 0) == back or (0, dz) == back))):
                     continue
+                cd = nc_get((nx >> 4, nz >> 4)) if nc_get is not None else None
                 for ny in (y, y + 1, y - 1, y - 2, y - 3):
-                    ok = node_ok(world, nx, ny, nz)
+                    ok = cd.get((nx, ny, nz), MISS) if cd is not None else MISS
+                    if ok is MISS:
+                        ok = node_ok(world, nx, ny, nz)
                     if not ok:
                         continue
                     s_n, hr = ok
@@ -611,7 +625,7 @@ class PathSearch:
             # ladders
             for dy in (1, -1):
                 ny = y + dy
-                if is_ladder(world, x, y, z) or is_ladder(world, x, ny, z) or (dy < 0 and is_ladder(world, x, y - 1, z)):
+                if (here and B.CLIMB[here]) or is_ladder(world, x, ny, z) or (dy < 0 and is_ladder(world, x, y - 1, z)):
                     b = world.get(x, ny, z)
                     b2 = world.get(x, ny + 1, z)
                     if b is None or b2 is None:
@@ -629,7 +643,7 @@ class PathSearch:
                         info[nk] = (float(ny), "ladder")
                         heapq.heappush(openh, (ng + h(x, ny, z), ng, nk))
             # swimming
-            if self.allow_swim and (is_water(world, x, y, z) or is_water(world, x, y - 1, z)):
+            if self.allow_swim and (here == _WATER or is_water(world, x, y - 1, z)):
                 for (dx, dy, dz) in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0)):
                     nx, ny, nz = x + dx, y + dy, z + dz
                     if is_water(world, nx, ny, nz) or (dy == 1 and node_ok(world, nx, ny, nz)):

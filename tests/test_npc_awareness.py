@@ -220,14 +220,20 @@ def main():
             check(expo > 0.25, "%s is underdressed now (exposure %.2f)" % (target.name, expo))
             sh0 = target.mind.emotions.get("shame", 0.0)
             observer.next_perceive = target.next_perceive = 0.0
-            ticks(s, 12)
-            by = [oid for oid, _ in target.watched_by]
-            check(target.watched > 0.2 and any(x != p.id for x in by),
-                  "being looked at by neighbours counts: watched %.2f by %s" % (target.watched, [mgr.name_of(x) for x in by]))
-            check(p.id not in by, "the player, far away and looking elsewhere, is not one of the watchers")
-            ticks(s, 30)
+            # who watches is sampled over a short window, not read at one instant: people about come and go between ticks
+            # (the scene differs from run to run with the order chunks and people arrive in), and the shame must come from
+            # someone who really was looking
+            peak, peak_by, everyone = 0.0, [], set()
+            for _ in range(42):
+                ticks(s, 1)
+                cur = [oid for oid, _ in target.watched_by]
+                everyone.update(cur)
+                if target.watched > peak and any(x != p.id for x in cur):
+                    peak, peak_by = target.watched, cur
+            check(peak > 0.2, "being looked at by neighbours counts: watched %.2f by %s" % (peak, [mgr.name_of(x) for x in peak_by]))
+            check(p.id not in everyone, "the player, far away and looking elsewhere, is not one of the watchers")
             src = (target.mind.sources.get("shame") or [{}])[-1]
-            check(target.mind.emotions.get("shame", 0.0) > sh0 and src.get("src") in by,
+            check(target.mind.emotions.get("shame", 0.0) > sh0 and src.get("src") in everyone,
                   "%s feels ashamed because %s can see them (%s)" % (target.name, mgr.name_of(src.get("src")), src.get("why")))
             br = mgr.brains.get(target.id)
             reacted = False
