@@ -1366,13 +1366,21 @@ class WildMind:
             return
         dx, dz = c.pos[0] - t["x"], c.pos[2] - t["z"]
         d = math.hypot(dx, dz) or 1.0
-        if d > t["r"] * 1.1 + m.TOWN_MARGIN + 16.0:
-            c.left = True                                    # out of sight of the town: gone
+        rt = m.rt
+        if getattr(c, "leave_t", None) is None:
+            c.leave_t, c.leave_best, c.leave_gain, c.leave_side = rt, d, rt, 1.0
+        if d > t["r"] * 1.1 + m.TOWN_MARGIN + 16.0 or rt - c.leave_t > 60.0:
+            c.left = True                                    # out of sight of the town (or slipped away at last): gone
             return
         c.state, c.target = "leave", None
         speed = c.base_speed * c.phen.get("speed", 1.0)
-        if not self._go(c, dx / d, dz / d, speed * 0.9):
-            self._go(c, -dz / d, dx / d, speed * 0.6)       # the way out is blocked: round it
+        if d > c.leave_best + 0.5:
+            c.leave_best, c.leave_gain = d, rt
+        elif rt - c.leave_gain > 4.0:
+            c.leave_side, c.leave_gain = -c.leave_side, rt  # getting no further out (water, walls): round the other way
+        veer = 0.8 * c.leave_side if rt - c.leave_gain > 1.5 else 0.0
+        if not self._go(c, dx / d - dz / d * veer, dz / d + dx / d * veer, speed * 0.9):
+            self._go(c, -dz / d * c.leave_side, dx / d * c.leave_side, speed * 0.6)
         c.anim = "run"
 
     # ================================================================== moving
