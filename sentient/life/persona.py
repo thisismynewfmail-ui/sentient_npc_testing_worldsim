@@ -150,6 +150,10 @@ def derive_tags(rng, temper, culture, wealth_tier, profession=None, age=30, sex=
             add("martial", 0.6)
         if profession in ("musician",):
             add("musical", 0.6)
+        if profession == "explorer":                 # explorers v2: the lodge's cartographers (see sim/explorers.py)
+            add("adventurous", 0.3)
+            add("curious", 0.2)
+            add("outdoorsy", 0.4)
     if age < 13:
         tags["child"] = 1.0
     elif age < 18:

@@ -9,7 +9,7 @@
 //
 // A shot: {"name": "town", "pos": [x, y, z] | "spawn" | {"town": "<id or index>", "dy": 30, "back": 40},
 //          "yaw": 0.6, "pitch": -0.35, "hour": 12, "weather": "snow"|"rain"|"clear"|"auto", "wait": 4, "hud": false,
-//          "debug": false}
+//          "debug": false, "send": [<game messages sent once the chunks around are loaded, e.g. an admin command>]}
 // Without --shots a default set is taken around the starting town.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -111,6 +111,7 @@ async function main() {
       for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) { all++; const c = w.chunk(cx + dx, cz + dz); if (c && c.meshes.length && !c.dirty) ok++; }
       return ok >= all - 2 && w.loading.size === 0;
     }, null, { timeout: 180000, polling: 500 }).catch(() => console.log('  (not every chunk meshed in time)'));
+    if (s.send) await page.evaluate((msgs) => { const g = window.__boot.game; for (const m of msgs) g.link.send(m); }, s.send);
     await sleep((s.wait || 3) * 1000);
     await page.evaluate(({ p, yaw, pitch }) => { const g = window.__boot.game; g.player.setPos(p); g.player.yaw = yaw; g.player.pitch = pitch; }, { p, yaw, pitch: s.pitch || 0 });
     await sleep(400);
@@ -129,7 +130,7 @@ async function main() {
     });
     if (lines.length && args.verbose) console.log('  hidden lines: ' + JSON.stringify(lines));
     const file = path.join(out, s.name + '.png');
-    await page.screenshot({ path: file });
+    await page.screenshot({ path: file, timeout: 180000 });   // (software rendering on a busy machine can take a while)
     console.log(`${file}  at ${p.map((v) => v.toFixed(0)).join(',')}  (${((Date.now() - tw) / 1000).toFixed(1)}s)`);
     if (s.debug) await page.evaluate(() => window.__boot.game.debug.setNpcDebug(false));
   }
