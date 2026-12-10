@@ -458,10 +458,17 @@ def slow_checks():
         s._handle(conn, {"t": "join"})
         if far is not None:
             s.player.pos = [far["x"] + 0.5, far["h"] + 2.0, far["z"] + 0.5]
-            for _ in range(200):
+            woke, people, slow, in_worker, t1 = None, 0, 0.0, False, time.time()
+            while time.time() - t1 < 180 and not (woke and people):
+                t2 = time.perf_counter()
                 s._tick(0.05)
-            woke = far["id"] not in reg.dormant and reg.buildings.get(far["id"])
-            people = len(s.npcs.by_town.get(far["id"], []))
+                slow = max(slow, time.perf_counter() - t2)
+                in_worker = in_worker or far["id"] in reg.waking
+                time.sleep(0.01)
+                woke = far["id"] not in reg.dormant and reg.buildings.get(far["id"])
+                people = len(s.npcs.by_town.get(far["id"], []))
+            check(in_worker, "the town is surveyed in a worker process, not on the game thread (slowest tick %.0f ms)"
+                  % (slow * 1000))
             check(bool(woke) and people > 0, "walking up to a dormant town wakes it: %d buildings, %d people"
                   % (len(reg.buildings.get(far["id"], [])), people))
         n_dormant = len(reg.dormant)

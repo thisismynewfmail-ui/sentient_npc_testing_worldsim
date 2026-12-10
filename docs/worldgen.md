@@ -197,9 +197,11 @@ What makes the largest worlds possible:
 * **dormant towns** (`TownRegistry.dormant`, from `options.LAZY_SIZE` = 16384): at creation only the towns within
   `HOME_RADIUS` (1500 blocks) of where you start, and the capitals, are surveyed and peopled. The others are planned and on
   the map (their chunks generate as usual) but have no building directory and nobody living there yet. A dormant town wakes
-  when the player comes within `WAKE_RADIUS` (1100 blocks: its survey runs in a worker process, `TownRegistry.wake`), at once
-  if the player is already standing in it, and every `WAKE_TRICKLE` seconds the nearest one wakes anyway, so the world fills
-  in. A woken town is peopled a household at a time (`NPCManager._populate_iter` / `_populate_step`, at most ~6 ms a tick);
+  when the player comes within `WAKE_RADIUS` (1100 blocks; at most three surveys queued, but one the player is standing in
+  always goes in), and every `WAKE_TRICKLE` seconds the nearest one wakes anyway, so the world fills in. The survey always
+  runs in a worker process (`TownRegistry.wake`; a metropolis takes about half a second, never on the game thread); a survey
+  that fails is asked again, and after three failures the town is left as an empty place. A woken town is peopled a
+  household at a time (`NPCManager._populate_iter` / `_populate_step`, at most ~6 ms a tick);
   its people then live in the background like everyone else, its explorers form a guild, and it saves like any other town.
   Dormant towns sleep: no development, no projects, and their files are written once (`towns/_dormant.json` lists them).
 

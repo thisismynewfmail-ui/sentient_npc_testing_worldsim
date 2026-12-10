@@ -142,6 +142,7 @@ class TownRegistry:
         self.waking = {}         # tid -> future of the town's survey (a worker process)
         self.wake_pool = None
         self.wake_t = 0.0
+        self.wake_fails = {}     # tid -> failed surveys (a town that keeps failing is left unsurveyed)
         self._dormant_saved = set()
 
     # ------------------------------------------------------------------ genesis
@@ -638,36 +639,40 @@ class TownRegistry:
     def is_dormant(self, tid):
         return tid in self.dormant
 
-    def wake(self, tid, now=False):
-        """Wake a dormant town: its survey runs in a worker process (now=True: right here, for a town someone is already
-        standing in), then its people are raised (NPCManager.populate_soon).  Returns True if it was dormant."""
+    def wake(self, tid):
+        """Wake a dormant town: its survey runs in a worker process (never on the game thread: a metropolis takes about
+        half a second), then its people are raised a household at a time (NPCManager.populate_soon).  Returns True if
+        it was dormant."""
         if tid not in self.dormant:
             return False
         t = self.s.town_by_id.get(tid)
         if t is None:
             self.dormant.discard(tid)
             return False
-        if now:
-            fut = self.waking.pop(tid, None)
-            if fut is not None:
-                fut.cancel()
-            _, ent = town_directory(t, self.s.seed, self.aest.to_json() if self.aest else None)
-            self._woken(tid, ent)
-            return True
         if tid in self.waking:
             return True
-        if self.wake_pool is None:
+        aj = self.aest.to_json() if self.aest else None
+        for attempt in (0, 1):
+            if self.wake_pool is None:
+                try:
+                    ctx = multiprocessing.get_context("spawn")
+                    self.wake_pool = cf.ProcessPoolExecutor(max_workers=1, mp_context=ctx) if attempt == 0 \
+                        else cf.ThreadPoolExecutor(max_workers=1)
+                except Exception:
+                    self.wake_pool = cf.ThreadPoolExecutor(max_workers=1)
             try:
-                ctx = multiprocessing.get_context("spawn")
-                self.wake_pool = cf.ProcessPoolExecutor(max_workers=1, mp_context=ctx)
-            except Exception:
-                self.wake_pool = cf.ThreadPoolExecutor(max_workers=1)
-        try:
-            self.waking[tid] = self.wake_pool.submit(town_directory, t, self.s.seed, self.aest.to_json() if self.aest else None)
-        except Exception:
-            _, ent = town_directory(t, self.s.seed, None)
-            self._woken(tid, ent)
-        return True
+                self.waking[tid] = self.wake_pool.submit(town_directory, t, self.s.seed, aj)
+                return True
+            except Exception as e:                # (a broken pool: a fresh one - a thread, if processes keep failing)
+                print("town survey pool unavailable (%s)" % e)
+                self._retire_wake_pool()
+        return True                               # (still dormant: asked again on the next round)
+
+    def _retire_wake_pool(self):
+        pool, self.wake_pool = self.wake_pool, None
+        if pool is not None:
+            from ..core import pools
+            pools.retire(pool)
 
     def _woken(self, tid, ent):
         self.waking.pop(tid, None)
@@ -688,14 +693,20 @@ class TownRegistry:
     def _wake_step(self, dt):
         """Finished surveys come in; towns near the player wake; now and then the nearest dormant town wakes anyway."""
         for tid, fut in list(self.waking.items()):
-            if fut.done():
-                try:
-                    _, ent = fut.result()
-                except Exception as e:
-                    print("waking %s failed (%s): surveying here" % (tid, e))
-                    t = self.s.town_by_id.get(tid)
-                    ent = town_directory(t, self.s.seed, None)[1] if t else []
-                self._woken(tid, ent)
+            if not fut.done():
+                continue
+            try:
+                _, ent = fut.result()
+            except Exception as e:
+                self.waking.pop(tid, None)
+                fails = self.wake_fails[tid] = self.wake_fails.get(tid, 0) + 1
+                print("waking %s failed (%s)%s" % (tid, e, ": left unsurveyed" if fails >= 3 else ""))
+                if isinstance(e, cf.BrokenExecutor):
+                    self._retire_wake_pool()
+                if fails >= 3:
+                    self._woken(tid, [])          # (a place on the map that nobody lives in, rather than a retry forever)
+                continue                          # (otherwise still dormant: asked again on the next round)
+            self._woken(tid, ent)
         self.wake_t += dt
         if self.wake_t < 1.0 or not self.dormant:
             return
@@ -712,20 +723,15 @@ class TownRegistry:
         near.sort()
         for d, tid in near:
             t = self.s.town_by_id[tid]
-            if d < t.get("r", 40) * 1.2 + 24:
-                self.wake(tid, now=True)          # (teleported or walked into a sleeping town: it wakes at once)
-            elif d < WAKE_RADIUS and len(self.waking) < 3:
-                self.wake(tid)
+            if d < t.get("r", 40) * 1.2 + 24 or (d < WAKE_RADIUS and len(self.waking) < 3):
+                self.wake(tid)                    # (teleported into a sleeping town: surveyed even past the limit)
         if trickle >= WAKE_TRICKLE and near and not self.waking:
             trickle = 0.0
             self.wake(near[0][1])
         self.trickle_t = trickle
 
     def shutdown(self):
-        pool, self.wake_pool = self.wake_pool, None
-        if pool is not None:
-            from ..core import pools
-            pools.retire(pool)
+        self._retire_wake_pool()
 
     def style_net(self, t):
         """The town's StyleNet, trained on its standing buildings the first time it is needed."""
