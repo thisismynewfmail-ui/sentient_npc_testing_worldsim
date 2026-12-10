@@ -1206,9 +1206,10 @@ class Build(Action):
     materials from the site's depot, walk to a spot to stand within arm's reach of the next block - with a clear
     line to it, never through a wall - and lay it: a slab before the walls on it, the stairs before the storey above.
     Where nothing reaches, put up scaffolding a section at a time, climbing it as it rises, and work from the top,
-    holding on.  A block nobody can get near after several tries is laid with a long pole, and in the end from
-    wherever they stand, so no site ever stalls.  Every block laid leaves a building signal on the swarm field, so
-    willing neighbours who sense it come and take the next stretch."""
+    holding on - or step from its top onto the roof courses already laid and work from there.  A block nobody can get
+    near after several tries is laid with a long pole, and in the end any way at all (from the site, never from afar),
+    so no site ever stalls.  Every block laid leaves a building signal on the swarm field, so willing neighbours who
+    sense it come and take the next stretch."""
     name = "build"
     label = "building"
     group = "work"
@@ -1235,6 +1236,7 @@ class Build(Action):
         self.bad_spots = set()                   # spots they found no way to (not tried again)
         self.bad_cols = set()                    # scaffolding columns whose foot they found no way to
         self.spot_fails = {}                     # target index -> spots that came to nothing
+        self.away = 0                            # tries that failed before they ever got near the site
         npc.d["bld"] = {"proj": self.proj.get("key"), "kind": self.proj.get("kind"), "why": self.kw.get("joined"), "state": "planning"}
         return True
 
@@ -1261,8 +1263,22 @@ class Build(Action):
         c[what] = c.get(what, 0) + 1
 
     def _mark_hard(self, i):
+        npc = getattr(self, "_npc", None)
+        if npc is not None and not self._at_site(npc):
+            # they never got near it (a locked door, a pocket in a hillside on the way): that is about the way to the
+            # site, not about the block - it is not counted toward a pole, and a builder who can't get there gives up
+            self.away += 1
+            return
         h = self.proj.setdefault("hard", {})
         h[str(i)] = int(h.get(str(i), 0)) + 1
+
+    def _at_site(self, npc):
+        """Has the builder got to the site - near the block they are after?"""
+        from . import buildmind as BM
+        if not self.target:
+            return True
+        c = self.target[1]
+        return math.hypot(npc.pos[0] - c[0] - 0.5, npc.pos[2] - c[2] - 0.5) <= BM.SITE_R
 
     def _requeue(self, i):
         self.queue = [q for q in self.queue if q != i] + [i]
@@ -1302,8 +1318,9 @@ class Build(Action):
                         return "run"
         if self.phase == "plan":
             return self._plan(npc, ctx)
-        if self.phase in self.MOVING and self.target is not None and self.phase != "aside" and self._hard(self.target[0]) >= 2:
-            # the block holding up the building may now be laid any way at all: stop and do it from here
+        if self.phase in self.MOVING and self.target is not None and self.phase != "aside" and self._hard(self.target[0]) >= 2 \
+                and ctx.build_in_reach(npc, self.target[1], far=2, tid=self.tid, proj=self.proj):
+            # the block holding up the building may now be laid any way at all: stop and do it from here (on the site)
             self.mover, self.search = None, None
             npc.vel[0] = npc.vel[2] = 0.0
             self.carry = max(self.carry, 1)
@@ -1470,6 +1487,7 @@ class Build(Action):
             if bid:
                 self.carry = max(0, self.carry - 1)
             self.laid += 1
+            self.away = 0                        # (they are at the site and at work)
             npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + 0.003)
         self.queue = [q for q in self.queue if q != i]
         self.target = None
@@ -1502,6 +1520,9 @@ class Build(Action):
         return None
 
     def _plan(self, npc, ctx):
+        if self.away > 4:
+            ctx.build_release(npc, self.tid, self.proj)
+            return "fail"                        # no way to the site from here: someone else will take the work
         if not self.queue:
             c = ctx.build_claim(npc, self.tid, self.proj)
             if not c:

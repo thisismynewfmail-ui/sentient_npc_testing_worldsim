@@ -358,6 +358,31 @@ def is_ladder(world, x, y, z):
     return bool(v) and B.CLIMB[v]
 
 
+def scaffold_at(world, x, y, z):
+    """Scaffolding to take hold of in feet cell (x, y, z): a section there, or the top section of a column just below."""
+    for yy in (y, y - 1):
+        v = world.get(x, yy, z)
+        if v and B.SHAPE[v] == "scaffold":
+            return True
+    return False
+
+
+def standing(world, pos, w=W_HALF):
+    """Is there something under the feet of a body at pos?"""
+    x, y, z = pos
+    return bool(_overlaps(world, x - w, y - 0.05, z - w, x + w, y + 0.001, z + w))
+
+
+def holding_on(world, pos, w=W_HALF):
+    """Is a body with its feet at pos holding on to a ladder or scaffolding - in a climbable cell or right above the top
+    of one - with nothing under its feet?"""
+    x, y, z = pos
+    cx, cy, cz = int(math.floor(x)), int(math.floor(y + 0.05)), int(math.floor(z))
+    if not (is_ladder(world, cx, cy, cz) or is_ladder(world, cx, cy - 1, cz)):
+        return False
+    return not standing(world, pos, w)
+
+
 def is_water(world, x, y, z):
     v = world.get(x, y, z)
     return v == B.bid("water")
@@ -384,8 +409,10 @@ class PathSearch:
         self.failed = False
         sx, sy, sz = start
         st = node_ok(world, sx, sy, sz)
+        clinging = False
         if st is None and is_ladder(world, sx, sy, sz):
             st = (float(sy), STAND_H)    # holding on to a ladder or scaffolding: the way starts where they cling
+            clinging = True
         if st is None:
             # start may be mid-air or slightly off: search a few cells around
             for dy in (0, 1, -1, 2, -2):
@@ -410,7 +437,7 @@ class PathSearch:
         self.openh = [(self.h(*self.start), 0.0, self.start)]
         self.came = {self.start: None}
         self.gcost = {self.start: 0.0}
-        self.info = {self.start: (st[0], "duck" if st[1] < STAND_H else "")}
+        self.info = {self.start: (st[0], "ladder" if clinging else ("duck" if st[1] < STAND_H else ""))}
         self.expanded = 0
         self.best = (self.h(*self.start), self.start)
 
@@ -467,8 +494,10 @@ class PathSearch:
                         # a raised plaza) - hops cost a little more, so stairs and ramps are preferred
                         if rise <= 1.0 + 1e-6 and not diag:
                             sb = world.get(nx, ny - 1, nz)
-                            if not (sb and B.SHAPE[sb] == "stairs" and (world.get_meta(nx, ny - 1, nz) & 3) == _FACE.get((dx, dz))
-                                    and not (world.get_meta(nx, ny - 1, nz) & 4)):
+                            if "ladder" in info[cur][1]:
+                                pass                     # off a ladder or scaffolding they climb over onto the ledge
+                            elif not (sb and B.SHAPE[sb] == "stairs" and (world.get_meta(nx, ny - 1, nz) & 3) == _FACE.get((dx, dz))
+                                      and not (world.get_meta(nx, ny - 1, nz) & 4)):
                                 # a hop is only onto plain ground or a plain block (a terrace, a raised floor) - never
                                 # onto furniture, a bed, a chest, or up the side of a staircase
                                 if not sb or B.SHAPE[sb] not in ("cube", "farmland") or B.FURNITURE[sb] or B.CONTAINER[sb] \
@@ -480,6 +509,8 @@ class PathSearch:
                     if rise < -3.2:
                         continue
                     if rise < -1.2:
+                        if "ladder" in info[cur][1]:
+                            continue             # off a ladder or scaffolding: they climb down, never let go and drop
                         flag = "drop"
                     # going down: the neighbour column must be open from where we land up to head height at
                     # the top (never step or drop "through" a floor, a table or the upper storey)
@@ -521,6 +552,26 @@ class PathSearch:
                         info[nk] = (s_n, flag)
                         heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
                     break  # only one vertical option per column
+                else:
+                    # nowhere to stand there, but scaffolding to take hold of, level with their feet or a step down
+                    # (from a roof or a floor beside it): a builder steps across onto it and climbs down
+                    if not diag and node_ok(world, x, y, z):
+                        for ny in (y, y - 1):
+                            if not scaffold_at(world, nx, ny, nz):
+                                continue
+                            if not all(v is not None and not (v and B.SOLID[v]) for v in (world.get(nx, yy, nz) for yy in range(ny, y + 2))):
+                                continue
+                            extra = cost_fn(nx, ny, nz) if cost_fn else 0.0
+                            if extra is None:
+                                continue
+                            nk = (nx, ny, nz)
+                            ng = gc + base + 0.6 + extra
+                            if ng < gcost.get(nk, 1e18):
+                                gcost[nk] = ng
+                                came[nk] = cur
+                                info[nk] = (float(ny), "ladder")
+                                heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
+                            break
             # ladders
             for dy in (1, -1):
                 ny = y + dy
@@ -531,8 +582,11 @@ class PathSearch:
                         continue
                     if (b and B.SOLID[b] and not B.CLIMB[b]) or (b2 and B.SOLID[b2] and not B.CLIMB[b2]):
                         continue
+                    extra = cost_fn(x, ny, z) if cost_fn else 0.0
+                    if extra is None:
+                        continue
                     nk = (x, ny, z)
-                    ng = gc + 1.6
+                    ng = gc + 1.6 + extra
                     if ng < gcost.get(nk, 1e18):
                         gcost[nk] = ng
                         came[nk] = cur
@@ -685,6 +739,12 @@ class Mover:
         if swim:
             ent.vel[1] = 1.6 if ts + 0.2 > ent.pos[1] else -0.4
             np_, nv, og, hit = move_entity(world, ent.pos, ent.vel, dt, gravity=False)
+        elif (not ent.on_ground and holding_on(world, ent.pos)) or \
+                (self.i > 0 and "ladder" in self.path[self.i - 1][4] and not standing(world, ent.pos)):
+            # stepping off a ladder or scaffolding - onto a ledge or a roof: they hold on until their feet are on it
+            # (climbing up to it first), instead of sliding down the rungs as they step across
+            ent.vel[1] = max(-2.2, min(2.2, (ts - ent.pos[1]) * 6.0)) if abs(ts - ent.pos[1]) > 0.02 else 0.0
+            np_, nv, og, hit = move_entity(world, ent.pos, ent.vel, dt, h=DUCK_H if ent.crouch else STAND_H, gravity=False)
         else:
             np_, nv, og, hit = move_entity(world, ent.pos, ent.vel, dt, h=DUCK_H if ent.crouch else STAND_H)
         ent.pos, ent.vel, ent.on_ground = np_, nv, og
@@ -698,8 +758,8 @@ class Mover:
                 self.done = True
                 ent.vel[0] = ent.vel[2] = 0.0
                 return "arrived"
-        # stuck detection
-        if self.last_d is not None and self.last_d - dist < 0.02:
+        # stuck detection (relative to their pace: someone hobbling on a hurt leg at 0.4 m/s is slow, not stuck)
+        if self.last_d is not None and self.last_d - dist < min(0.02, sp * dt * 0.4):
             self.progress_t += dt
         else:
             self.progress_t = 0.0

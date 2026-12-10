@@ -1099,6 +1099,43 @@ class TownRegistry:
                 cache.pop(next(iter(cache)))
         return c
 
+    def project_tops(self, tid, proj):
+        """(x, z) -> the height of the highest solid block of the design in that column: whoever stands below it on the
+        building (inside the roof, under the next storey) would have the building closed over them."""
+        cache = self.__dict__.setdefault("_tops_cache", {})
+        key = (tid, proj.get("key"), proj.get("kind"), proj.get("started"))
+        t = cache.get(key)
+        if t is None:
+            cells, _ = self.project_cells(tid, proj)
+            t = {}
+            for (x, y, z) in cells:
+                if y > t.get((x, z), -10 ** 9):
+                    t[(x, z)] = y
+            cache[key] = t
+            if len(cache) > 32:
+                cache.pop(next(iter(cache)))
+        return t
+
+    def closed_over(self, tid, proj):
+        """pred(x, y, z): would someone standing in feet cell (x, y, z) be up inside the building where the rest of it
+        will close over them - within its walls, on a block of the design that is no floor (the ceiling under a roof,
+        the top of a wall, a cupboard), with more of the design still to come above (inside a roof going up: once it is
+        finished there is no way out)?  Outside the walls - under the eaves, on the doorstep - nothing closes in."""
+        plot = proj.get("plot") if proj.get("kind") != "addition" else None
+        if not plot:
+            return lambda x, y, z: False
+        cells, _ = self.project_cells(tid, proj)
+        floors = self.project_floors(tid, proj)
+        tops = self.project_tops(tid, proj)
+        x0, z0, x1, z1 = plot["x0"], plot["z0"], plot["x1"], plot["z1"]
+
+        def pred(x, y, z):
+            if not (x0 <= x <= x1 and z0 <= z <= z1):
+                return False
+            below = (x, y - 1, z)
+            return below in cells and below not in floors and tops.get((x, z), -10 ** 9) > y
+        return pred
+
     def project_design(self, tid, proj):
         """World cell -> the block the design puts there (substitutes applied when asked for), for every block of it."""
         cache = self.__dict__.setdefault("_design_cache", {})
@@ -1185,15 +1222,65 @@ class TownRegistry:
         return None
 
     def put_scaffold(self, tid, proj, cell):
-        """A section of scaffolding (into air, or over grass and flowers)."""
+        """A section of scaffolding (into air, or over grass and flowers, a layer of snow or fallen leaves)."""
         w = self.s.world
         x, y, z = cell
         cur = w.get(x, y, z)
-        if cur is not None and (cur == 0 or (B.REPLACEABLE[cur] and not B.SOLID[cur] and B.SHAPE[cur] != "scaffold")):
+        if cur is not None and (cur == 0 or (B.REPLACEABLE[cur] and not B.IS_LIQUID[cur] and B.SHAPE[cur] != "scaffold")):
             w.set(x, y, z, B.bid("scaffolding"), 0, ("construction", tid))
             proj.setdefault("scaffold", []).append([x, y, z])
+            self.scaffold_columns().add((x, z))
             return True
         return False
+
+    def scaffold_columns(self):
+        """(x, z) of every column of the builders' scaffolding up in the world (the path costs keep everyone but the
+        builders off it)."""
+        cols = self.__dict__.get("_scaf_cols")
+        if cols is None:
+            cols = set()
+            for st in self.state.values():
+                for proj in st.get("projects", []):
+                    for c in proj.get("scaffold") or ():
+                        cols.add((int(c[0]), int(c[2])))
+            self._scaf_cols = cols
+        return cols
+
+    def _down_from_roof(self, tid, proj):
+        """Anyone still up on the new building when it is done - on its roof, inside it, on a wall top: on a block of
+        it that is no floor - comes down with the scaffolding (their way down): they are set down on the ground beside
+        the building, never left up there."""
+        if not hasattr(self.s, "npcs"):
+            return
+        cells, foot = self.project_cells(tid, proj)
+        floors = self.project_floors(tid, proj)
+        w = self.s.world
+        y0 = proj.get("y") or 0
+        for n in list(self.s.npcs.active.values()):
+            fc = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
+            below = (fc[0], fc[1] - 1, fc[2])
+            if fc[1] <= y0 + 1 or below not in cells or below in floors:
+                continue
+            best = None
+            for r in range(1, 9):
+                for dx in range(-r, r + 1):
+                    for dz in range(-r, r + 1):
+                        if max(abs(dx), abs(dz)) != r or (fc[0] + dx, fc[2] + dz) in foot:
+                            continue
+                        c = nav.nearest_standable(w, fc[0] + dx, y0 + 1, fc[2] + dz, 0)
+                        if c is not None and (c[0], c[2]) not in foot:
+                            best = c
+                            break
+                    if best:
+                        break
+                if best:
+                    break
+            if best is not None:
+                ok = nav.node_ok(w, *best)
+                n.pos = [best[0] + 0.5, (ok[0] if ok else best[1]) + 0.01, best[2] + 0.5]
+                n.vel = [0.0, 0.0, 0.0]
+                n.fall_start = None
+                n.clinging = False
 
     def _clear_site(self, proj):
         """Take the scaffolding down and the depot crate away once the building stands.  Anyone still up on the
@@ -1218,6 +1305,7 @@ class TownRegistry:
         for (x, y, z) in cells:
             if w.get(x, y, z) == sc:
                 w.set(x, y, z, 0, 0, ("construction", None))
+        self.__dict__.pop("_scaf_cols", None)
         if proj.get("depot_block") and proj.get("depot"):
             x, y, z = proj["depot"]
             if w.get(x, y, z) == B.bid("crate"):
@@ -1324,6 +1412,7 @@ class TownRegistry:
             lot["beauty"] = self.aest.score(bp) if self.aest else 0.5
             lot["name"] = proj["spec"].get("name") or lot.get("name")
             lot["label"] = STORES[proj["store"]]["label"] if proj.get("store") else lot.get("label")
+        self._down_from_roof(tid, proj)
         self._clear_site(proj)
         st["built"] += 1
         # what this building did for the town teaches the planner (a home for people who had none, a store the town
