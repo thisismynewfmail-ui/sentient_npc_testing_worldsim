@@ -114,6 +114,38 @@ def quiet_night(s, center, r=64.0):
     return len(gone)
 
 
+def tree_column(w, x0, z0, r=48):
+    """A column near (x0, z0) whose top is a tree's crown over a trunk - nowhere on the ground to stand in it - nearest
+    first, or None: (x, top, z)."""
+    from sentient.world import blocks as B
+    for rr in range(0, r + 1):
+        for dx in range(-rr, rr + 1):
+            for dz in (range(-rr, rr + 1) if abs(dx) == rr else (-rr, rr)):
+                x, z = int(x0) + dx, int(z0) + dz
+                top = w.surface_y(x, z)
+                if top is None or top == 255 or not B.IS_LEAVES[w.get(x, top, z) or 0]:
+                    continue
+                if any("log" in B.BLOCKS[w.get(x, y, z) or 0]["tags"] for y in range(top - 3, top - 9, -1)):
+                    return (x, top, z)
+    return None
+
+
+def packs(s, ex, pockets=True):
+    """What there is of an expedition's packs: in its supplies, and (pockets) in its members' pockets - items tagged with
+    it, on the living person or on their record."""
+    from sentient.sim import explorers as XP
+    out = {k: int(v) for k, v in (ex.get("supplies") or {}).items() if v}
+    key_of = {v: k for k, v in XP.ITEM_OF.items()}
+    for nid in (ex["members"] if pockets else ()):
+        n = s.npcs.active.get(nid)
+        slots = n.inv.slots if n is not None else ((s.npcs.load_record(nid) or {}).get("inv") or {}).get("slots") or []
+        for it in slots:
+            if it and it.get("xp") == ex["id"]:
+                k = key_of.get(it["k"], it["k"])
+                out[k] = out.get(k, 0) + int(it.get("n", 1))
+    return out
+
+
 def run_bg(s, X, ex, until=None, step=60.0, limit=400):
     """Advance an expedition nobody is near (clock jumps of `step` game seconds) until `until(ex)` or it is over."""
     for _ in range(limit):
@@ -420,6 +452,83 @@ def main():
         check(follow, "and that leads somewhere: %s" % (follow[-1] if follow else None))
         run_bg(s, X, ex2, step=60.0)
 
+        # ---------------------------------------------------------------- 6b. what the town already knows; a peak reached
+        # two parties of one town both see the same ancient site before either is home: the chronicle and the news hear
+        # of it once (the second party's news is old news)
+        lms = L.landmarks(s)["list"]
+        dup = None
+        for t_ in s.towns:
+            g_ = X.guilds.get(t_["id"])
+            if not g_ or t_.get("hidden") or t_.get("destroyed") or sum(1 for nid in g_["members"] if X._free(nid)) < 2:
+                continue
+            m_ = next((m_ for m_ in lms if m_["kind"] == "site" and m_["key"] not in g_["known"]), None)
+            gs_ = [gg for sc, gg in X.goals(t_["id"]) if gg["key"] != (m_ or {}).get("key")]
+            if m_ is not None and gs_:
+                dup = (t_, g_, m_, gs_[0])
+                break
+        if dup:
+            t_, g_, m_, goal_ = dup
+            exa = X.launch(t_["id"], goal=goal_, members=[])
+            exb = X.launch(t_["id"], goal=dict(goal_, key=goal_["key"] + ":b"), members=[])
+            for e_ in (exa, exb):
+                if e_ is not None:
+                    e_["phone"] = None
+                    e_.pop("phone_lent", None)
+            if exa is not None and exb is not None:
+                d_ = math.hypot(m_["x"] - t_["x"], m_["z"] - t_["z"])
+                X.note(exa, m_, d_, "north")
+                X.note(exb, m_, d_, "north")
+                n_ev, n_news = len(s.hist.events), len(s.director.news)
+                X.report(exa)
+                X.report(exb)
+                ev_ = [e["text"] for e in s.hist.events[n_ev:] if e.get("type") == "exploration" and m_["name"] in e.get("text", "")]
+                nw_ = [x["text"] for x in s.director.news[n_news:] if m_["name"] in x["text"]]
+                check(len(ev_) == 1 and len(nw_) == 1 and m_["key"] in g_["known"],
+                      "two parties of %s both saw %s: the chronicle and the news hear of it once (%d, %d)" % (t_["name"], m_["name"], len(ev_), len(nw_)))
+                check(sum(1 for r_ in g_.get("reports", []) if r_.get("text") == m_["name"]) == 1, "... and the guild's reports once")
+            else:
+                check(False, "two parties of %s set out (%s, %s)" % (t_["name"], exa and exa["id"], exb and exb["id"]))
+            for e_ in (exa, exb):
+                if e_ is not None:
+                    X._finish(e_, ok=False)
+        else:
+            check(False, "a town whose guild could send two parties out, and a site it does not know")
+        # a high peak an explorer saw is a lead the guild goes after - once: when they have been up there the guild knows
+        # it (nothing they could see from there would ever tell it so) and the next trip goes elsewhere
+        peak = None
+        for t_ in s.towns:
+            g_ = X.guilds.get(t_["id"])
+            if not g_ or t_.get("hidden") or t_.get("destroyed") or any(e_["town"] == t_["id"] for e_ in X.exps.values()) \
+                    or not any(X._free(nid) and nid not in s.npcs.active for nid in g_["members"]):
+                continue
+            m_ = next((m_ for m_ in lms if m_["kind"] == "peak" and 150 < math.hypot(m_["x"] - t_["x"], m_["z"] - t_["z"]) < 600
+                       and m_["key"] not in g_["known"]), None)
+            if m_ is not None:
+                peak = (t_, g_, m_)
+                break
+        if peak:
+            t_, g_, m_ = peak
+            g_["leads"].append({"key": m_["key"], "kind": "peak", "id": None, "name": m_["name"], "x": m_["x"], "z": m_["z"], "y": m_["y"],
+                                "from": None, "t": round(s.clock.t, 1)})
+            goal_ = next((gg for sc, gg in X.goals(t_["id"]) if gg["key"] == m_["key"]), None)
+            lead_ = next((nid for nid in g_["members"] if X._free(nid) and nid not in s.npcs.active), None)
+            exp_ = X.launch(t_["id"], goal=goal_, leader=lead_) if goal_ else None
+            check(exp_ is not None and goal_["type"] == "landmark", "a guild goes after a high peak one of its explorers saw (%s)" % m_["key"])
+            if exp_ is not None:
+                X.force_state(exp_, "travelling")
+                exp_["supplies"]["ration"] = max(exp_["supplies"].get("ration", 0), 30)       # (food enough not to turn back early)
+                exp_["supplies"]["water_flask"] = max(exp_["supplies"].get("water_flask", 0), 30)
+                set_hour(s, 7.0)
+                exp_["t_last"] = s.clock.t
+                run_bg(s, X, exp_, step=60.0)
+                check(exp_["id"] not in X.exps and m_["key"] in g_["known"] and not any(ld["key"] == m_["key"] for ld in g_.get("leads", [])),
+                      "they went up there and came home: the guild knows the peak, and it is a lead no more (%s)" % (
+                          [h_.get("found") for h_ in g_.get("history", [])[-1:]]))
+                check(not any(gg["key"] == m_["key"] for sc, gg in X.goals(t_["id"])), "... so the next trip goes elsewhere (%s)" % (
+                    [gg["key"] for sc, gg in X.goals(t_["id"])][:3]))
+        else:
+            print("     (no peak within reach of a guild in this world)")
+
         # ---------------------------------------------------------------- 7. in the world near the player
         home = s.meta.get("start_town")
         hgld = X._guild(home)
@@ -514,15 +623,30 @@ def main():
         if ex3["id"] in X.exps:
             set_hour(s, 19.8)
             ex3["state"] = "travelling"
+            laid = []
+            place0 = X.place_camp
+
+            def place_(e_):
+                was = (e_.get("camp") or {}).get("placed")
+                r_ = place0(e_)
+                c_ = e_.get("camp") or {}
+                if not was and c_.get("fire"):
+                    # (who stands in the fire's cell the moment it is laid, and whose body is inside its box)
+                    laid.append((tuple(c_["fire"]), s.npcs.occupies(*c_["fire"]),
+                                 [s.npcs.active[m_].name for m_ in e_["members"] if m_ in s.npcs.active and nav.embedded(w, s.npcs.active[m_].pos)]))
+                return r_
+            X.place_camp = place_
             for _ in range(40):
                 quiet_night(s, ex3["pos"])
                 ticks(s, 10, 0.01)
                 if (ex3.get("camp") or {}).get("placed"):
                     break
+            X.place_camp = place0
             camp = ex3.get("camp") or {}
             fire = camp.get("fire")
             beds = camp.get("beds") or []
             check(ex3["state"] == "camping" and fire and w.get(*fire) == B.CAMPFIRE, "at dusk they make camp: a campfire at %s" % fire)
+            check(laid and not laid[0][1] and not laid[0][2], "the fire is laid where nobody stands (not in the leader's own spot: %s)" % laid)
             check(len(beds) >= 1 and all(w.get(*b_["p"]) == B.BEDROLL for b_ in beds), "and %d bedroll(s) laid out" % len(beds))
             set_hour(s, 22.5)
             for _ in range(120):
@@ -595,6 +719,65 @@ def main():
             lead = s.npcs.active.get(ex3["leader"])
             check(ex3.get("active") and lead is not None and math.hypot(lead.pos[0] - ex3["pos"][0], lead.pos[2] - ex3["pos"][2]) < 6,
                   "the player came back: there they are again")
+
+        # ---------------------------------------------------------------- 7b. coming into the world on the ground
+        # where the abstract journey has them under a tree - the column's top a crown of leaves over a trunk, with nowhere
+        # to stand in it at all (people once came in up in the crown and were stranded there) - they come in on the ground
+        # beside it, each once; the waypoint there is on the ground too, and a party catching up never lands in a crown
+        from sentient.ai import journey as JR_
+        tc = tree_column(w, p.pos[0], p.pos[2])
+        far_t = sorted((t_ for t_ in s.towns if X.guilds.get(t_["id"]) and not t_.get("hidden") and not t_.get("destroyed")
+                        and not any(e_["town"] == t_["id"] for e_ in X.exps.values())),
+                       key=lambda t_: -math.hypot(t_["x"] - p.pos[0], t_["z"] - p.pos[2]))
+        exg = None
+        for t_ in far_t[:12]:
+            exg = X.admin_launch(near_player=False, tid=t_["id"], state="travelling")
+            if exg is not None and exg["town"] == t_["id"] and not exg.get("active"):
+                break
+            if exg is not None:
+                X._finish(exg, ok=False)
+            exg = None
+        if tc is not None and exg is not None:
+            load_around(w, tc[0], tc[2], 2)
+            mat0 = X.stats["materialized"]
+            exg["pos"] = [tc[0] + 0.5, float(tc[1] + 1), tc[2] + 0.5]      # (the crown's height: the worst a height could be)
+            came = X.materialize(exg)
+            bad, unders = [], []
+            for m_ in exg["members"]:
+                n_ = s.npcs.active.get(m_)
+                if n_ is None:
+                    bad.append((m_, "not in the world"))
+                    continue
+                c_ = (int(math.floor(n_.pos[0])), int(math.floor(n_.pos[1] + 0.1)), int(math.floor(n_.pos[2])))
+                under = w.get(c_[0], c_[1] - 1, c_[2]) or 0
+                unders.append(B.block_name(under))
+                if not nav.on_ground(w, *c_) or nav.embedded(w, n_.pos) or B.IS_LEAVES[under] or "log" in B.BLOCKS[under]["tags"]:
+                    bad.append((n_.name, c_, B.block_name(under)))
+            check(came and X.stats["materialized"] == mat0 + 1 and not bad,
+                  "a party whose way runs under a tree (%s, a crown over a trunk) comes into the world once, on the ground beside it (%s)" % (
+                      list(tc), bad or unders))
+            ln_ = s.npcs.active.get(exg["leader"])
+            check(ln_ is not None and math.hypot(ln_.pos[0] - tc[0] - 0.5, ln_.pos[2] - tc[2] - 0.5) < 6 and
+                  math.hypot(exg["pos"][0] - ln_.pos[0], exg["pos"][2] - ln_.pos[2]) < 0.01,
+                  "... right beside the tree, where the map shows them")
+            wc = JR_._cell(w, [tc[0] + 0.5, tc[1] + 1, tc[2] + 0.5])
+            check(wc is not None and nav.on_ground(w, *wc) and not B.IS_LEAVES[w.get(wc[0], wc[1] - 1, wc[2]) or 0],
+                  "a waypoint there is a place on the ground to walk to, not the crown (%s on %s)" % (
+                      wc, wc and B.block_name(w.get(wc[0], wc[1] - 1, wc[2]) or 0)))
+            sc_ = nav.nearest_standable(w, tc[0], tc[1] + 1, tc[2], 3, ground=True)
+            check(sc_ is None or (nav.on_ground(w, *sc_) and not B.IS_LEAVES[w.get(sc_[0], sc_[1] - 1, sc_[2]) or 0]),
+                  "and on the ground only, never on the leaves, for whoever catches up there (%s)" % (sc_,))
+            if exg.get("active"):
+                X._dematerialize(exg)
+            X._finish(exg, ok=False)
+        elif exg is not None:
+            X._finish(exg, ok=False)
+            print("     (no tree near the player in this world to come into the world under)")
+        # the next waypoint as they come into the world is the one ahead of them, never one they have passed (it sent
+        # them back the way they came, into the one walking behind)
+        ex_r = {"route": {"pts": [[0, 64, 0, ""], [32, 64, 0, ""], [64, 64, 0, ""], [96, 64, 0, ""]]}, "ri": 3, "pos": [75.0, 64.0, 1.0]}
+        X._resync_route(ex_r)
+        check(ex_r["ri"] == 3, "coming into the world past a waypoint, they make for the next one, not back (waypoint %d)" % ex_r["ri"])
 
         # ---------------------------------------------------------------- 8. roads near the player, guilds acting on their own
         st_home = s.townreg.state[home]
@@ -757,11 +940,37 @@ def main():
             g_c = g_c or next(iter(X.guilds.values()))
             g_c["next_t"] = s.clock.t + 900.0
             pt0, nt0 = ex_c["phase_t"], g_c["next_t"]
+            # (and someone's next look over the land, a work order's next party, a cell walkers found blocked)
+            n_l = next((n_ for n_ in s.npcs.active.values() if n_.alive), None)
+            if n_l is not None:
+                n_l.next_land = s.clock.t + 10.0
+            nl0 = n_l.next_land if n_l is not None else None
+            st_o = next(iter(s.townreg.state.values()))
+            order_ = {"id": "wo-test", "key": "res:test", "status": "worked", "next_t": s.clock.t + 500.0}
+            st_o.setdefault("work_orders", []).append(order_)
+            blk_ = (R.landmap(s.wm).N - 1, R.landmap(s.wm).N - 1)
+            R.landmap(s.wm).blocked[blk_] = s.clock.t + 1000.0
+            ol0, bl0 = order_["next_t"], R.landmap(s.wm).blocked[blk_]
             s.clock.t -= 300.0
             X.step(0.001)
             check(abs((pt0 - ex_c["phase_t"]) - 300.0) < 1.0 and abs((nt0 - g_c["next_t"]) - 300.0) < 1.0,
                   "when the clock is turned back, expeditions and guild plans keep their spans (moved %.0f s and %.0f s)" % (
                       pt0 - ex_c["phase_t"], nt0 - g_c["next_t"]))
+            moved_ = [round(nl0 - n_l.next_land) if n_l is not None else 300, round(ol0 - order_["next_t"]),
+                      round(bl0 - R.landmap(s.wm).blocked.get(blk_, bl0))]
+            check(all(abs(v - 300) <= 1 for v in moved_),
+                  "... and so do everyone's looks over the land, the work orders and the cells found blocked (moved %s s)" % moved_)
+            st_o["work_orders"].remove(order_)
+            R.landmap(s.wm).blocked.pop(blk_, None)
+            if n_l is not None:
+                # a look waiting far longer than any look waits (the clock moved some other way) is taken at once
+                n_l.next_land = s.clock.t + 400.0
+                for _ in range(len(s.npcs.active) + 2):
+                    X._look_over_land()
+                    if n_l.next_land - s.clock.t <= 14.0:
+                        break
+                check(n_l.next_land - s.clock.t <= 14.0, "a look over the land put off far longer than any look waits is taken at once (%.0f s off)" % (
+                    n_l.next_land - s.clock.t))
             g_c["next_t"] = 1e18
             # ... also when the clock is turned back and an expedition set out in the same tick (/time, then a launch)
             s.clock.t -= 200.0
@@ -776,7 +985,37 @@ def main():
             X.step(0.01)
 
         # ---------------------------------------------------------------- 10. save and reload
-        keep = {eid: {"state": e_["state"], "members": list(e_["members"]), "supplies": dict(e_["supplies"]), "found": [d["key"] for d in e_["found"]],
+        # (one party in the world as the game is saved - its packs in its people's pockets - with the player 70-100 blocks
+        # off: still in the world, but too far for it to come back in at the load, so its journey goes on abstractly)
+        ex_s = None
+        far_s = sorted((t_ for t_ in s.towns if X.guilds.get(t_["id"]) and not t_.get("hidden") and not t_.get("destroyed")
+                        and not any(e_["town"] == t_["id"] for e_ in X.exps.values())),
+                       key=lambda t_: -math.hypot(t_["x"] - p.pos[0], t_["z"] - p.pos[2]))
+        set_hour(s, 9.0)
+        for t_ in far_s[:12]:
+            ex_s = X.admin_launch(near_player=True, tid=t_["id"], state="travelling", ahead=20.0)
+            if ex_s is not None and ex_s["town"] == t_["id"]:
+                break
+            if ex_s is not None:
+                X._finish(ex_s, ok=False)
+            ex_s = None
+        packs_s = None
+        if ex_s is not None:
+            ex_s["supplies"]["ration"] = max(ex_s["supplies"].get("ration", 0), 6)
+            for _ in range(40):
+                ticks(s, 10, 0.005)
+                if ex_s.get("active"):
+                    break
+            ln_s = s.npcs.active.get(ex_s["leader"])
+            if ln_s is not None:
+                p.pos = [ln_s.pos[0] - 85.0, ln_s.pos[1] + 2, ln_s.pos[2]]
+                load_around(w, p.pos[0], p.pos[2], 2)
+                ticks(s, 20, 0.005)
+            carried_s = packs(s, ex_s) != packs(s, ex_s, pockets=False)
+            check(ex_s.get("active") and carried_s, "a party in the world as the game is saved, its packs in their pockets (%s), the player %.0f blocks off" % (
+                packs(s, ex_s), math.hypot(ex_s["pos"][0] - p.pos[0], ex_s["pos"][2] - p.pos[2])))
+            packs_s = packs(s, ex_s)
+        keep = {eid: {"state": e_["state"], "members": list(e_["members"]), "packs": packs(s, e_), "found": [d["key"] for d in e_["found"]],
                       "ri": e_.get("ri"), "goal": e_["goal"].get("key"), "away": e_.get("away")} for eid, e_ in X.exps.items()}
         known_before = {tid: sorted(g["known"]) for tid, g in X.guilds.items()}
         trail_before = len(X.trail)
@@ -793,9 +1032,22 @@ def main():
         X = s.explorers
         idx = s.npcs.index
         same = all(eid in X.exps and X.exps[eid]["state"] == k_["state"] and X.exps[eid]["members"] == k_["members"]
-                   and X.exps[eid]["supplies"] == k_["supplies"] and [d["key"] for d in X.exps[eid]["found"]] == k_["found"]
+                   and packs(s, X.exps[eid]) == k_["packs"] and [d["key"] for d in X.exps[eid]["found"]] == k_["found"]
                    and X.exps[eid]["goal"].get("key") == k_["goal"] for eid, k_ in keep.items())
         check(same and len(X.exps) >= len(keep), "every expedition is back after a reload: state, people, packs, findings (%d)" % len(keep))
+        if ex_s is not None and ex_s["id"] in X.exps:
+            ex_s = X.exps[ex_s["id"]]
+            check(not ex_s.get("active") and packs(s, ex_s, pockets=False) == packs_s and packs(s, ex_s) == packs_s,
+                  "the party saved in the world: out of it after the load, what they carried back in its packs (%s), none left in pockets" % (
+                      packs(s, ex_s, pockets=False)))
+            check(abs(ex_s.get("t_last", 0) - s.clock.t) < 5.0, "... its journey taken up from the hour of the save (%.0f s behind)" % (
+                s.clock.t - ex_s.get("t_last", 0)))
+            r0 = ex_s["supplies"].get("ration", 0)
+            for m_ in ex_s["members"]:
+                idx[m_].setdefault("needs", {})["hunger"] = 0.6
+            X._advance_bg(ex_s, s.clock.t + 20.0)
+            check(ex_s["supplies"].get("ration", 0) < r0 and all(idx[m_]["needs"]["hunger"] < 0.6 for m_ in ex_s["members"]),
+                  "... and, hungry on the way, they eat from it (rations %d -> %d)" % (r0, ex_s["supplies"].get("ration", 0)))
         check(all(idx[m_].get("exp") == eid for eid, k_ in keep.items() if k_["away"] for m_ in k_["members"] if m_ in idx),
               "people away on an expedition are still away")
         check({tid: sorted(g["known"]) for tid, g in X.guilds.items()} == known_before, "the guilds remember what they know")
