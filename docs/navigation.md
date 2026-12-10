@@ -106,3 +106,6 @@ seats, wardrobes, stoves, taps...). They are kept true to the world, live:
 
 When you add a furniture kind that NPCs should use, add it to both tables in `sim/towns.py`.
 
+From a roof or a floor, the path search steps sideways onto a scaffolding section at any height of its column (and climbs
+down), never onto a ladder that way: a ladder's panel faces one way and a body coming across onto a ladder's back can't take
+hold (the Mover gets on a ladder from its open side); a ladder whose top is level with the floor is walked onto as before.

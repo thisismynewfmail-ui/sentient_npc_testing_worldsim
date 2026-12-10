@@ -359,11 +359,12 @@ def is_ladder(world, x, y, z):
 
 
 def scaffold_at(world, x, y, z):
-    """Scaffolding (or a ladder) to take hold of in feet cell (x, y, z): a section or rung there, or the top of a column
-    just below.  (Not a vine: a plant on a wall is no way down.)"""
+    """Scaffolding to take hold of in feet cell (x, y, z): a section there, or the top of a column just below.  (Not a
+    ladder: its panel faces one way and a body stepping across from a roof onto its back can't take hold - the Mover
+    gets on a ladder only from its open side; not a vine either: a plant on a wall is no way down.)"""
     for yy in (y, y - 1):
         v = world.get(x, yy, z)
-        if v and B.SHAPE[v] in ("scaffold", "ladder"):
+        if v and B.SHAPE[v] == "scaffold":
             return True
     return False
 
@@ -554,14 +555,14 @@ class PathSearch:
                         heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
                     break  # only one vertical option per column
                 else:
-                    # nowhere to stand there, but scaffolding (or a ladder) to take hold of, level with their feet or a
-                    # step down - at any height of the column, from a roof or a floor beside it: they step across onto it
-                    # and climb down (so a roof reached from a column is never a dead end)
+                    # nowhere to stand there, but scaffolding to take hold of, level with their feet or a step down - at
+                    # any height of the column, from a roof or a floor beside it: they step across onto it and climb down
+                    # (so a roof reached from a column is never a dead end)
                     if not diag and node_ok(world, x, y, z):
                         for ny in (y, y - 1):
                             if not scaffold_at(world, nx, ny, nz):
                                 continue
-                            if not all(v is not None and not (v and B.SOLID[v] and not B.CLIMB[v])
+                            if not all(v is not None and not (v and B.SOLID[v])
                                        for v in (world.get(nx, yy, nz) for yy in range(ny, y + 2))):
                                 continue
                             extra = cost_fn(nx, ny, nz) if cost_fn else 0.0

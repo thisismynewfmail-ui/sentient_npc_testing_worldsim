@@ -123,7 +123,9 @@ material too, at once, while it stays short. Doors and furniture wait for the re
 town override (`subst`), so the chunk generator and `apply_constructions` build with them too, and the town's history
 remembers it. A substitute that runs out in its turn gets a substitute of its own; every lookup follows them to the end
 (`blueprint.substitutes` / `substituted`: `_materials`, `satisfied`, `dig_through`, `build_block_of`, the F10 view,
-`apply_constructions`, `terrain._stamp`), and a new choice that would run round in a circle undoes the older one.
+`apply_constructions`, `terrain._stamp`), and a new choice that would run round in a circle undoes the older one -
+what was laid under the older choice still counts as built (`proj["subst_was"]`, `TownRegistry._accepted`: nobody
+reaches through those walls, and no reload swaps them back for free).
 
 ### Who builds
 
@@ -144,9 +146,13 @@ its attic - three blocks or more above the ground floor) or up a column, it all 
 scaffolding being their way down (whoever's work has ended walks off down it; the path search steps from a roof onto a
 column at any height of it, see navigation.md). Every five seconds `_clearing_step` looks again; after `GRACE` looks
 (about a minute) anyone still up there is set down on the ground beside the building (`_set_down`, the last resort)
-and the site comes down. While the player is up there - on a column or on the building - it waits for them. Sections and
-the crate in chunks nobody has loaded come down when the chunk is next loaded (`apply_constructions` runs for every chunk
-that arrives, a new world's first session too). Before the last block round the attic (a space over a ceiling no stairs
+and the site comes down. People gone to the background while up there count too (their saved spot is looked at; nobody
+climbs in the background, so they are set down at once: back in the world they stand beside the building, not in the
+air). While the player is up there - on a column or on the building - it waits for them. Once a site is cleared to come
+down (`rec["go"]`), sections and the crate in chunks nobody has loaded come down when the chunk is next loaded
+(`apply_constructions` runs for every chunk that arrives, a new world's first session too); a site still waiting for
+someone to climb down is never taken down by a chunk arriving (after a reload the people come back where they were and
+climb down first). Before the last block round the attic (a space over a ceiling no stairs
 reach, under more of the building: `_site_shape`) is laid, anyone still inside is set down outside (`_seal_check`):
 nobody is ever shut in by the last roof course.
 

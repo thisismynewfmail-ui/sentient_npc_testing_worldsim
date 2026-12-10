@@ -1105,14 +1105,35 @@ class TownRegistry:
     def _record_subst(proj, cur, alt):
         """From now on `alt` goes where `cur` would (cur: what the design wants after the substitutes so far).  When the
         crew had earlier replaced `alt` itself by `cur` (that material is back, this one is short), the older choice is
-        undone - so the substitutes never run round in a circle."""
+        undone - so the substitutes never run round in a circle - but what was laid under it still counts as built
+        (proj['subst_was']: {str(block): [blocks laid in its place under an earlier choice]}, see _accepted)."""
         subst = proj.setdefault("subst", {})
         chain = substitutes(alt, subst)
         if cur in chain:
             k = chain.index(cur)
             if k > 0:
-                subst.pop(str(chain[k - 1]), None)
+                a = str(chain[k - 1])
+                old = subst.pop(a, None)
+                if old is not None:
+                    was = proj.setdefault("subst_was", {}).setdefault(a, [])
+                    for b in chain[k:]:
+                        if b not in was and str(b) != a:
+                            was.append(b)
         subst[str(cur)] = alt
+
+    @staticmethod
+    def _accepted(bid, proj):
+        """The blocks that count as built where the design wants `bid`: the block itself, the crew's substitutes for it
+        now, and what was laid in their place under an earlier choice since undone (see _record_subst)."""
+        out = substitutes(bid, proj.get("subst"))
+        was = proj.get("subst_was")
+        if was:
+            for e in list(out):
+                for b in was.get(str(e)) or ():
+                    b = int(b)
+                    if b not in out:
+                        out.append(b)
+        return out
 
     def place_index(self, tid, proj, i, place=True):
         """Lay block i of the project's construction order (materials permitting).  Returns the placed (x, y, z, bid),
@@ -1189,7 +1210,7 @@ class TownRegistry:
         for it, the right way round?"""
         if not bid:
             return cur == 0
-        if cur not in substitutes(bid, proj.get("subst")):
+        if cur not in self._accepted(bid, proj):
             return False
         if not cur or proj.get("kind") == "addition":
             return True
@@ -1431,8 +1452,14 @@ class TownRegistry:
         """passable(cell) for a builder's reach: a cell of the design that still holds something else (the old ground,
         rubble) is dug out anyway - the hand goes through it; their own new blocks, and everything else, do not."""
         design = self.project_design(tid, proj)
-        subst = proj.get("subst") or {}
         w = self.s.world
+        memo = {}
+
+        def accepted(want):
+            got = memo.get(want)
+            if got is None:
+                got = memo[want] = self._accepted(want, proj)
+            return got
 
         def passable(c):
             want = design.get(c)
@@ -1441,7 +1468,7 @@ class TownRegistry:
             cur = w.get(c[0], c[1], c[2])
             if cur is None or cur == 0:
                 return False
-            return cur not in substitutes(want, subst)       # (the design block or a substitute for it: their own work)
+            return cur not in accepted(want)                 # (the design block or a substitute for it: their own work)
         return passable
 
     def depot(self, tid, proj):
@@ -1568,12 +1595,27 @@ class TownRegistry:
     def _set_down(self, n, tid, proj, avoid=()):
         """The last resort for someone up on a building who could not climb down: set down on the ground beside it (never
         into the building, never on a scaffolding column about to come down)."""
+        at = self._ground_beside(n.pos, tid, proj, avoid)
+        if at is None:
+            return False
+        n.pos = at
+        n.vel = [0.0, 0.0, 0.0]
+        n.fall_start = None
+        n.clinging = False
+        br = self.s.npcs.brains.get(n.id) if hasattr(self.s, "npcs") else None
+        if br is not None and br.current is not None:
+            br.current.mover = None                  # (their way there no longer starts where they stand)
+            br.current.search = None
+        return True
+
+    def _ground_beside(self, pos, tid, proj, avoid=()):
+        """A standable spot on the ground beside the building for someone up on it at `pos` (feet), or None."""
         _, foot = self.project_cells(tid, proj)
         w = self.s.world
         y0 = proj.get("y")
         if y0 is None:
-            return False                             # (the site's ground is not known: no guessing where it is)
-        fc = (int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))
+            return None                              # (the site's ground is not known: no guessing where it is)
+        fc = (int(math.floor(pos[0])), int(math.floor(pos[1] + 0.05)), int(math.floor(pos[2])))
         best = None
         for r in range(1, 9):
             for dx in range(-r, r + 1):
@@ -1589,17 +1631,9 @@ class TownRegistry:
             if best:
                 break
         if best is None:
-            return False
+            return None
         ok = nav.node_ok(w, *best)
-        n.pos = [best[0] + 0.5, (ok[0] if ok else best[1]) + 0.01, best[2] + 0.5]
-        n.vel = [0.0, 0.0, 0.0]
-        n.fall_start = None
-        n.clinging = False
-        br = self.s.npcs.brains.get(n.id) if hasattr(self.s, "npcs") else None
-        if br is not None and br.current is not None:
-            br.current.mover = None                  # (their way there no longer starts where they stand)
-            br.current.search = None
-        return True
+        return [best[0] + 0.5, (ok[0] if ok else best[1]) + 0.01, best[2] + 0.5]
 
     def _seal_check(self, tid, proj, i):
         """Block i is about to be laid: when it is the last of the blocks round the building's attic, nobody is shut in
@@ -1657,17 +1691,34 @@ class TownRegistry:
         pp = self.s.player.pos
         if on_column(pp) or self._up_on(tid, proj, pp):
             return False                             # never from under the player, nor their way down (nor anyone's, then)
-        up = []
+        up, away = [], []
         if hasattr(self.s, "npcs"):
-            for n in list(self.s.npcs.active.values()):
+            mgr = self.s.npcs
+            for n in list(mgr.active.values()):
                 if n.alive and (on_column(n.pos) or self._up_on(tid, proj, n.pos)):
                     up.append(n)
-        if up:
-            if rec["n"] < self.GRACE:
+            # people gone to the background while up there come back exactly where they were: they count too (their
+            # town's people - the crew - are the ones who climb it)
+            for nid in mgr.by_town.get(tid, ()):
+                if nid in mgr.active:
+                    continue
+                sm = mgr.index.get(nid)
+                if sm and sm.get("alive") and sm.get("pos_valid") and sm.get("pos") and \
+                        (on_column(sm["pos"]) or self._up_on(tid, proj, sm["pos"])):
+                    away.append(sm)
+        if up or away:
+            if rec["n"] < self.GRACE and up:
                 rec["n"] += 1
                 return False                         # they climb down first
             for n in up:
                 self._set_down(n, tid, proj, avoid=spans)       # the last resort: never left up there
+            for sm in away:                          # (in the background nobody climbs: they are set down at once)
+                at = self._ground_beside(sm["pos"], tid, proj, avoid=spans)
+                if at is not None:
+                    sm["pos"] = [round(v, 3) for v in at]
+                else:
+                    sm["pos_valid"] = False          # (no spot found: they come back at their usual place instead)
+        rec["go"] = True                             # nobody is up there any more: down it comes, here and in chunks to come
         sc, cr = B.bid("scaffolding"), B.bid("crate")
         left = []
         for c in rec["cells"]:
@@ -1894,7 +1945,7 @@ class TownRegistry:
                         lx, wy, lz = wx - x0, y + yy, wz - z0
                         cur = chunk.get(lx, wy, lz)
                         if bid:
-                            if cur in substitutes(bid, subst):
+                            if cur in self._accepted(bid, proj):
                                 continue                      # laid already (as designed, or with a substitute then)
                             bid = substituted(bid, subst)
                         if cur == bid:
@@ -1915,6 +1966,8 @@ class TownRegistry:
         sc, cr = B.bid("scaffolding"), B.bid("crate")
         for tid, st in self.state.items():
             for rec in st.get("clearing") or ():
+                if not rec.get("go"):
+                    continue                         # still waiting for someone to climb down: _clearing_step looks first
                 left = []
                 for c in rec.get("cells") or ():
                     v = w.get(c[0], c[1], c[2]) if here(c) else None
