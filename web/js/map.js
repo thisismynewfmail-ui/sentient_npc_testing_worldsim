@@ -40,7 +40,9 @@ export class MapWindow {
         this._info();
       }
     });
-    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.scale = Math.max(0.08, Math.min(8, this.scale * (e.deltaY < 0 ? 1.25 : 0.8))); this.draw(); }, { passive: false });
+    // (the largest worlds zoom out further: the whole map fits the window)
+    const minScale = () => Math.min(0.08, 0.9 * Math.min(this.canvas.clientWidth || 800, this.canvas.clientHeight || 600) / ((this.game.mapInfo && this.game.mapInfo.size) || 4096));
+    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.scale = Math.max(minScale(), Math.min(8, this.scale * (e.deltaY < 0 ? 1.25 : 0.8))); this.draw(); }, { passive: false });
     this.canvas.addEventListener('dblclick', () => { const p = this.game.player.pos; this.cx = p[0]; this.cz = p[2]; this.draw(); });
   }
   _info() {

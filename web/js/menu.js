@@ -67,6 +67,7 @@ export class Menu {
 
   renderMid() {
     const b = clear(this.mid);
+    if (this.el) this.el.classList.toggle('nw-open', this.mode === 'new');
     if (this.mode === 'new') return this.newForm(b);
     if (this.mode === 'load') return this.loadList(b);
     if (this.mode === 'progress') return;
@@ -78,7 +79,165 @@ export class Menu {
       this.saves.length ? h('div', { class: 'muted' }, `${this.saves.length} saved world${this.saves.length > 1 ? 's' : ''}.`) : null));
   }
 
-  newForm(b) {
+  // ------------------------------------------------------------------ the New World screen
+  // Built from the server's description of the world options (GET /api/world_options, sentient/world/options.py):
+  // sections, a short description under every option, an Advanced fold, and on the right a quick preview of the world
+  // the seed and options make (GET /api/preview.png) with what creating it will take.
+  async newForm(b) {
+    if (!this._schema) { try { this._schema = await apiGet('world_options'); } catch (e) { this._schema = null; } }
+    if (this.mode !== 'new') return;
+    const sc = this._schema;
+    if (!sc) return this.newFormBasic(b);
+    clear(b);
+    const st = this._nw || (this._nw = { world: {}, adv: false, seed: String(Math.floor(Math.random() * 2147483646) + 1), size: 4096,
+      name: 'New World', pname: 'Wanderer', start: 'town', party: true });
+    const opts = [];
+    for (const sec of sc.sections) for (const o of sec.options) opts.push(o);
+    const defaults = () => { for (const o of opts) st.world[o.key] = Array.isArray(o.default) ? o.default.slice() : o.default; };
+    if (!Object.keys(st.world).length) defaults();
+    const stop = (el) => { el.addEventListener('keydown', (e) => e.stopPropagation()); return el; };
+    const p = panel('Create a new world', { cls: 'newworld', noclose: true });
+    const form = h('div', { class: 'nw-form scroll' });
+    const side = h('div', { class: 'nw-side' });
+    p.body.appendChild(h('div', { class: 'nw' }, form, side));
+    const advEls = [];
+    const row = (label, el, desc, adv) => {
+      const d = desc instanceof Node ? desc : (desc ? h('div', { class: 'desc' }, desc) : null);
+      const r = h('div', { class: 'nw-row' + (adv ? ' adv' : '') }, h('div', { class: 'nw-label' }, label, d), h('div', { class: 'nw-ctl' }, el));
+      if (adv) advEls.push(r);
+      return r;
+    };
+    const section = (title, ...rows) => h('div', { class: 'nw-sec' }, h('h3', {}, title), ...rows);
+    // -- the world
+    const name = stop(h('input', { type: 'text', value: st.name, maxlength: 40, oninput: () => { st.name = name.value; } }));
+    const seed = stop(h('input', { type: 'text', value: st.seed, style: { width: '150px' }, oninput: () => { st.seed = seed.value; this._nwPreview(); } }));
+    const dice = h('button', { class: 'btn small', title: 'Another seed', onclick: () => {
+      st.seed = seed.value = String(Math.floor(Math.random() * 2147483646) + 1); this._nwPreview(); } }, 'Roll');
+    const size = h('select', { onchange: () => { st.size = +size.value; this._nwSummary(); this._nwPreview(); } },
+      sc.sizes.map((z) => h('option', { value: z.size, selected: z.size === st.size }, `${z.label} (${z.size} × ${z.size})`)));
+    form.appendChild(section('World',
+      row('World name', name),
+      row('Seed', h('div', { class: 'row' }, seed, dice), 'Same seed and options, same world'),
+      row('Size', size, 'Centuries of history are written for every world: peoples, wars, trade, a lost age')));
+    // -- the options of each section, drawn from the schema
+    const wordOf = (o, v) => {
+      if (Math.abs(v - o.default) < 1e-6) return o.words[1];
+      const span = v < o.default ? (o.default - o.min) : (o.max - o.default);
+      const pct = Math.round(Math.abs(v - o.default) / (span || 1) * 100);
+      const w = v < o.default ? o.words[0] : o.words[2];
+      return pct >= 100 ? w : `${w} · ${pct}%`;
+    };
+    const ctl = (o) => {
+      const v = st.world[o.key];
+      if (o.type === 'choice') {
+        const desc = h('div', { class: 'desc' });
+        const setDesc = () => { const c = o.choices.find((c) => c.value === st.world[o.key]); desc.textContent = c ? c.desc : ''; };
+        const sel = h('select', { onchange: () => { st.world[o.key] = sel.value; setDesc(); this._nwSummary(); this._nwPreview(); } },
+          o.choices.map((c) => h('option', { value: c.value, selected: c.value === v }, c.label)));
+        setDesc();
+        desc.classList.add('nw-cdesc');
+        return row(o.label, h('div', {}, sel, desc), o.desc, o.advanced);
+      }
+      if (o.type === 'slider') {
+        const lab = h('span', { class: 'nw-word' }, wordOf(o, v));
+        const rng = h('input', { type: 'range', min: o.min, max: o.max, step: o.step, value: v, oninput: () => {
+          st.world[o.key] = +rng.value; lab.textContent = wordOf(o, +rng.value); this._nwSummary(); this._nwPreview(); } });
+        return row(o.label, h('div', { class: 'nw-slider' }, rng, lab), o.desc, o.advanced);
+      }
+      if (o.type === 'bool') {
+        const cb = h('input', { type: 'checkbox', checked: !!v, onchange: () => { st.world[o.key] = cb.checked; this._nwSummary(); } });
+        return row(o.label, cb, o.desc, o.advanced);
+      }
+      if (o.type === 'multi') {
+        const box = h('div', { class: 'nw-multi' });
+        for (const c of o.choices) {
+          const cb = h('input', { type: 'checkbox', checked: v.includes(c.value), onchange: () => {
+            const cur = new Set(st.world[o.key]);
+            if (cb.checked) cur.add(c.value); else cur.delete(c.value);
+            st.world[o.key] = o.choices.map((x) => x.value).filter((x) => cur.has(x));
+            this._nwSummary(); this._nwPreview();
+          } });
+          box.appendChild(h('label', { class: 'nw-chk' }, cb, ' ', c.label));
+        }
+        return row(o.label, box, o.desc, o.advanced);
+      }
+      return null;
+    };
+    for (const sec of sc.sections) form.appendChild(section(sec.title, ...sec.options.map(ctl)));
+    // -- you
+    const pname = stop(h('input', { type: 'text', value: st.pname, maxlength: 24, oninput: () => { st.pname = pname.value; } }));
+    const start = h('select', { onchange: () => { st.start = start.value; } },
+      (sc.starts || []).map((s_) => h('option', { value: s_.value, selected: s_.value === st.start }, s_.label)));
+    const party = h('input', { type: 'checkbox', checked: st.party, onchange: () => { st.party = party.checked; } });
+    form.appendChild(section('You',
+      row('Your name', pname),
+      row('Start in', start, 'Where you wake: a place of that kind, if the world has one'),
+      row('Adventuring party', party, 'Begin with companions and their animals')));
+    const advToggle = h('input', { type: 'checkbox', checked: st.adv, onchange: () => { st.adv = advToggle.checked; showAdv(); } });
+    const showAdv = () => { for (const r of advEls) r.classList.toggle('hidden', !st.adv); };
+    showAdv();
+    // -- the preview, the summary and the buttons
+    this._nwImg = h('img', { class: 'nw-map', alt: '' });
+    this._nwMsg = h('div', { class: 'nw-prev-msg' }, 'Drawing the land...');
+    this._nwSum = h('div', { class: 'nw-sum' });
+    const go = h('button', { class: 'btn primary nw-go' }, 'Create world');
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      try {
+        const r = await apiPost('new', { name: st.name, seed: st.seed || null, size: st.size, player_name: st.pname, start: st.start,
+          party: st.party, world: st.world });
+        if (!r.ok) throw new Error('Another world is being created or loaded.');
+        this.progress('Creating ' + st.name);
+      } catch (e) { go.disabled = false; alert(e.message); }
+    });
+    const reset = h('button', { class: 'btn small', onclick: () => { defaults(); this.newForm(b); } }, 'Defaults');
+    side.appendChild(h('div', { class: 'nw-prev' }, this._nwImg, this._nwMsg));
+    side.appendChild(h('div', { class: 'nw-cap muted' }, 'A quick sketch of the land from the seed and options: the real map, its rivers, towns and roads, is drawn when the world is made.'));
+    side.appendChild(this._nwSum);
+    side.appendChild(h('label', { class: 'nw-chk nw-advt' }, advToggle, ' Show advanced options'));
+    side.appendChild(h('div', { class: 'row', style: { marginTop: 'auto' } }, reset, h('div', { class: 'grow' }), go));
+    b.appendChild(p);
+    this._nwSummary();
+    this._nwPreview(true);
+    setTimeout(() => name.focus(), 50);
+  }
+
+  _nwSummary() {
+    const st = this._nw, sc = this._schema, el = this._nwSum;
+    if (!st || !sc || !el) return;
+    const z = sc.sizes.find((x) => x.size === st.size) || sc.sizes[1];
+    const land = sc.sections[0].options[0].choices.find((c) => c.value === st.world.terrain);
+    const era = sc.sections[1].options[0].choices.find((c) => c.value === st.world.era);
+    const t = (s) => s >= 120 ? `about ${Math.round(s / 60)} minutes` : `about ${Math.round(s / 5) * 5} seconds`;
+    clear(el).appendChild(h('div', { class: 'nw-sum-head' }, `${land ? land.label : ''}${era && era.value !== 'mixed' ? ' · ' + era.label : ''}`));
+    el.appendChild(h('div', { class: 'kv' },
+      h('span', {}, 'Size'), h('span', {}, `${z.size} × ${z.size} blocks`),
+      h('span', {}, 'Towns'), h('span', {}, z.towns),
+      h('span', {}, 'Creating it'), h('span', {}, t(z.secs)),
+      h('span', {}, 'Memory'), h('span', {}, `about ${z.mem} MB`),
+      h('span', {}, 'On disk'), h('span', {}, `about ${z.disk} MB at first`)));
+    if (z.lazy) el.appendChild(h('div', { class: 'desc', style: { marginTop: '6px' } },
+      'A world this large wakes as you travel: the towns near where you start are peopled at once, the others the first time someone comes near.'));
+  }
+
+  _nwPreview(now) {
+    clearTimeout(this._nwT);
+    this._nwT = setTimeout(() => {
+      const st = this._nw;
+      if (!st || !this._nwImg) return;
+      const q = `seed=${encodeURIComponent(st.seed || '')}&size=${st.size}&opts=${encodeURIComponent(JSON.stringify(st.world))}`;
+      const n = (this._nwN = (this._nwN || 0) + 1);
+      this._nwMsg.textContent = 'Drawing the land...';
+      this._nwMsg.classList.remove('hidden');
+      const img = new Image();
+      img.onload = () => { if (n === this._nwN && this._nwImg) { this._nwImg.src = img.src; this._nwMsg.classList.add('hidden'); } };
+      img.onerror = () => { if (n === this._nwN && this._nwMsg) this._nwMsg.textContent = 'No preview (the server is busy)'; };
+      img.src = '/api/preview.png?' + q;
+    }, now ? 0 : 450);
+  }
+
+  newFormBasic(b) {
+    // (the form as it was, if the server cannot describe the world options)
     const p = panel('Create a new world', { style: { maxWidth: '620px' }, noclose: true });
     const field = (label, el, desc) => h('div', { class: 'set-row' }, h('div', {}, label, desc ? h('div', { class: 'desc' }, desc) : null), el);
     const stop = (el) => { el.addEventListener('keydown', (e) => e.stopPropagation()); return el; };
@@ -116,7 +275,7 @@ export class Menu {
     for (const s of this.saves) {
       const row = h('div', { class: 'save' + (this.sel === s.dir ? ' sel' : '') },
         h('div', { class: 'grow' }, h('div', { class: 'nm' }, s.name),
-          h('div', { class: 'meta' }, `${s.label || 'day ' + s.day} • ${s.towns || '?'} towns • ${s.npcs || '?'} people • ${s.size || '?'} wide • seed ${s.seed}`),
+          h('div', { class: 'meta' }, `${s.type || 'Continents'} • ${s.size || '?'} × ${s.size || '?'} • ${s.label || 'day ' + s.day} • ${s.towns || '?'} towns • ${s.npcs || '?'} people • seed ${s.seed}`),
           h('div', { class: 'meta' }, 'Last played ' + timeAgo(s.last_played) + (s.player_town ? ' • started in ' + s.player_town : ''))),
         h('button', { class: 'btn primary', onclick: (e) => { e.stopPropagation(); this.load(s.dir); } }, 'Play'),
         h('button', { class: 'btn danger', onclick: async (e) => {

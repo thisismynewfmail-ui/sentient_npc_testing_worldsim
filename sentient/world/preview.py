@@ -72,7 +72,16 @@ def preview_grid(seed, size, opts, n=N_PREVIEW):
             hi, b, _ = post_column(wm, x, z, hi, b, None, f, None)
         hb[i] = max(0, min(255, hi))
         bb[i] = river_b if riv else b
-    return {"G": n, "h": hb, "b": bb}
+    # one sample stands for a whole patch of land: soften the relief so the hill shading reads as landforms, not grain
+    soft = bytearray(hb)
+    for gz in range(1, n - 1):
+        for gx in range(1, n - 1):
+            i = gz * n + gx
+            if ocean[i]:
+                continue
+            s = 2 * hb[i] + hb[i - 1] + hb[i + 1] + hb[i - n] + hb[i + n]
+            soft[i] = s // 6
+    return {"G": n, "h": soft, "b": bb}
 
 
 def preview_png(seed, size, opts):
