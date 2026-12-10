@@ -157,6 +157,7 @@ CULTURES = {
         "sur_a": ["Vael", "Ith", "Aur", "Oth", "Sel", "Myr", "Zan", "Quel", "Ras", "Thal"],
         "sur_b": ["andir", "orath", "esh", "ion", "ael", "imar", "oneth", "uvar", "eris"],
         "place_a": ["Ith", "Vael", "Aur", "Oth", "Myr", "Zan", "Sel", "Quel", "Thal", "Ras", "Esh"],
+        "place_m": ["", "", "", "al", "e", "or", "un", "ae"],
         "place_b": ["aranth", "ion", "oreth", "imar", "uvel", "andis", "eshar", "ovan", "irith"],
         "deity": "the Sleeping Core",
         "values": {"faith": 0.75, "nature": 0.6, "wealth": 0.5, "martial": 0.4, "knowledge": 0.9, "industry": 0.3, "honor": 0.8, "freedom": 0.4},
@@ -188,6 +189,8 @@ def surname(rng, culture):
 def place_name(rng, culture):
     c = CULTURES[culture]
     a = rng.choice(c["place_a"])
+    if c.get("place_m"):
+        a = a + rng.choice(c["place_m"])          # an older tongue: roots, a joining syllable, an ending
     b = rng.choice(c["place_b"])
     name = (a + b).strip()
     if culture == "meridian":
@@ -195,6 +198,80 @@ def place_name(rng, culture):
     if culture == "neo" and a.endswith(" "):
         name = a + b[0].upper() + b[1:]            # "Neo Bashi", not "Neo bashi"
     return name[0].upper() + name[1:]
+
+
+# -- names that come out of a place's own story (used by the version-2 chronicle, which names every place) ----
+def _suffixes(c):
+    return [x for x in c["place_b"] if x[:1].islower()]
+
+
+def person_root(culture, person):
+    """The part of a founder's name a place would be named after ('Vossberg' -> 'Voss', 'Al-Qadir' -> 'Qadir')."""
+    c = CULTURES.get(culture)
+    if not c or not person:
+        return None
+    last = person.get("last") or ""
+    if culture == "frost":
+        return person.get("first") or None        # the northern clans name a steading for the one who raised it
+    if not c["sur_a"]:
+        return last or None
+    if culture == "sun":
+        for a in sorted(c["sur_a"], key=len, reverse=True):
+            if last.startswith(a) and len(last) > len(a):
+                return last[len(a):]
+        return last or None
+    for a in sorted(c["sur_a"], key=len, reverse=True):
+        if last.startswith(a):
+            return a
+    return last or None
+
+
+def founder_place(rng, culture, person):
+    """A settlement named for its founder, in the founder's own tongue ('Bjornvik', 'Qadirabad', 'Port Holloway')."""
+    c = CULTURES.get(culture)
+    root = person_root(culture, person)
+    if not c or not root:
+        return None
+    if culture == "meridian":
+        name = (rng.choice(c["place_a"]) + root).strip()
+    else:
+        sufs = _suffixes(c)
+        if not sufs:
+            return None
+        name = root + rng.choice(sufs)
+    return name[0].upper() + name[1:]
+
+
+def place_root(culture, name):
+    """The lexicon root a place name was built on ('Thornford' -> 'Thorn', 'North Halcyon' -> 'Halcyon')."""
+    c = CULTURES.get(culture)
+    if not c or not name:
+        return None
+    if culture == "meridian":
+        for b in sorted(c["place_b"], key=len, reverse=True):
+            if name.endswith(b):
+                return b
+        return None
+    for a in sorted((x for x in c["place_a"] if x.strip() and not x.endswith(" ")), key=len, reverse=True):
+        if name.startswith(a) and len(name) > len(a):
+            return a
+    return None
+
+
+def sister_place(rng, culture, mother_name):
+    """A daughter settlement sharing the root of the town its settlers came from ('Thornford' -> 'Thornwick')."""
+    c = CULTURES.get(culture)
+    root = place_root(culture, mother_name)
+    if not c or not root:
+        return None
+    if culture == "meridian":
+        pre = [x for x in c["place_a"] if x.strip()]
+        return rng.choice(pre) + root if pre else None
+    sufs = _suffixes(c)
+    if not sufs:
+        return None
+    mid = rng.choice(c["place_m"]) if c.get("place_m") else ""
+    return root + mid + rng.choice(sufs)
 
 
 SHOP_ADJ = ["Gilded", "Rusty", "Crooked", "Merry", "Silent", "Brass", "Velvet", "Iron", "Golden", "Copper", "Wandering",
