@@ -11,7 +11,9 @@
     alternative the culture accepts is used - and the chunk generator builds with it too;
   * the crew: builders claim separate stretches of the work, a builder who wanders off frees theirs;
   * a live build: a crew raises a building block by block - every block from where they stand, within reach, none
-    into anybody - until it is finished, the scaffolding and the depot crate gone, the planner taught;
+    into anybody, the roof too (from scaffolding and the courses already laid, hardly ever with a pole), nobody
+    falling off the scaffolding or the roof - until it is finished, the scaffolding and the depot crate gone, the
+    planner taught;
   * the F7 debug view shows the builder's plan (next blocks, spot, crew, why), and the background advances work;
   * profession blocks are upgraded with refined materials, and fuller shelves follow;
   * the guild's mind and every project's state survive a save and a reload.
@@ -340,6 +342,16 @@ def live(seed):
                     into_body.append((n.name, cell))
             return r
         mgr.build_place = watched
+        falls = []
+        orig_landed = mgr._landed
+
+        def landed(n_):
+            # a fall that hurts (more than 3.5 m) of anyone at work on the site: off the scaffolding or the roof
+            h_ = (n_.fall_start - n_.pos[1]) if n_.fall_start is not None else 0.0
+            if h_ > 3.5 and n_.d.get("bld"):
+                falls.append((n_.name, round(h_, 1), [round(v, 1) for v in n_.pos]))
+            return orig_landed(n_)
+        mgr._landed = landed
         A.Build.interruptible = False
         for n in people:
             n.d["profession"] = "builder"
@@ -413,6 +425,7 @@ def live(seed):
                       (n.d.get("bld") or {}).get("state")) for n in people]),
                     flush=True)
         mgr.build_place = orig_place
+        mgr._landed = orig_landed
         A.Build.interruptible = True
         done = proj not in st["projects"]
         if poles:
@@ -452,10 +465,11 @@ def live(seed):
         far = sum(1 for x in placements if x[4] >= BM.HARD_POLE)
         check(not bad_reach, "every block laid from within arm's reach with a clear line to it (%d of %d were not: %s)"
               % (len(bad_reach), len(placements), bad_reach[:4]))
-        # (roof eaves are the weak spot: their scaffolding often has to give way to a pole)
-        check(far <= max(3, len(placements) * 15 // 100), "most blocks laid from within arm's reach (%d of %d needed a pole or worse)"
-              % (far, len(placements)))
+        # (the roof too: its eaves and outer courses from scaffolding, its inner courses from the courses already laid)
+        check(far <= max(3, len(placements) * 2 // 100), "all but a few blocks laid from within arm's reach, the roof too (%d of %d "
+              "needed a pole or worse; at most 2%% may)" % (far, len(placements)))
         check(not into_body, "no block was laid into anyone (%s)" % into_body[:3])
+        check(not falls, "no builder fell from the scaffolding or the roof (%d falls: %s)" % (len(falls), falls[:4]))
         check(dbg_seen is not None and dbg_seen.get("done") and "spot" in dbg_seen and "crew" in dbg_seen and dbg_seen.get("why"),
               "F7 shows a builder's plan: %s" % ({k_: dbg_seen.get(k_) for k_ in ("state", "done", "next", "why", "crew")} if dbg_seen else None))
         if done:

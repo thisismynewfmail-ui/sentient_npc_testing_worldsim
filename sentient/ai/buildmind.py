@@ -34,6 +34,8 @@ RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
 UNIT = 0.3                         # stock units a block costs
 REACH = 4.5                        # arm's reach from the eyes to the middle of a block
 REACH_POLE = 6.5                   # with a long pole or a ladder, for a block nobody can get near (after several tries)
+REACH_ANY = 12.0                   # "any way at all" (a rope and pulley, a long ladder) - but from the site, not from afar
+SITE_R = 20.0                      # a builder further than this from the block has not got to the site yet
 EYE = 1.62
 SLICE = 12                         # blocks a builder claims at a time
 HARD_POLE, HARD_ANY = 3, 6         # failed tries before a block may be laid from further off / from wherever they are
@@ -392,10 +394,17 @@ def work_spots(world, cell, node_ok, avoid=(), radius=4, solid=None, key=None, w
     return out
 
 
+def ground_ok(bid):
+    """Can scaffolding stand on this block so that a builder walks into its foot: the ground or a plain block - not a
+    crate, a chest, furniture, a workbench, a fence, a slab or a step (nobody gets onto those from the side)?"""
+    return B.SHAPE[bid] in ("cube", "farmland") and not (B.FURNITURE[bid] or B.CONTAINER[bid] or B.IS_STATION[bid])
+
+
 def scaffold_column(world, cell, footprint, ground_y, solid, reach=REACH, passable=None, avoid_cols=()):
     """Scaffolding to reach `cell`: a column outside the building's footprint, standing on the ground (its first section
-    no higher than ground_y + 2 - ground_y being the building's base), as high as a builder clinging to its top
-    section needs to be to reach the cell with a clear line - the shortest such column near the cell.
+    no higher than ground_y + 2 - ground_y being the building's base - on something a builder can walk into its foot
+    across, `ground_ok`; never in water), as high as a builder clinging to its top section needs to be to reach the cell
+    with a clear line - the shortest such column near the cell.
     [(x, y, z)] cells to fill, bottom up (existing scaffolding is reused), or None."""
     x, y, z = cell
     sc = B.bid("scaffolding")
@@ -420,14 +429,17 @@ def scaffold_column(world, cell, footprint, ground_y, solid, reach=REACH, passab
                     ok = True
                     while True:
                         bid = world.get(cx, yy, cz)
-                        if bid is None or yy < ground_y - 6:
-                            ok = False
+                        if bid is None or yy < ground_y - 6 or (bid and B.IS_LIQUID[bid]):
+                            ok = False                            # (never into water or lava)
                             break
-                        if bid and bid != sc and solid(bid):
-                            break                                 # it stands on this
+                        if bid and bid != sc and solid(bid) and not B.REPLACEABLE[bid]:
+                            if not ground_ok(bid):
+                                ok = False                        # not on a crate, a fence, a bench or a step: nobody
+                            break                                 # could walk into its foot - it stands on this
                         if bid and bid != sc and not B.REPLACEABLE[bid]:
                             ok = False                            # a lamp, a sign, a fence post in the way
                             break
+                        # (air, plants, a layer of snow or fallen leaves: the section goes in their place)
                         col.append((cx, yy, cz))
                         yy -= 1
                         if len(col) > 24:

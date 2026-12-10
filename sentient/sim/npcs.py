@@ -1125,7 +1125,11 @@ class NPCManager:
                     v[1] = max(v[1], -0.9)        # on a ladder or scaffolding people climb down; they don't fall
                     n.fall_start = None
                 n.pos, n.vel, n.on_ground = p, v, og
-        if not n.on_ground and n.fall_start is None and n.vel[1] < -1:
+        if not n.on_ground and (getattr(n, "clinging", False) or nav.is_ladder(
+                self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2])))):
+            # climbing down a ladder or scaffolding (along a path, too) is not falling: a fall starts where they let go
+            n.fall_start = None
+        elif not n.on_ground and n.fall_start is None and n.vel[1] < -1:
             n.fall_start = n.pos[1]
         if n.on_ground and n.fall_start is not None:
             self._landed(n)
@@ -1164,7 +1168,7 @@ class NPCManager:
         if nav.embedded(self.s.world, n.pos):
             n.stuck_in = getattr(n, "stuck_in", 0) + 1
             if n.stuck_in >= 3:                      # about a second inside geometry
-                c = nav.nearest_standable(self.s.world, int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2])), 3)
+                c = self._free_place(n)
                 if c:
                     ok = nav.node_ok(self.s.world, *c)
                     n.pos = [c[0] + 0.5, ok[0] if ok else c[1], c[2] + 0.5]
@@ -1176,6 +1180,27 @@ class NPCManager:
                 n.stuck_in = 0
         else:
             n.stuck_in = 0
+
+    def _free_place(self, n):
+        """The nearest free place to stand (within 3) for someone found inside blocks - for a builder never one inside
+        their building that the rest of it will close over (out of the eaves into the attic of a roof going up)."""
+        w = self.s.world
+        x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2]))
+        br = self.brains.get(n.id)
+        act = br.current if br is not None else None
+        if act is None or act.name != "build" or not getattr(act, "proj", None) or getattr(act, "tid", None) is None:
+            return nav.nearest_standable(w, x, y, z, 3)
+        shut = self.s.townreg.closed_over(act.tid, act.proj)
+        best = None
+        for dy in range(-3, 4):
+            for dx in range(-3, 4):
+                for dz in range(-3, 4):
+                    ok = nav.node_ok(w, x + dx, y + dy, z + dz)
+                    if ok and ok[1] >= nav.STAND_H and not shut(x + dx, y + dy, z + dz):
+                        d = dx * dx + dz * dz + dy * dy * 2
+                        if best is None or d < best[0]:
+                            best = (d, (x + dx, y + dy, z + dz))
+        return best[1] if best else None
 
     def _need_ctx(self, n):
         priv = self.privacy_of(n)
@@ -3362,11 +3387,28 @@ class NPCManager:
         home = (n.d.get("home") or {}).get("key")
         job = (n.d.get("job") or {}).get("key")
         cache = {}
+        w = self.s.world
+        # the builders' scaffolding is for those at work on the site: anyone else only climbs down it (from the roof of
+        # the building, from the scaffolding itself) - never up from where they are
+        scaf = reg.scaffold_columns()
+        climbs = bool(n.d.get("bld"))
+        here_y = int(math.floor(n.pos[1] + 0.05))
+        # a builder never steps where their building will close over them (down into a roof going up: no way out)
+        br = self.brains.get(n.id)
+        act = br.current if br is not None else None
+        shut = reg.closed_over(act.tid, act.proj) if climbs and act is not None and act.name == "build" and getattr(act, "proj", None) \
+            and getattr(act, "tid", None) is not None and act.proj.get("kind") != "addition" else None
 
         def keys(x, y, z):
             return self.has_key(n, x, y, z)
 
         def cost(x, y, z):
+            if shut is not None and shut(x, y, z):
+                return None
+            if not climbs and y > here_y and (x, z) in scaf:
+                v = w.get(x, y - 1, z)
+                if v and B.SHAPE[v] == "scaffold":
+                    return None
             key = (x >> 1, z >> 1)
             c = cache.get(key)
             if c is None:
@@ -3640,8 +3682,8 @@ class NPCManager:
     def build_in_reach(self, n, cell, far=0, inside_ok=False, tid=None, proj=None):
         """Can they lay block `cell` from where they are?  Arm's reach from the eyes, with a clear line to the block
         (never through a wall - only through the old ground their own design replaces); far=1: a long pole (further,
-        over obstacles); far=2: any way at all.  Nobody lays a block into the space they stand in, except scaffolding
-        (inside_ok)."""
+        over obstacles); far=2: any way at all (a rope and pulley, a long ladder), from the site - not from afar.
+        Nobody lays a block into the space they stand in, except scaffolding (inside_ok)."""
         from ..ai import buildmind as BM
         if cell is None:
             return False
@@ -3651,7 +3693,7 @@ class NPCManager:
         if inside and not inside_ok:
             return False
         if far >= 2:
-            return True
+            return math.dist((n.pos[0], n.pos[1] + BM.EYE, n.pos[2]), (cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5)) <= BM.REACH_ANY
         if far == 1:
             return BM.can_reach(self.s.world, n.pos, cell, None, reach=BM.REACH_POLE, los=False)
         dig = self.s.townreg.dig_through(tid, proj) if proj is not None else None
@@ -3672,8 +3714,9 @@ class NPCManager:
 
     def build_spot(self, n, tid, proj, cell, far=0, avoid=(), also=(), no_perch=False):
         """Where to stand to reach `cell`: standable (or on scaffolding already up), within reach with a clear line
-        to it, never where the building's own blocks will go (feet or head), and the nearest such spot to the
-        builder, weighing the walk against how comfortably the block is reached."""
+        to it, never where the building's own blocks will go (feet or head) nor up on the building where the rest of
+        it will close over them, and the nearest such spot to the builder, weighing the walk against how comfortably
+        the block is reached."""
         from ..ai import buildmind as BM
         cells, _ = self.s.townreg.project_cells(tid, proj)
         taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
@@ -3684,6 +3727,14 @@ class NPCManager:
         solid = (lambda b_: bool(B.SOLID[b_])) if far == 0 else None
         also = [oc for oc in also if oc]
         floors = self.s.townreg.project_floors(tid, proj)
+        shut = self.s.townreg.closed_over(tid, proj)
+
+        def node(world, x, y, z):
+            # up on the building, never where the rest of it will close over them (inside a roof going up): from the
+            # attic of a finished roof there is no way down
+            if shut(x, y, z):
+                return None
+            return self._work_node(world, x, y, z)
 
         def key(c):
             # the walk, how comfortably the block is reached, how many of the next blocks are reached from there too - and
@@ -3692,7 +3743,7 @@ class NPCManager:
             below = (c[0], c[1] - 1, c[2])
             perch = (60.0 if no_perch else 6.0) if (below in cells and below not in floors) else 0.0
             return math.dist(c, n.pos) * 0.6 + BM.eye_dist(c, cell) + perch - 1.2 * sum(1 for oc in also if BM.eye_dist(c, oc) <= BM.REACH - 0.3)
-        spots = BM.work_spots(self.s.world, cell, self._work_node, avoid=cells | taken, radius=4 if far == 0 else 6, solid=solid,
+        spots = BM.work_spots(self.s.world, cell, node, avoid=cells | taken, radius=4 if far == 0 else 6, solid=solid,
                               key=key, want=1, reach=BM.REACH if far == 0 else BM.REACH_POLE, passable=self.s.townreg.dig_through(tid, proj))
         return spots[0] if spots else None
 
@@ -3727,8 +3778,10 @@ class NPCManager:
         return False
 
     def build_step_aside(self, n, tid, proj):
-        """The nearest place to stand that no block of the building will take (same level first)."""
+        """The nearest place to stand that no block of the building will take (same level first) - and not one the
+        building will close over."""
         cells, _ = self.s.townreg.project_cells(tid, proj)
+        shut = self.s.townreg.closed_over(tid, proj)
         x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
         w = self.s.world
         taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
@@ -3739,6 +3792,8 @@ class NPCManager:
                 for dz in range(-3, 4):
                     c = (x + dx, y + dy, z + dz)
                     if c in cells or (c[0], c[1] + 1, c[2]) in cells or c in taken:
+                        continue
+                    if shut(*c):
                         continue
                     ok = nav.node_ok(w, *c)
                     if ok and ok[1] >= nav.STAND_H:
