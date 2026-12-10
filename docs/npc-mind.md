@@ -208,11 +208,17 @@ Every active person's situation is read with each look around (`situation.update
   (kick a door in, smash a window, pound through a thin wall; several people at one spot add up;
   `block_damage`), `CallForHelp` (heard far off as `help`), `Plead` (beg, demand, bargain or reason, by
   persona: `plead_style`), `Cower` (into the corner farthest from the threat; hugging themselves when there is
-  none), despair (`Emote`), and following a fellow who leads (`escape_leader`). What was just tried counts for
-  less for a while, so they vary it. Cornered (`st["cornered"]`: danger close and nowhere to run, or a `Flee`
-  that failed) the brave fight and the rest cower. Others who hear calls for help (`help_heard`) or see someone
-  shut in come and break them out when duty, kindness or courage is enough (`Brain._rescue`,
-  `rescue_target`).
+  none), despair (`Emote`), and following a fellow who leads (`escape_leader`). Nobody kicks a door in before
+  trying it: `BreakOut` is offered once a try has failed (`cap["tries"]`) - after one for the bold, after a
+  couple for anyone - and at once only in a panic (frantic above 0.45). What was just tried counts for less for
+  a while, so they vary it. Shut in and believing it, they don't hide (the generic fear `Hide` is left out: it
+  can't be broken off, and kept them crouched in the cell after a way had opened) - they cower instead. Cornered
+  (`st["cornered"]`: danger close and nowhere to run, or a `Flee` that failed) the brave fight and the rest
+  cower. Others who hear calls for help (`help_heard`) or see someone shut in come and break them out when duty,
+  kindness or courage is enough (`Brain._rescue`, `rescue_target`); whoever is inside and hears them at it pushes
+  from their side of the same door or wall (`escape_leader` counts a rescuer outside). A call for help carries as
+  far as a scream (`perception.hear`) and each call is felt once (`_fresh_call`: a noise is heard on every look
+  round for the seconds it lasts, and calls come every few seconds).
 
 The F10 overlay shows `HELD nn% FRANTIC nn% HOPE nn%`, the size of the space and `LOCKED`, `ALIKE n`,
 `CORNERED`; the F6 panel shows the same in a line.
