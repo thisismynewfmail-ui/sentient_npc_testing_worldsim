@@ -31,7 +31,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Move | W A S D / arrows | Inventory + 2×2 crafting | Tab / I |
 | Jump / swim up | Space | Interact (talk, open, use) | E / right mouse |
 | Sprint | Left Shift | Attack / break | left mouse |
-| Crouch / sneak | C / Left Alt | Use item / place block | right mouse / F |
+| Crouch / sneak | C / Left Alt | Use item / place block (hold to keep placing) | right mouse / F |
 | Inspect NPC (inventory, mind, body) | F2 | Read thoughts | R |
 | Admin top-down view | F6 | Debug overlay | F7 |
 | Full NPC debug (anywhere) | F10 | Screenshot | F9 |
@@ -358,6 +358,22 @@ or beside your bed; the party, the dog and someone on your chain come along; the
 and everything lives through it (the people left behind, towns, markets, weather and season, wildlife, expeditions,
 crops, items on the ground, your body and your companions'); a save on the road finishes the journey; the explorers
 away from home are listed and move.
+
+```bash
+python tests/test_placement.py
+```
+
+About 10 seconds: a block goes under your feet the moment they clear its cell, so jumping and placing below you builds
+a pillar (and the browser's own code, run in Node, really does build one at 60, 20 and 8 frames a second); never into
+your body or anyone else's; bridging, slabs, stairs, doors, beds and torches still go where they should; a refused
+place or dig is answered so the browser never keeps drawing what isn't there; things picked up are gone for good.
+
+```bash
+python tests/test_browser_play.py
+```
+
+A few minutes, in headless Chromium: breaks blocks, drops and picks up items and checks after every step that the
+page draws exactly what the server holds, then pillars up eight blocks holding jump and use while looking down.
 
 ```bash
 python tests/test_collision.py

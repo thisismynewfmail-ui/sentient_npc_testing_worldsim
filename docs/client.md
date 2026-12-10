@@ -141,6 +141,37 @@ updates it (`p`, `pos`, `clock`, `doing`); `arrive` moves the player (with the s
 the town's centre or their bed, shows the summary and keeps the screen up until the chunks around the new place are
 loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown while on the road.
 
+## Placing and breaking blocks (`player.js`, `physics.js`)
+
+* **Jumping** is integrated exactly under gravity (`moveEntity` moves by the mean of the velocities over each step), so
+  a jump (8.1 up, `GRAV` 26) rises 1.26 blocks at any frame rate. The plain Euler step it replaced reached 1.02 blocks
+  at 10 fps, 1.13 at 30 and 1.20 at 60 - too low to land on a block placed under you.
+* **Placing**: a use press with a block in hand asks for the cell against the face looked at (`_requestPlace`). If your
+  own box is still in that cell (the server's test: solid blocks other than carpet, layer, torch, sign, painting,
+  banner, door) the request waits up to `PLACE_WAIT` (0.5 s) and goes out the moment you are clear of it
+  (`_flushPlace`) - so looking down and jumping puts the block under your feet. Holding the button places again
+  every `PLACE_REPEAT` (0.22 s), only for blocks (never re-opening a door or eating again). Each request is sent right
+  after an `input` message with your position and carries `pos` itself: the server tests the block against your body
+  where it is now (`Session._place_pos`, `body_in_cell`: the 0.3 half-width box, 1.8 tall, 1.5 crouched, 0.01 slack
+  for rounding), not where you were up to 50 ms ago.
+* **Prediction**: a broken block is drawn as air at once, and a plain cube you place is drawn at once
+  (`_predictPlace`; blocks that turn to face you, carry contents or are logs wait for the server). The server answers
+  every refused dig or place with what really is in that cell (`Session.resync_cells`, a `blocks` message to that
+  client only), so a prediction never outlives the server's no.
+
+## Things on the ground (`entities.js`)
+
+Dropped items are entities in the `ents` snapshots: one missing from a snapshot leaves the map and the scene
+(`Entities.forget`: out of the map and the group first, the model freed afterwards and guarded - a model that fails to
+free can't keep it drawn, nor stop the next ones going), and a `pickup` message takes it away at once. Items are not
+picked by the crosshair (`Entities.pick` skips them): they are walked over, never clicked, and must not stand between
+you and the block you are aiming at. With no room in the pack an item stays where it is and the server says the pack
+is full (at most every 30 s); part of a stack that fits is taken and the inventory is sent.
+
+Messages the browser cannot parse are logged (`Link`, at most every 10 s) - the server never sends a bare NaN or
+Infinity (`net/websocket.py dumps` writes them as null): a lost `ents` snapshot would leave every person, animal and
+item on screen where it was.
+
 ## Labels and subtitles
 
 Nothing is written under the crosshair for blocks or things on the ground; people and creatures still show
