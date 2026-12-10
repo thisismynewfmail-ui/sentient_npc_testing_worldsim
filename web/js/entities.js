@@ -135,15 +135,13 @@ export class Entities {
       if (Math.abs(lo - cur) > STEP && now - offs[iLo][0] > 0.5) {     // (over half a second of deliveries, not one clump)
         // every delivery of the last moments came that much later (or earlier) than the clock's course: a step, not a
         // change of rate - the server's game thread held up for over half a second (a long save, a fast-travel
-        // arrival) loses that time for good; or the deliveries were held up for seconds and then came all at once.
-        // The clock goes with it at once (it used to follow late deliveries at 12% a packet: for seconds it ran ahead
-        // of the snapshots, everyone pushed on and stopped), and the older deliveries are moved by the step, so the
-        // edge the rate is read from runs on unbroken (taken over the window, a step read as a server at half speed -
-        // everyone walked in slow motion for seconds afterwards - or a burst as one far too fast)
-        let before = Infinity;                // (the edge just before those: the step is from there to here)
-        for (let i = iLo - 1; i >= 0 && i >= iLo - 10; i--) before = Math.min(before, offs[i][1] + drift * (now - offs[i][0]));
-        const jump = before < Infinity ? lo - before : lo - cur;
-        for (let i = 0; i < iLo; i++) offs[i][1] += jump;
+        // arrival) loses that time for good; or the deliveries came late for a while (a busy browser) and are back on
+        // time. The clock goes with it at once (it used to follow late deliveries at 12% a packet: for seconds it ran
+        // ahead of the snapshots, everyone pushed on and stopped), and the rate is learnt afresh from the deliveries
+        // since, keeping the one learnt so far meanwhile (taken over the window, a step read as a server at half
+        // speed - everyone walked in slow motion for seconds afterwards, then the clock jumped - or, the other way, as
+        // one far too fast)
+        offs.splice(0, iLo);
         this.clockOff = lo;
       } else this.clockOff = cur + (lo - cur) * (lo < cur ? 0.5 : 0.12);   // (late ones raise it only slowly)
     }

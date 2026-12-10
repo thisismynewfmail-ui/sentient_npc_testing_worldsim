@@ -33,9 +33,10 @@ down gently to hold it.
   the fastest delivery of the last second carried forward along it; it follows deliveries that come later only slowly
   (12% a packet). A step in that edge is not a new rate: the game thread held up for over half a second (a long save, a
   fast-travel arrival) loses that time for good, so when every delivery of over half a second comes more than 0.4 s
-  later (or earlier) than the clock's course, the clock goes with it at once and the older deliveries are moved by the
-  step, so the edge the rate is read from runs on unbroken. (Taken over the window, a 3 s stall read as a server at
-  40-55%: everyone walked in slow motion for seconds afterwards, then the clock jumped.) `serverNow(now)` is the server time the
+  later (or earlier) than the clock's course, the clock goes with it at once and the rate is learnt afresh from the
+  deliveries since (the one learnt so far is kept meanwhile). The same happens when deliveries come late for a while
+  (a busy browser) and then are back on time. (Taken over the window, a 3 s stall read as a server at 40-55%: everyone
+  walked in slow motion for seconds afterwards, then the clock jumped.) `serverNow(now)` is the server time the
   freshest delivery would carry now, and `_tickClock` advances `rt` at that rate. (It used to advance at real speed:
   with the server at 85-87% it ran into the extrapolation cap and sat there - 46-82% of frames - so everyone was pushed
   ahead, frozen until the next packet, then hurried on: stop-and-go, legs still.)
