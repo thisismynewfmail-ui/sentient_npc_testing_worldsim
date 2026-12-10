@@ -78,7 +78,11 @@ class Director:
             self.next_event_t = now + self.rng.uniform(420, 1100)
             self._spawn_event()
 
-    def _spawn_event(self, force=None):
+    def spawn_raid(self, town, enemy=None):
+        """A raid on a given town (explorers v2: a hostile people the town's explorers met - see sim/explorers.py)."""
+        return self._spawn_event("raid", town=town, enemy=enemy)
+
+    def _spawn_event(self, force=None, town=None, enemy=None):
         s = self.s
         rng = self.rng
         living = [t for t in s.towns if not t["destroyed"] and s.town_known(t)]
@@ -89,7 +93,7 @@ class Director:
         weights = {"festival": 3, "raid": 1.2, "plague": 0.6, "boom": 1.2, "crash": 0.8, "storm": 1.2, "demand": 1.5, "plot": 1.0,
                    "settlers": 0.8, "scandal": 1.0, "caravan": 2.0, "ceo": 0.8}
         kind = force if force in weights else rng.choices(list(weights), list(weights.values()))[0]
-        t = rng.choice(near)
+        t = town if town is not None else rng.choice(near)
         sc = s.meta.get("scenario") or {}
         idx = s.npcs.index
         if kind == "festival":
@@ -97,7 +101,7 @@ class Director:
             s.npcs.swarm.deposit(t["id"], (t["x"], 64, t["z"]), "gather", 5.0)
             self.active.append({"kind": kind, "town": t["id"], "end": s.clock.t + 600})
         elif kind == "raid":
-            enemy = rng.choice(["ashen raiders", "bandits from the hills", "deserters", "a warband from %s" % rng.choice([c["name"] for c in s.hist.civs if not c.get("hidden")] or ["the east"])])
+            enemy = enemy or rng.choice(["ashen raiders", "bandits from the hills", "deserters", "a warband from %s" % rng.choice([c["name"] for c in s.hist.civs if not c.get("hidden")] or ["the east"])])
             self.post("Warning: %s have been sighted near %s!" % (enemy, t["name"]), "raid", t["id"])
             if math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]) < 160:
                 for _ in range(rng.randint(3, 6)):

@@ -136,6 +136,10 @@ class Session:
         self.director = Director(self)
         self.interact = Interact(self)
         self.subsystems = [self.weather, self.townreg, self.economy, self.npcs, self.creatures, self.director, self.interact]
+        # explorers v2: guilds and expeditions, terrain perception, long-journey routes (see sim/explorers.py)
+        from .explorers import Explorers
+        self.explorers = Explorers(self)
+        self.subsystems.append(self.explorers)
 
     def apply_settings(self, s):
         g = s.get("gameplay", {})
