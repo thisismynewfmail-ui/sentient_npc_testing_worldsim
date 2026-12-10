@@ -19,7 +19,9 @@ already take the lock for session endpoints.
 
 ## The tick (`Session._tick`)
 
-1. Drain `inbox` (client messages, LLM replies) and new chunks (`chunk_hooks`).
+1. Drain `inbox` (client messages, LLM replies) and new chunks (`chunk_hooks`). While the player is on the road (fast
+   travel) the tick stops here and hands over to `Travel.transit_step`: the world waits while the journey's hours are
+   worked through, then goes on (see travel.md).
 2. Advance the clock; the player's body ticks.
 3. `entities.step` (dropped items), then every subsystem's `step(dt)` in order:
    `weather, townreg, economy, npcs, creatures, director, interact, explorers` (see explorers.md).
@@ -28,7 +30,9 @@ already take the lock for session endpoints.
 
 The NPC manager (`sim/npcs.py` `NPCManager.step`) updates every *active* NPC each tick (people within 72 m of
 the player; the rest live on in the coarse background simulation in `sim/background.py`). Path searches share
-a node budget per tick (`PATH_BUDGET`) and the update order rotates, so no tick stalls.
+a node budget per tick (`PATH_BUDGET`) and the update order rotates, so no tick stalls. A town's background job
+(`NPCManager.bg_dispatch`) covers the time since the town was last simulated, at most `BG_SPAN` (two game days) at a
+time: a longer gap is caught up by the following jobs.
 
 ## Subsystems and hooks
 

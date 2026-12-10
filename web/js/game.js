@@ -11,6 +11,7 @@ import * as P from './panels.js';
 import { Admin } from './admin.js';
 import { Debug } from './debug.js';
 import { MapWindow } from './map.js';
+import { TravelOverlay } from './travel.js';
 import { Audio } from './audio.js';
 import { SettingsWindow } from './settings.js';
 import { Chain } from './chain.js';
@@ -53,6 +54,7 @@ export class Game extends Emitter {
     this.audio.game = this;
     this.admin = new Admin(this);
     this.debug = new Debug(this);
+    this.travel = new TravelOverlay(this);
     this._bindActions();
     this._bindMessages();
     await this.link.connect();
@@ -100,6 +102,7 @@ export class Game extends Emitter {
       () => { for (const c of (this.chains || new Map()).values()) c.dispose(); this.chains = new Map(); this.leash = null; for (const id of [...(this.hooks || new Map()).keys()]) this._hookMesh(id, null); },
       () => { if (this._wpm) { this.scene.remove(this._wpm.grp); this._wpm.label.remove(); this._wpm.tex.dispose(); this._wpm = null; } this.waypoint = null; },
       () => this.world.dispose(),
+      () => this.travel && this.travel.dispose(),
       () => this.debug.shutdown(),
       () => this.admin.disable(true),
       () => { for (const off of this._offs || []) off(); this._offs = []; },
@@ -130,6 +133,7 @@ export class Game extends Emitter {
       this.env.setClock(m.clock);
       this.env.setWeather(m.weather);
       this.favorite = m.favorite;
+      if (this.travel) this.travel.onWelcome();
       this.ui.notify('system', 'Welcome to ' + m.world + '.');
     });
     on('inv', (m) => {
@@ -232,7 +236,12 @@ export class Game extends Emitter {
     on('stand', (m) => { this.player.sitting = null; this.player.setPos(m.pos); });
     on('fx', (m) => this._fx(m));
     on('combat', (m) => { if (m.a === 'player' || m.t2 === 'player') this.ui.notify('combat', m.text); this.audio.impact(m.res && m.res.hit); });
-    on('lightning', (m) => this.env.lightning(m));
+    on('lightning', (m) => { if (!(this.travel && this.travel.active)) this.env.lightning(m); });
+    // fast travel: the screen while on the road (travel.js); a hidden town found joins the map
+    on('travel', (m) => this.travel.onMessage(m));
+    on('map_dirty', async () => {
+      try { this.mapInfo = await apiGet('worldmap.json'); const w = this.ui.find('map'); if (w && w.obj) w.obj.refresh(); } catch (e) { /* later */ }
+    });
     on('news', (m) => this.ui.notify('news', m.item.text));
     on('news_all', (m) => { for (const n of m.news.slice(-3)) this.journal.push({ kind: 'news', text: n.text, t: Date.now() }); });
     on('pickup', (m) => { if (m.by === 'player') this.audio.pickup(); });
@@ -389,6 +398,7 @@ export class Game extends Emitter {
     this.ui.creatureMenu = (e) => this.creatureMenu(e);
     const off = this.input.on('action', (a, e) => {
       if (!this.running || this.input.listening) return;
+      if (this.travel && this.travel.active && a !== 'screenshot') return;      // on the road (travel.js)
       const open = this.ui.isOpen();
       const top = this.ui.top();
       const toggle = (kind, fn) => { const w = this.ui.find(kind); if (w) { this.ui.close(w); return; } if (!open || (top && top.kind !== 'death')) fn(); };

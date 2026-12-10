@@ -4725,8 +4725,27 @@ class NPCManager:
                 c.pos = list(m.pos)
 
     # ================================================================== background simulation
+    BG_SPAN = 2400.0          # game seconds one background job covers at most (background.simulate_town's limit)
+
     def _background(self, dt):
         self.bg_timer += dt
+        self.bg_collect()
+        if self.bg_timer < 2.0:
+            return
+        self.bg_timer = 0.0
+        towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
+        if not towns:
+            return
+        if getattr(self, "closed", False):
+            return
+        # dispatch a few towns per round (each town gets simulated every ~20-60 s of real time)
+        for _ in range(4):
+            t = towns[self.bg_cursor % len(towns)]
+            self.bg_cursor += 1
+            self.bg_dispatch(t)
+
+    def bg_collect(self):
+        """Merge the background jobs that have come back."""
         with self.bg_lock:
             done = [k for k, f in self.bg_futures.items() if f.done()]
         for tid in done:
@@ -4737,14 +4756,26 @@ class NPCManager:
                 print("background job failed", tid, e)
                 continue
             self._merge_bg(res)
-        if self.bg_timer < 2.0:
-            return
-        self.bg_timer = 0.0
-        towns = [t for t in self.s.towns if not t["destroyed"] and self.by_town.get(t["id"])]
-        if not towns:
-            return
-        if getattr(self, "closed", False):
-            return
+
+    def bg_dispatch(self, t, min_gap=30.0):
+        """Send one town's background life since it was last simulated to a worker - at most BG_SPAN game seconds of
+        it: a longer gap (a long sleep, the clock set forward, a journey - see sim/travel.py) is caught up piece by piece
+        by the next jobs instead of being lost.  Returns True if a job went out."""
+        tid = t["id"]
+        st = self.s.townreg.state.get(tid)
+        if st is None or tid in self.bg_futures or getattr(self, "closed", False):
+            return False
+        now = self.s.clock.t
+        last = st.get("bg_t", now - 60)
+        gdt = max(0.0, now - last)
+        if gdt < min_gap:
+            return False
+        t_end = now if gdt <= self.BG_SPAN else last + self.BG_SPAN
+        gdt = t_end - last
+        st["bg_t"] = t_end
+        job = self._bg_job(t, gdt, t_end)
+        if not job["npcs"]:
+            return False
         if self.bg_pool is None:
             try:
                 ctx = multiprocessing.get_context("spawn")
@@ -4753,31 +4784,19 @@ class NPCManager:
             except Exception:
                 self.bg_pool = cf.ThreadPoolExecutor(max_workers=1)
                 self.bg_kind = "thread"
-        # dispatch a few towns per round (each town gets simulated every ~20-60 s of real time)
-        for _ in range(4):
-            t = towns[self.bg_cursor % len(towns)]
-            self.bg_cursor += 1
-            tid = t["id"]
-            if tid in self.bg_futures:
-                continue
-            last = self.s.townreg.state.get(tid, {}).get("bg_t", self.s.clock.t - 60)
-            gdt = max(0.0, self.s.clock.t - last)
-            if gdt < 30:
-                continue
-            self.s.townreg.state[tid]["bg_t"] = self.s.clock.t
-            job = self._bg_job(t, gdt)
-            if not job["npcs"]:
-                continue
-            try:
-                fut = self.bg_pool.submit(BG.simulate_town, job)
-            except Exception as e:
-                print("background submit failed", e)
-                continue
-            with self.bg_lock:
-                self.bg_futures[tid] = fut
-            self.stats["bg_jobs"] += 1
+        try:
+            fut = self.bg_pool.submit(BG.simulate_town, job)
+        except Exception as e:
+            print("background submit failed", e)
+            return False
+        with self.bg_lock:
+            self.bg_futures[tid] = fut
+        self.stats["bg_jobs"] += 1
+        return True
 
-    def _bg_job(self, t, gdt):
+    def _bg_job(self, t, gdt, t_end=None):
+        """The job for one town's background life over the gdt game seconds that end at t_end (now by default)."""
+        t_end = self.s.clock.t if t_end is None else t_end
         tid = t["id"]
         npcs = [dict(self.index[nid]) for nid in self.by_town.get(tid, []) if nid in self.index and self.index[nid]["alive"]
                 and nid not in self.active and self.index[nid].get("state") != "capsule"
@@ -4788,8 +4807,9 @@ class NPCManager:
                   for e in self.s.townreg.buildings.get(tid, []) if e.get("store")]
         p = self.s.player
         ptown = self.s.townreg.town_at(p.pos[0], p.pos[2])
-        return {"tid": tid, "t": self.s.clock.t, "dt": gdt, "hour": self.s.clock.hour, "day": self.s.clock.day, "npcs": npcs,
-                "seed": hash64(self.s.seed, tid, int(self.s.clock.t)), "aging": self.s.aging, "stock": st.get("stock", {}),
+        day_f = t_end / 1200.0 + 0.25                 # (the clock's calendar at the end of the span)
+        return {"tid": tid, "t": t_end, "dt": gdt, "hour": (day_f % 1.0) * 24.0, "day": int(day_f), "npcs": npcs,
+                "seed": hash64(self.s.seed, tid, int(t_end)), "aging": self.s.aging, "stock": st.get("stock", {}),
                 "treasury": st.get("treasury", 0), "projects": len(st.get("projects", [])), "stores": stores,
                 "player_town": ptown["id"] if ptown else None, "player_pos": p.pos, "player_id": p.id,
                 "town_pos": [t["x"], t["z"]], "year_s": YEAR, "month_s": self.s.clock.months_to_seconds(1)}

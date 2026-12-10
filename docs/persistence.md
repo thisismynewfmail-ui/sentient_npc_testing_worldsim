@@ -8,7 +8,7 @@ A world lives in `<data>/saves/<name>/`:
 |---|---|---|
 | `world.json` | `Session.save` | seed, size, clock, day, version |
 | `map.json`, `history.json` | world creation | the world map and the generated history |
-| `player.json`, `entities.json` | `Session.save` | the player; dropped items |
+| `player.json`, `entities.json` | `Session.save` | the player (with the towns visited, for fast travel); dropped items |
 | `npcs/<id>.json`, `npcs/_index.json` | `NPCManager.save` / `_write` | one record per person (body, mind with memories, places and intentions, wardrobe, chat log...), and a small index of everyone |
 | `towns/<tid>.json`, `towns/aesthetics.json` | `TownRegistry.save` | buildings with anchors, town state; the beauty network |
 | `economy.json` | `Economy.save` | markets, stores, companies, the price predictor |
@@ -79,6 +79,15 @@ once they are active, or if the player goes beyond `RELEASE_RADIUS` of them). Pe
 own town are kept in `loose` and woken by their own position (the pass otherwise only looks through towns near
 the player). `sm["pinned"]` (held: collared, or shut in and aware of it) keeps the background simulation off
 someone entirely while the player is away.
+
+## Fast travel
+
+`player.json` keeps `visited` (the ids of the towns the player has been inside). A save without it (from before fast
+travel) starts with the start town, the town the player stands in, their home's town and their bed's town
+(`Travel._init_visited`). A journey is never saved half-way: `Session._save_locked` finishes it first
+(`Travel.finish_now`), so the clock, the player's place and everything the journey caught up are saved together. Each
+town's `bg_t` (in its town state) is the time its background life has been simulated to; after a long jump it may lag
+the clock and is caught up by the next jobs (see travel.md).
 
 ## Capsules
 
