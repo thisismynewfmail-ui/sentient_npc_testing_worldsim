@@ -10,7 +10,6 @@ import random
 
 from ..world import blocks as B
 from ..items import items as I
-from ..items import clothing as C
 from . import nav
 
 b = B.bid
@@ -799,16 +798,26 @@ class Sleep(AtAnchor):
         npc.yaw = {0: 0.0, 1: -math.pi / 2, 2: math.pi, 3: math.pi / 2}.get(bed.get("f", 0), 0.0)
         npc.vel = [0.0, 0.0, 0.0]
         ctx.say(npc, None)
-        if C.outfit_formality(npc.outfit) > 0.6 or "jacket" in npc.outfit:
-            ctx.change_outfit(npc, "sleep")
+        night = getattr(ctx, "nightwear_time", None)
+        if night is None or night(npc):
+            ctx.change_outfit(npc, "sleep")        # into their pyjamas, nightgown or sleeping robe for the night
 
     def perform(self, npc, ctx, dt):
         b = npc.body
         b.energy = min(1.0, b.energy + dt * 0.0035 * ctx.time_scale)
         npc.mind.needs["comfort"] = min(1.0, npc.mind.needs["comfort"] + dt * 0.002)
+        self.night_chk = getattr(self, "night_chk", 0.0) + dt
+        if self.night_chk > 5.0:
+            self.night_chk = 0.0
+            night = getattr(ctx, "nightwear_time", None)
+            if night is not None and night(npc):
+                ctx.change_outfit(npc, "sleep")    # a nap that has turned into the night's sleep (nothing, if already changed)
         if ctx.is_night() and b.energy < 0.98:
             return "run"
         if b.energy >= 0.95 or (not ctx.is_night() and self.t > 20):
+            dress = getattr(ctx, "get_dressed", None)
+            if dress is not None:
+                dress(npc)                         # up for the day: out of their nightwear (not up in the dead of night)
             return "done"
         return "run"
 
@@ -974,22 +983,27 @@ class TreatWounds(Action):
         npc.pose = "tend_wound"
         npc.vel[0] = npc.vel[2] = 0.0
         if self.t >= self.dur:
-            b = npc.body
-            band = None
-            for i, it in enumerate(npc.inv.slots):
-                if it and it["k"] in ("bandage", "medkit", "cloth_strip"):
-                    band = i
-                    break
-            if band is not None:
-                npc.inv.take_slot(band, 1)
-            worst = sorted(b.parts.items(), key=lambda kv: -kv[1]["bleed"])
-            for name, part in worst[:2 if band is not None else 1]:
-                if part["bleed"] > 0:
-                    part["dressed"] = True
-                    part["bleed"] *= 0.5 if band is None else 0.25
-            npc.mind.feel("contentment", 0.15, None, "the bleeding has slowed", None, ctx.now())
+            bind_wounds(npc, ctx)
             return "done"
         return "run"
+
+
+def bind_wounds(npc, ctx):
+    """Bind the worst-bleeding wounds: with a bandage if they carry one (two wounds), else a strip of cloth (one)."""
+    b = npc.body
+    band = None
+    for i, it in enumerate(npc.inv.slots):
+        if it and it["k"] in ("bandage", "medkit", "cloth_strip"):
+            band = i
+            break
+    if band is not None:
+        npc.inv.take_slot(band, 1)
+    worst = sorted(b.parts.items(), key=lambda kv: -kv[1]["bleed"])
+    for name, part in worst[:2 if band is not None else 1]:
+        if part["bleed"] > 0:
+            part["dressed"] = True
+            part["bleed"] *= 0.5 if band is None else 0.25
+    npc.mind.feel("contentment", 0.15, None, "the bleeding has slowed", None, ctx.now())
 
 
 @register
@@ -1748,11 +1762,33 @@ class SitAt(AtAnchor):
 
 @register
 class ChangeClothes(AtAnchor):
-    """Go to the wardrobe at home and change into a fitting outfit."""
+    """Go to the wardrobe at home and change into a fitting outfit.  (spot=cell instead of an anchor: a home with no
+    wardrobe - by the bed, where the clothes came off for the night.)"""
     name = "change"
     label = "changing clothes"
     group = "dress"
     dur = (6.0, 9.0)
+
+    def start(self, npc, ctx):
+        if self.kw.get("anchor") or not self.kw.get("spot"):
+            return super().start(npc, ctx)
+        self.a = None
+        self.d = random.uniform(*self.dur)
+        return self.go(npc, ctx, tuple(self.kw["spot"]), near=0.8, max_nodes=9000)
+
+    def step(self, npc, ctx, dt):
+        if self.a is not None:
+            return super().step(npc, ctx, dt)
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            if r == "stuck":
+                return "fail"
+            if r == "arrived":
+                self.phase = "do"
+                npc.vel[0] = npc.vel[2] = 0.0
+            return "run"
+        self.t += dt
+        return self.perform(npc, ctx, dt)
 
     def perform(self, npc, ctx, dt):
         npc.anim = "dress"
@@ -2109,6 +2145,70 @@ class Flee(Action):
                 npc.d["flee_fail"] = ctx.now()
             return "done"
         return "run"
+
+
+@register
+class Shelter(Action):
+    """A dangerous animal about - a rad hound in the street, raiders at the edge of town: indoors (home if it is near,
+    else work, else the nearest shop, hall or temple), the door shut behind them, and they stay in until it has gone
+    (nobody has seen or cried out about it for a while)."""
+    name = "shelter"
+    label = "taking shelter"
+    group = "safety"
+    interruptible = False
+
+    def start(self, npc, ctx):
+        self.threat = self.kw.get("threat")
+        self.calm = 0.0
+        self.shut_t = 0.0
+        if self.kw.get("stay"):
+            self.phase = "wait"                        # in already: stay in, the door shut
+            npc.vel[0] = npc.vel[2] = 0.0
+            ctx.shut_doors(npc)
+            return True
+        spot = ctx.shelter_spot(npc, self.threat)
+        if spot is None:
+            return False
+        return self.go(npc, ctx, spot, near=0.6, run=True, max_nodes=4000)
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "run"
+            npc.expression = ("scared", 0.7)
+            if r == "arrived" or (r == "stuck" and ctx.indoors(npc)):
+                self.phase = "wait"
+                if self.mover is not None:
+                    self.mover.release_doors(ctx.world, npc)
+                    self.mover = None
+                ctx.shut_doors(npc)                    # and the door shut behind them
+                npc.vel[0] = npc.vel[2] = 0.0
+                return "run"
+            if r == "stuck" or self.t > 60.0:
+                return "fail"
+            return "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.anim = "idle"
+        if npc.body.bleeding() > 0.2:
+            # bitten on the way: in here, out of reach, they kneel and bind it
+            self.bind_t = getattr(self, "bind_t", 0.0) + dt
+            npc.anim, npc.pose = "kneel", "tend_wound"
+            if self.bind_t >= 6.0:
+                self.bind_t = 0.0
+                bind_wounds(npc, ctx)
+                npc.pose = None
+        self.shut_t += dt
+        if self.shut_t > 3.0:
+            self.shut_t = 0.0
+            ctx.shut_doors(npc)                        # someone came in after them and left it open
+        if ctx.beast_near(npc, 40.0) is None:
+            self.calm += dt
+            if self.calm > 10.0:
+                return "done"                          # it has gone (nobody has seen it or cried out for a while)
+        else:
+            self.calm = 0.0
+        return "done" if self.t > 300.0 else "run"
 
 
 @register

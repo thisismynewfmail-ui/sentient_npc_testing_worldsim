@@ -44,6 +44,11 @@ export class Input extends Emitter {
     this.uiMode = true;          // menus/panels open: game actions off
     this.typing = false;
     this.wantLock = false;
+    // Escape: one press does one thing. escUsed: the press going on has done it (closed a window, opened the pause
+    // menu); escDown: it is still held - the pointer is taken back only once it is up (lockSoon)
+    this.escAt = -1e9; this.escUpAt = -1e9; this.escDown = false; this.escUsed = false;
+    this._lockAfterEsc = false;
+    this.taps = new Map();       // code -> {prev, last, used}: the last two presses of a key (double presses)
     this._bind();
   }
 
@@ -62,6 +67,14 @@ export class Input extends Emitter {
       const t = e.target;
       return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     };
+    // Escape is seen first (capture), wherever it lands - a text field, the chat box - before anything acts on it
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && !e.repeat) { this.escAt = performance.now(); this.escDown = true; this.escUsed = false; }
+    }, true);
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Escape') { this.escDown = false; this.escUpAt = performance.now(); this._escReleased(false); }
+    }, true);
+    window.addEventListener('blur', () => { if (this.escDown) { this.escDown = false; this._escReleased(false); } });
     window.addEventListener('keydown', (e) => {
       if (this.listening) {
         e.preventDefault();
@@ -76,6 +89,9 @@ export class Input extends Emitter {
       if (BLOCK_DEFAULT.has(e.code) || this.code2actions.has(e.code)) e.preventDefault();
       if (e.ctrlKey && ['KeyS', 'KeyD', 'KeyF', 'KeyP', 'KeyG', 'KeyH', 'KeyJ', 'KeyR', 'KeyU'].includes(e.code)) e.preventDefault();
       if (!e.repeat) {
+        // (timed by the key event itself, not by when a busy page got round to it)
+        const tp = this.taps.get(e.code);
+        this.taps.set(e.code, { prev: tp && !tp.used ? tp.last : -1e9, last: e.timeStamp || performance.now(), used: false });
         this.down.add(e.code);
         this.pressed.add(e.code);
         this.emit('key', e.code);
@@ -132,6 +148,44 @@ export class Input extends Emitter {
     }
   }
   unlock() { if (document.pointerLockElement) document.exitPointerLock(); }
+
+  // Back to the game after a window closed: take the pointer back - but if Escape closed it and is still held, only
+  // once the key is up. A browser that locks the pointer while Escape is down lets it go again as the key comes up,
+  // and the game would see the lock lost - the pause menu - after a single press.
+  lockSoon() {
+    if (!this.escDown) { this.lock(); return; }
+    this._lockAfterEsc = true;
+    clearTimeout(this._escT);
+    this._escT = setTimeout(() => this._escReleased(true), 4000);   // (a key-up never seen: focus moved away)
+  }
+
+  _escReleased(late) {
+    if (!this._lockAfterEsc) return;
+    this._lockAfterEsc = false;
+    clearTimeout(this._escT);
+    setTimeout(() => { if (!this.uiMode && this.wantLock) this.lock(); }, late ? 0 : 40);
+  }
+
+  // The pointer lock lost because of the Escape press that has just done its one thing (closed a window): an echo of
+  // that press, not a request to pause.
+  escapeEcho() {
+    const now = performance.now();
+    const held = this.escDown && now - this.escAt < 3000;      // (a key-up the page never saw doesn't count for ever)
+    return this.escUsed && (held || now - this.escUpAt < 150);
+  }
+
+  // The action's key pressed twice in quick succession (within ms) - a double-press, counted once per pair: Space in
+  // creative mode takes off or lands. Works at any frame rate (the presses keep their own times).
+  doublePressed(action, ms = 320) {
+    const k = this.keys[action];
+    if (!k) return false;
+    for (const c of k) {
+      if (!c || !this.pressed.has(c)) continue;
+      const tp = this.taps.get(c);
+      if (tp && !tp.used && tp.last - tp.prev < ms) { tp.used = true; return true; }
+    }
+    return false;
+  }
 
   isDown(action) {
     const k = this.keys[action];

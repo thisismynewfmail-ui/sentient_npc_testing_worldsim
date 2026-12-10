@@ -12,9 +12,12 @@ import { Admin } from './admin.js';
 import { Debug } from './debug.js';
 import { MapWindow } from './map.js';
 import { TravelOverlay } from './travel.js';
+import { MarkerBeacon } from './beacon.js';
 import { Audio } from './audio.js';
 import { SettingsWindow } from './settings.js';
 import { Chain } from './chain.js';
+import { SignBoards } from './signs.js';
+import { signEditor } from './signedit.js';
 
 export class Game extends Emitter {
   constructor(boot) {
@@ -43,6 +46,7 @@ export class Game extends Emitter {
     this.world = new World(this);
     this.world.viewDist = this.settings.graphics.view_distance || 7;
     this.world.init(this.reg, this.tex, scene);
+    this.world.signs = new SignBoards(this, this.world);       // the lettering on signs (signs.js)
     this.env = new Environment(this);
     this.env.init(scene, this.camera);
     this.entities = new Entities(this);
@@ -55,6 +59,7 @@ export class Game extends Emitter {
     this.admin = new Admin(this);
     this.debug = new Debug(this);
     this.travel = new TravelOverlay(this);
+    this.beacon = new MarkerBeacon(this);         // the map marker in the world and on the compass (beacon.js)
     this._bindActions();
     this._bindMessages();
     await this.link.connect();
@@ -103,6 +108,7 @@ export class Game extends Emitter {
       () => { if (this._wpm) { this.scene.remove(this._wpm.grp); this._wpm.label.remove(); this._wpm.tex.dispose(); this._wpm = null; } this.waypoint = null; },
       () => this.world.dispose(),
       () => this.travel && this.travel.dispose(),
+      () => { if (this.beacon) this.beacon.dispose(); this.beacon = null; this.marker = null; this.mapView = null; },
       () => this.debug.shutdown(),
       () => this.admin.disable(true),
       () => { for (const off of this._offs || []) off(); this._offs = []; },
@@ -139,7 +145,9 @@ export class Game extends Emitter {
     on('inv', (m) => {
       this.inv.slots = m.inv.slots;
       this.inv.outfit = m.outfit || {};
-      this.inv.hotbar = m.hotbar;
+      // (an inventory sent before the server heard of a slot you just picked would put the old one back - and Q would
+      // then drop the wrong thing: a choice made in the last second stands)
+      if (!(performance.now() - (this._hotbarT || -1e9) < 1000)) this.inv.hotbar = m.hotbar;
       this.inv.wallet = m.wallet;
       this.inv.grid = m.grid || [null, null, null, null];
       this.inv.ammo = m.ammo || {};
@@ -149,6 +157,9 @@ export class Game extends Emitter {
     });
     // the waypoint: where it stands (null: none set) - its marker is drawn through the world while shown (O)
     on('waypoint', (m) => { this.waypoint = m.pos || null; });
+    // the world map's view and its marker, kept with the player on the server (map.js, beacon.js)
+    on('map_state', (m) => { this.mapView = m.view || null; this.marker = m.marker || null; });
+    on('marker', (m) => { this.marker = m.marker || null; const w = this.ui.find('map'); if (w && w.obj && w.obj.onMarker) w.obj.onMarker(); });
     // the NPC Collar: whose chain is in your hand (null: none)
     on('leash', (m) => { this.leash = m.id ? { id: m.id, len: m.len || 4.2 } : null; });
     on('capsules', (m) => {
@@ -186,7 +197,10 @@ export class Game extends Emitter {
     on('npc_app', (m) => this.entities.onApps(m.apps));
     on('npc_look', (m) => this.entities.onLook(m));
     on('player_look', (m) => { this.inv.outfit = m.outfit; });
-    on('correct', (m) => { this.player.setPos(m.pos); if (m.respawn) { this.player.dead = false; const w = this.ui.find('death'); if (w) this.ui.close(w); } });
+    on('correct', (m) => {
+      this.player.setPos(m.pos);
+      if (m.respawn) { this.player.dead = false; this.player.setFlying(false); const w = this.ui.find('death'); if (w) this.ui.close(w); }
+    });
     on('notify', (m) => { this.ui.notify(m.kind, m.text); if (m.kind === 'damage') this.audio.hurt(); });
     on('chat', (m) => this.ui.chat(m.from, m.text));
     on('say', (m) => {
@@ -218,6 +232,7 @@ export class Game extends Emitter {
     on('container_close', () => { const w = this.ui.find('container'); if (w) this.ui.close(w); });
     on('station', (m) => { const w = this.ui.find('station'); if (w) w.obj.refresh(m); else this.openWin(new P.StationWindow(this, m)); });
     on('read', (m) => this.openRead(m.title, m.text));
+    on('sign_edit', (m) => this.openWin(signEditor(this, m), { sticky: true }));
     on('realty', (m) => { const w = this.ui.find('realty'); if (w) w.obj.refresh(m); else this.openWin(new P.RealtyWindow(this, m)); });
     on('party', (m) => {
       this.tags = m.tags || this.tags;
@@ -244,7 +259,7 @@ export class Game extends Emitter {
     });
     on('news', (m) => this.ui.notify('news', m.item.text));
     on('news_all', (m) => { for (const n of m.news.slice(-3)) this.journal.push({ kind: 'news', text: n.text, t: Date.now() }); });
-    on('pickup', (m) => { if (m.by === 'player') this.audio.pickup(); });
+    on('pickup', (m) => { this.entities.forget(m.id); if (m.by === 'player') this.audio.pickup(); });   // gone at once, not a snapshot later
     on('close', () => {});
   }
 
@@ -362,15 +377,22 @@ export class Game extends Emitter {
   openSettings() { this.openWin(new SettingsWindow(this.boot, this), { sticky: true }); }
   openJournal(tab) { this.openWin(new P.JournalWindow(this, tab)); }
   openMap() { this.openWin(new MapWindow(this)); }
-  mapMark(x, z, label) { this.mapMarker = { x, z, label }; this.openMap(); }
+  // "Map" on a house or a lot for sale: the map opens on it, with a pin there (not your marker)
+  mapMark(x, z, label) {
+    this.mapPin = { x, z, label };
+    this.mapView = { cx: x, cz: z, scale: Math.max(1, (this.mapView && this.mapView.scale) || 0) };
+    this.openMap();
+  }
 
   onUIClosed() {
     this.input.uiMode = false;
-    if (this.running && !this.admin.active && !this.player.dead) this.input.lock();
+    // (after Escape, the pointer comes back once the key is up: input.js lockSoon)
+    if (this.running && !this.admin.active && !this.player.dead) this.input.lockSoon();
   }
 
   selectHotbar(i) {
     this.inv.hotbar = i;
+    this._hotbarT = performance.now();
     this.ui.updateHotbar(this.inv);
     this.link.send({ t: 'hotbar', i });
   }
@@ -445,11 +467,17 @@ export class Game extends Emitter {
         case 'debug': this.debug.toggle(); break;
         case 'npc_debug': this.debug.setNpcDebug(!this.debug.npcDebug); this.ui.notify('system', 'Full NPC debug ' + (this.debug.npcDebug ? 'on' : 'off')); break;
         case 'screenshot': this._screenshot(); break;
-        case 'pause':
+        case 'pause': {
+          // one press of Escape does one thing: close the window on top, leave the admin view, or pause - never two
+          const esc = !!(e && e.code === 'Escape');
+          if (esc && this.input.escUsed) break;
+          if (esc && top && top.kind === 'pause' && performance.now() - (this._pauseByLock || -1e9) < 400) { this.input.escUsed = true; break; }
+          if (esc) this.input.escUsed = true;
           if (open) { const w = this.ui.top(); if (w && w.kind !== 'death') this.ui.close(w); else if (!w) this.ui.closeChat(); }
           else if (this.admin.active) this.admin.toggle();
           else this.openWin(P.pauseWindow(this));
           break;
+        }
         default: break;
       }
     });
@@ -458,10 +486,18 @@ export class Game extends Emitter {
       if (!this.running || this.ui.isOpen() || this.admin.active || this.player.dead || this.input.listening) return;
       // before the first capture (the browser needs a click) show a hint instead of pausing
       if (!this._lockedOnce) { this.ui.clickToPlay(true); return; }
+      // let go by the very Escape press that has just closed a window: back to the game, not the pause menu
+      if (this.input.escapeEcho()) { this.input.lockSoon(); return; }
+      this.input.escUsed = true;
+      this._pauseByLock = performance.now();
       this.openWin(P.pauseWindow(this));
     });
     const offErr = this.input.on('lockerror', () => { if (this.running && !this.ui.isOpen() && !this.admin.active) this.ui.clickToPlay(true); });
-    const offEsc = this.input.on('escape', () => { if (this.ui.isOpen()) { const w = this.ui.top(); if (w) this.ui.close(w); else this.ui.closeChat(); } });
+    const offEsc = this.input.on('escape', () => {
+      if (this.input.escUsed) return;               // (Escape in a text field: it closes that window and nothing else)
+      this.input.escUsed = true;
+      if (this.ui.isOpen()) { const w = this.ui.top(); if (w) this.ui.close(w); else this.ui.closeChat(); }
+    });
     this._offs = [off, offLock, offErr, offEsc];
   }
 
@@ -510,6 +546,7 @@ export class Game extends Emitter {
     this.entities.update(dt, this.admin.active ? this.admin.camera : this.camera);
     this._chains(dt);
     this._waypointMarker();
+    if (this.beacon) this.beacon.update(dt);
     this.debug.update(dt);
     this.ui.tick();
     this._closeGoneNpcMenu();

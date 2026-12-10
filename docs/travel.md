@@ -1,15 +1,18 @@
 # Fast travel and the time a journey takes
 
-The player can travel from the world map to any town they have been inside. The journey is not a teleport: it takes
+The player can travel from the world map to any town they have been inside - and in creative mode anywhere on the map:
+any town, any site of the lost age, any party of explorers, the map marker. The journey is not a teleport: it takes
 the time walking (or riding) that road would take, the clock moves on by exactly that much, and everything in the world
 lives through those hours - the people left behind, the towns, the markets, the weather and the season, the wild
 animals, the expeditions far away, crops, items on the ground, the travellers' own bodies. While the player is on the
 road the world waits: the journey's hours are worked through over a few ticks, then the player is set down safely.
 
 Files: `sentient/sim/travel.py` (the `Travel` subsystem), `sentient/sim/session.py` (the hooks: `_tick`, `_handle`,
-`_save_locked`), `sentient/sim/npcs.py` (`bg_dispatch`, `bg_collect`, `BG_SPAN`), `sentient/sim/player.py`
-(`visited`), `web/js/map.js` (visited towns, the travel panel, live explorers), `web/js/travel.js` (the screen on the
-road), `tests/test_fast_travel.py`, `tools/travel_shots.mjs`.
+`_save_locked`, `stop`), `sentient/sim/npcs.py` (`bg_dispatch`, `bg_collect`, `BG_SPAN`), `sentient/sim/player.py`
+(`visited`, `map_view`, `marker`), `sentient/sim/explorers.py` (`materialize`, `_stand_spot`), `web/js/map.js` (visited
+towns, sites, the travel panel, live explorers, the marker, creative mode), `web/js/travel.js` (the screen on the road),
+`web/js/beacon.js` (the marker in the world), `tests/test_fast_travel.py`, `tests/test_map_creative.py`,
+`tools/travel_shots.mjs`, `tools/map_creative_check.mjs`.
 
 ## How it works
 
@@ -81,7 +84,8 @@ second `travel` is refused; positions sent by the browser are ignored). `transit
    square cell nearest the centre (`_open_cell`). Streets are laid at the town plan's height, so `_stand_cell` looks at
    street level (feet at `plan["y"] + 1`) and never up on a roof or on the eaves that overhang a street; where the land
    covers a street (it happens on hillsides in generation-2 towns), the natural ground on top will do, scored
-   `OFF_STREET` worse. Never inside a building's footprint; `_cell_ok` refuses water, lava, leaves, furniture,
+   `OFF_STREET` worse; a cell with something built overhead (eaves, an arch, a balcony) scores `COVERED` worse than the
+   open sky a step on. Never inside a building's footprint; `_cell_ok` refuses water, lava, leaves, furniture,
    fountains, stations and anyone's place; and of the best `WALK_CHECKS` candidates the first one someone could walk
    away from is taken (`_walk_away`: the flood fill of the shut-in check - no pits in front of a door, no closed yards,
    no roofs). The party, the person on the chain and the pets are set down beside the player (`_place_companions`), and
@@ -89,6 +93,45 @@ second `travel` is refused; positions sent by the browser are ignored). `transit
 
 A save while on the road (`Session._save_locked`) calls `finish_now`, which runs the rest of the journey at once,
 waiting for the workers a little.
+
+### Creative mode: anywhere on the map
+
+In creative mode (`player.gamemode == "creative"`, F4) every place the map shows is a destination (`Travel.destination`):
+every town, visited or not, the hidden peoples' towns too (creative sees all: `GET /api/travel` lists them in `places`
+with every site of the lost age), every site of the lost age (`"site:<poi id>"`), every party of explorers away from
+home (`"exp:<expedition id>"`) and the map marker (`"marker"`). Town ids stay as they were, so survival is unchanged.
+
+* **The journey takes its time as in survival** - the clock moves on by the journey and the world lives through it -
+  unless "arrive at once" is ticked in the travel panel (`instant`, creative only, off by default): then no time passes
+  (`schedule(t0, 0, 0)`; `_road` and `_world` have nothing to do; the people where you arrive are still caught up first).
+* **Refusals**: creative skips the ones that mean nothing there - food and the forecast, bleeding, danger close by,
+  swimming, ladders, mid-air, shut in - and keeps the physical ones: already on the road, already there (in that town,
+  or within `NEAR` of the site, the party or the marker), seated or asleep, and nowhere to stand (a marker out on open
+  water with no land within `SHORE_R`; a marker on the water near a shore takes you to the nearest shore, `_shore`).
+* **Arriving out in the open** (`_wild_target`, `_find_spot` -> `_wild_spot`): once the chunks there are generated, the
+  nearest place to stand on the ground itself - natural ground or a road (`_earth`: never leaves, a log, a roof, a plank),
+  open to the sky or the trees (`_open_above`: nothing built overhead, no water overhead), outside every building's
+  footprint, not in water, lava, furniture or anyone (`_cell_ok`) - that one can walk away from (`_walk_away`: no pits);
+  searched a few rings at a time (the generator yields between rings, so the tick keeps its budget), within `WILD_R`. A
+  marker inside a town uses the town's street search (`_open_cell`).
+* **A party of explorers** walks on while you travel (`_world` runs `Explorers._advance_bg` to the hour of arrival), so
+  the journey ends where they are by then (`_retarget`, after `_world`; if they turned for home meanwhile, where they
+  were). On arrival they are brought into the world there before you are placed (`_bring_in` ->
+  `Explorers.materialize`): each member once (the activation pass and the town's background life leave anyone with an
+  `exp` mark alone), on the ground (`Explorers._stand_spot` -> `nav.nearest_ground`: never up in a tree's crown, on a
+  log, in the water or in a building - the place nearest them and the height their route gives), their camp set up if
+  they are camping, in step with the live icon on the map;
+  you stand at least three steps from the leader and from their fire and bedrolls (`avoid`), facing them, and they go
+  on with their journey.
+
+### The map's view and its marker
+
+`player.map_view` ({"cx", "cz", "scale"}) and `player.marker` ({"x", "z", "y"}, y the ground height by the world map)
+are kept with the player (player.json). The browser sends `{"t": "map_view", ...}` when the map closes (and a moment
+after panning or zooming stops) and `{"t": "map_marker", "x", "z"}` / `{"t": "map_marker", "clear": true}` on a right-click;
+both are allowed on the road (`TRANSIT_OK`), answered with `{"t": "marker", "marker"}` to every client, and sent back on
+joining as `{"t": "map_state", "view", "marker"}` (`on_join`). `Session.stop` handles any still waiting in the inbox,
+so a view sent as the map closed just before "Save & quit" goes into the save.
 
 ### The background simulation over long gaps
 
@@ -111,12 +154,15 @@ direction of the next waypoint, days out and finds. The map polls it every 1.5 s
    if it should follow the clock slice by slice) and check it in `tests/test_fast_travel.py`. Subsystems that compare
    `clock.t` with stamps they keep (the background simulation, expeditions, crops, corpses, shop restocks) catch up on
    their own, but anything the player could see on arrival should be caught up in the journey, not later.
-2. **A new refusal**: add it to `Travel.refusal` with words the player understands, and a check in the test.
-3. **A new kind of arrival point**: return it from `arrival_target` (with a `label`) and handle it in `_find_spot`.
+2. **A new refusal**: add it to `Travel.refusal` with words the player understands, and a check in the test. Decide
+   whether it is physical (creative keeps it) or a survival concern (creative skips it: put it after the `if cr` return).
+3. **A new kind of arrival point**: return it from `arrival_target` (with a `label`) and handle it in `_find_spot`. A new
+   kind of destination (creative): resolve its id in `destination`, give it a target in `_wild_target` (or a town's
+   `arrival_target`), list it in `places` if the map should draw it, and draw and hit-test it in `map.js`.
 4. **A new pace** (a cart, a boat along rivers): adjust `_pace` / `_compute`; keep `schedule` the one place that turns
    walking time into clock time.
-5. Run `tests/test_fast_travel.py`, then `tests/test_persistence.py`, `tests/test_explorers.py` and
-   `tests/test_npc_life.py`.
+5. Run `tests/test_fast_travel.py` and `tests/test_map_creative.py`, then `tests/test_persistence.py`,
+   `tests/test_explorers.py` and `tests/test_npc_life.py`; for the map, `node tools/map_creative_check.mjs`.
 
 ## Pitfalls
 
@@ -128,3 +174,8 @@ direction of the next waypoint, days out and finds. The map polls it every 1.5 s
 * The highest standable cell of a column in a town is often a roof: search at street level first, and check that the
   spot leads somewhere (`_walk_away`).
 * The arrival spot must be searched only after the chunks there are loaded; `_fallback_spot` is a last resort.
+* Out in the open the top of a column is often a tree's crown (`World.surface_y` is the top non-air block): look down
+  through the leaves to the ground (`_ground_spot`, `nav.nearest_ground`), and never take the first standable cell as
+  the ground.
+* Bring a party of explorers into the world (`_bring_in`) before choosing where the player stands, so the spot keeps
+  clear of them and their camp - and only after the chunks there are loaded (`materialize` needs the leader's chunk).

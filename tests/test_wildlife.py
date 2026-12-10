@@ -495,6 +495,133 @@ def main():
               % (len(drank), [round(c.thirst, 2) for c in members(cr, thirsty)]))
         remove(cr, thirsty)
 
+        # ---- far from the player a one-block step is no wall (moved every fourth tick, they still hop it) ---------------
+        grass, dirt = B.bid("grass"), B.bid("dirt")
+        dig(s, ax + 26, az - 8, ax + 44, az + 9, y0 + 1, 1, grass)          # a bank one block high, east of the pit
+        set_hour(s, 9.0)
+        p.pos = [ax - 90.5, y0 + 60.0, az + 0.5]                             # beyond NEAR_R: the far tier
+        ups = {}
+        for sp in ("deer", "boar", "goat"):
+            hs = herd(cr, sp, (ax + 22.5, y0 + 1, az + 0.5), 1, thirst=0.0, hunger=0.0)
+            c = members(cr, hs)[0]
+            up = None
+            for i in range(int(25 / 0.05)):
+                hs.goal, hs.goal_until, hs.pause_until, hs.mode = [ax + 34.5, float(y0 + 2), az + 0.5], cr.rt + 100, 0.0, "forage"
+                s.clock.advance(0.05)
+                cr.step(0.05)
+                if c.pos[1] >= y0 + 1.95 and c.pos[0] > ax + 26:
+                    up = round(i * 0.05, 1)
+                    break
+            ups[sp] = up
+            remove(cr, hs)
+        check(all(v is not None for v in ups.values()), "far from the player, animals still get up a one-block step (%s s)" % ups)
+        dig(s, ax + 26, az - 8, ax + 44, az + 9, y0 + 1, 1, 0)
+        p.pos = [ax + 0.5, y0 + 60.0, az + 0.5]
+
+        # ---- birds come down on the land: not on the water, not on a treetop ---------------------------------------------
+        leaves, log = list(B.LEAVES.values())[0], list(B.LOG.values())[0]
+        dig(s, ax - 40, az + 36, ax - 39, az + 37, y0 + 5, 5, log)            # a tree: a trunk and a crown of leaves
+        dig(s, ax - 43, az + 33, ax - 36, az + 40, y0 + 7, 2, leaves)
+        cranes_ = herd(cr, "crane", (ax - 13.5, y0 + 1, az - 11.5), 3, thirst=0.0, hunger=0.0)
+        pheas = herd(cr, "pheasant", (ax - 39.5, y0 + 1, az + 36.5), 3, thirst=0.0, hunger=0.0)
+        for h_, (bx, bz) in ((cranes_, (ax - 13.5, az - 16.5)), (pheas, (ax - 39.5, az + 36.5))):
+            for k, c in enumerate(members(cr, h_)):
+                c.pos = [bx + k - 1.0, y0 + 12.0, bz + 0.3 * k]                 # over the moat / over the crown
+                c.air, c.alt, c.landing = True, y0 + 12.0, False
+        run(s, cr, 40)
+        wet = [c.id for c in members(cr, cranes_) if c.in_water or w.get(int(math.floor(c.pos[0])), int(math.floor(c.pos[1] + 0.2)),
+                                                                          int(math.floor(c.pos[2]))) == water]
+        up_ = [c.id for c in members(cr, pheas) if c.pos[1] > y0 + 3.0]
+        down = [c.id for c in members(cr, cranes_) + members(cr, pheas) if not c.air]
+        check(not wet and not up_ and len(down) == 6, "birds come down on the land - not on the water (%d) nor on a treetop (%d); %d of 6 down"
+              % (len(wet), len(up_), len(down)))
+        remove(cr, cranes_)
+        remove(cr, pheas)
+        dig(s, ax - 40, az + 36, ax - 39, az + 37, y0 + 5, 5, 0)
+        dig(s, ax - 43, az + 33, ax - 36, az + 40, y0 + 7, 2, 0)
+
+        # ---- a walker in deep water climbs out: a bank level with the water, a bank a block above it -----------------------
+        dig(s, ax - 43, az - 43, ax - 35, az - 35, y0, 4, 0)                 # pond B: the water a block below the grass
+        dig(s, ax - 43, az - 43, ax - 35, az - 35, y0 - 1, 3, water)
+        swim = []
+        for k, (px_, py_, pz_) in enumerate(((ax - 13.5, y0 - 1, az - 16.5), (ax - 9.5, y0 - 1, az - 15.5),
+                                              (ax - 39.5, y0 - 2, az - 39.5), (ax - 38.5, y0 - 2, az - 37.5))):
+            sp = ("deer", "horse")[k % 2]
+            hs = herd(cr, sp, (px_, y0 + 1, pz_), 1, thirst=0.0, hunger=0.0)
+            c = members(cr, hs)[0]
+            c.pos, c.vel = [px_, py_ + 0.3, pz_], [0.0, 0.0, 0.0]
+            swim.append((hs, c))
+        run(s, cr, 60)
+        still = [c.species for hs, c in swim if w.get(int(math.floor(c.pos[0])), int(math.floor(c.pos[1] + 0.35)), int(math.floor(c.pos[2]))) == water]
+        check(not still, "walkers that end up in deep water climb out onto the bank (level with the water, and a block above it; "
+                         "still in: %s)" % (still or "none"))
+        for hs, c in swim:
+            remove(cr, hs)
+        dig(s, ax - 43, az - 43, ax - 35, az - 35, y0, 4, dirt)
+        dig(s, ax - 43, az - 43, ax - 35, az - 35, y0, 1, grass)
+
+        # ---- fish unfold in the water, also those whose record lies on the bank --------------------------------------------
+        fish = cr.new_herd("fish", (ax - 13.5, y0, az - 12.5), 5, base="tfish")
+        cr._unfold(fish)
+        dry = [c.id for c in members(cr, fish) if w.get(int(math.floor(c.pos[0])), int(math.floor(c.pos[1])), int(math.floor(c.pos[2]))) != water]
+        check(len(members(cr, fish)) == 5 and not dry, "a shoal whose records lie on the bank unfolds in the water (%d of %d on land)"
+              % (len(dry), len(members(cr, fish))))
+        remove(cr, fish)
+
+        # ---- bites heal: a deer that got away is not one bite from death for the rest of its life ---------------------------
+        hurt_h = herd(cr, "deer", (ax + 30.5, y0 + 1, az + 30.5), 2, thirst=0.0, hunger=0.0)
+        hurt, fresh = members(cr, hurt_h)[:2]
+        wolf_h = herd(cr, "wolf", (ax + 33.5, y0 + 1, az + 30.5), 1, hunger=0.0, thirst=0.0)
+        biter = members(cr, wolf_h)[0]
+        remove(cr, wolf_h)
+        need = FA.kill_wounds("deer", hurt.size)
+        while hurt.alive and hurt.wounds + biter.dmg * biter.size * 1.3 < need:
+            cr.bite(biter, hurt)
+        w0 = hurt.wounds
+        for hour in range(24):
+            set_hour(s, (9.0 + hour) % 24)
+            run(s, cr, 50.0)
+            hurt_h.alarm = None
+        healed = hurt.wounds
+        nb = [0, 0]
+        for k, d_ in enumerate((hurt, fresh)):
+            while d_.alive and nb[k] < 30:
+                cr.bite(biter, d_)
+                nb[k] += 1
+        check(w0 > 0 and healed < w0 * 0.1 and nb[0] >= 2, "bites heal as the body does (wounds %.1f -> %.1f in a game day; "
+              "then %d bites to bring it down, a fresh one %d)" % (w0, healed, nb[0], nb[1]))
+        remove(cr, hurt_h)
+
+        # ---- a hunt given up stays given up for a while (hunt_cd), even with a person still in reach -----------------------
+        stone = B.bid("stone")
+        dig(s, ax + 29, az - 33, ax + 36, az - 26, y0 + 3, 3, stone)          # the player on a pillar, out of reach
+        p.pos = [ax + 32.5, y0 + 4.0, az - 29.5]
+        p.noise = 0.45
+        set_hour(s, 23.0)
+        night_t = cr.night_timer
+        cr.night_timer = -1e9                                                 # (no things of the night in the way)
+        pack2 = herd(cr, "wolf", (ax + 24.5, y0 + 1, az - 29.5), 3, hunger=0.95, thirst=0.0)
+        ends, early = [], []
+        last = [pack2.mode]
+
+        def hunting(t):
+            if last[0] == "hunt" and pack2.mode != "hunt":
+                ends.append((cr.rt, pack2.hunt_cd))
+            elif last[0] != "hunt" and pack2.mode == "hunt" and ends and cr.rt < ends[-1][1]:
+                early.append(round(ends[-1][1] - cr.rt, 1))
+            last[0] = pack2.mode
+            for c in members(cr, pack2):
+                c.hunger = 0.95
+        run(s, cr, 150, hunting, 1)
+        check(ends and not early, "a hunt given up stays given up for a while, the person still in reach (%d given up; restarted early: %s)"
+              % (len(ends), early or "never"))
+        remove(cr, pack2)
+        cr.night_timer = night_t
+        p.noise = 0.0
+        dig(s, ax + 29, az - 33, ax + 36, az - 26, y0 + 3, 3, 0)
+        p.pos = [ax + 0.5, y0 + 60.0, az + 0.5]
+        set_hour(s, 9.0)
+
         # ---- the seasons ----------------------------------------------------------------------------------------------------
         s.clock.season_override = 3
         bear = herd(cr, "bear", (ax - 20.5, y0 + 1, az + 30.5), 1, hunger=0.0)
@@ -632,6 +759,19 @@ def main():
         run(s, cr, 1)
         back_d = math.dist(dog.pos, p.pos)
         check(near_d < 4.5 and back_d < 6.0, "the dog follows its owner (%.1f blocks behind) and catches up from afar (%.1f)" % (near_d, back_d))
+        # told to wait far away, its land dropped (the player went on), then called: it turns up all the same
+        dog.stay = True
+        far_x = ax + 360.5
+        load_around(w, far_x, az, 1)
+        dog.pos = [far_x, float((w.surface_y(int(far_x), int(az)) or y0) + 1), az + 0.5]
+        w.unload_far([(int(ax) >> 4, int(az) >> 4)], 8)                     # (the arena's land stays)
+        dropped = w.get_chunk(int(math.floor(dog.pos[0])) >> 4, int(math.floor(dog.pos[2])) >> 4) is None
+        p.pos = [ax + 0.5, y0 + 1.05, az + 0.5]
+        dog.stay = False
+        run(s, cr, 3)
+        called_d = math.dist(dog.pos, p.pos)
+        check(dropped and called_d < 6.0, "a dog left waiting where the land has since been dropped turns up beside its owner when called "
+              "(%.1f blocks; its land dropped: %s)" % (called_d, dropped))
         p.pos = [ax + 0.5, y0 + 60.0, az + 0.5]
         run(s, cr, 2)
 

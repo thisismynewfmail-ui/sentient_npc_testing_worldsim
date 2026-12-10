@@ -16,6 +16,7 @@ import heapq
 import math
 
 from ..world import blocks as B
+from ..world.chunk import H
 
 W_HALF = 0.3
 STAND_H = 1.8
@@ -358,13 +359,38 @@ def is_ladder(world, x, y, z):
     return bool(v) and B.CLIMB[v]
 
 
-def scaffold_at(world, x, y, z):
-    """Scaffolding to take hold of in feet cell (x, y, z): a section there, or the top of a column just below.  (Not a
-    ladder: its panel faces one way and a body stepping across from a roof onto its back can't take hold - the Mover
-    gets on a ladder only from its open side; not a vine either: a plant on a wall is no way down.)"""
+def ladder_back(world, x, y, z, frm):
+    """Is the ladder in cell (x, y, z) turned with its back - the panel, against the wall it rests on - towards the
+    neighbouring cell in direction frm (dx, dz)?  A body can't get on it from there: the panel is in the way."""
+    return tuple(frm) == B.DIRS[(world.get_meta(x, y, z) + 2) & 3]
+
+
+def enterable(world, x, y, z, frm):
+    """Can a body step across into cell (x, y, z) from the neighbouring cell in direction frm (dx, dz)?  Air, anything
+    that doesn't block, scaffolding - and a ladder from its open side or along it, never across its back."""
+    v = world.get(x, y, z)
+    if v is None:
+        return False
+    if not v:
+        return True
+    if B.SHAPE[v] == "ladder":
+        return not ladder_back(world, x, y, z, frm)
+    return not B.SOLID[v]
+
+
+def scaffold_at(world, x, y, z, frm=None):
+    """Scaffolding or a ladder to take hold of in feet cell (x, y, z), stepping across into it from the neighbouring
+    cell in direction frm (dx, dz): a scaffolding section there, or the top of a column just below; a ladder's rung
+    there - from its open side or along it, never across its back (its panel faces one way, and a body stepping across
+    from a roof or a floor onto its back can't take hold: the panel is in the way).  A ladder topping out just below the
+    feet is walked onto as ground (node_ok).  Not a vine: a plant on a wall is no way down."""
     for yy in (y, y - 1):
         v = world.get(x, yy, z)
-        if v and B.SHAPE[v] == "scaffold":
+        if not v:
+            continue
+        if B.SHAPE[v] == "scaffold":
+            return True
+        if yy == y and frm is not None and B.SHAPE[v] == "ladder" and not ladder_back(world, x, yy, z, frm):
             return True
     return False
 
@@ -481,9 +507,14 @@ class PathSearch:
                 self.done = True
                 return True
             s_cur = info[cur][0]
+            # on a ladder: never off it across its back - the panel is in the way (at its foot, or a ledge behind it)
+            here = world.get(x, y, z)
+            back = B.DIRS[(world.get_meta(x, y, z) + 2) & 3] if here and B.SHAPE[here] == "ladder" else None
             for (dx, dz, base) in _DIRS8:
                 nx, nz = x + dx, z + dz
                 diag = dx != 0 and dz != 0
+                if back is not None and ((dx, dz) == back or (diag and ((dx, 0) == back or (0, dz) == back))):
+                    continue
                 for ny in (y, y + 1, y - 1, y - 2, y - 3):
                     ok = node_ok(world, nx, ny, nz)
                     if not ok:
@@ -555,15 +586,16 @@ class PathSearch:
                         heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
                     break  # only one vertical option per column
                 else:
-                    # nowhere to stand there, but scaffolding to take hold of, level with their feet or a step down - at
-                    # any height of the column, from a roof or a floor beside it: they step across onto it and climb down
-                    # (so a roof reached from a column is never a dead end)
+                    # nowhere to stand there, but scaffolding or a ladder to take hold of, level with their feet or a
+                    # step down - at any height of the column, from a roof or a floor beside it: they step across onto it
+                    # and climb down (so a roof reached from a column is never a dead end; a ladder only from its open
+                    # side or along it, never across its back)
                     if not diag and node_ok(world, x, y, z):
+                        frm = (-dx, -dz)
                         for ny in (y, y - 1):
-                            if not scaffold_at(world, nx, ny, nz):
+                            if not scaffold_at(world, nx, ny, nz, frm):
                                 continue
-                            if not all(v is not None and not (v and B.SOLID[v])
-                                       for v in (world.get(nx, yy, nz) for yy in range(ny, y + 2))):
+                            if not all(enterable(world, nx, yy, nz, frm) for yy in range(ny, y + 2)):
                                 continue
                             extra = cost_fn(nx, ny, nz) if cost_fn else 0.0
                             if extra is None:
@@ -632,7 +664,9 @@ def _reconstruct(came, info, end):
     return out
 
 
-def nearest_standable(world, x, y, z, radius=3):
+def nearest_standable(world, x, y, z, radius=3, ground=False):
+    """The nearest feet cell to (x, y, z) a body can stand in (up to three blocks up or down, which count double), or
+    None.  ground: only on the ground (on_ground: never up in a tree, on a cactus, in or on the water)."""
     best = None
     for dy in range(-3, 4):
         for dx in range(-radius, radius + 1):
@@ -640,9 +674,128 @@ def nearest_standable(world, x, y, z, radius=3):
                 ok = node_ok(world, x + dx, y + dy, z + dz)
                 if ok and ok[1] >= STAND_H:
                     d = dx * dx + dz * dz + dy * dy * 2
-                    if best is None or d < best[0]:
+                    if (best is None or d < best[0]) and (not ground or on_ground(world, x + dx, y + dy, z + dz)):
                         best = (d, (x + dx, y + dy, z + dz))
     return best[1] if best else None
+
+
+# ---------------------------------------------------------------------------
+# the ground itself: where people are set down out in the open (an expedition coming into the world) and where they are
+# sent walking (its waypoints) - never up in a tree's crown, which the column's top (World.surface_y) often is
+NOT_GROUND = frozenset(b["id"] for b in B.BLOCKS if B.IS_LEAVES[b["id"]] or B.IS_LIQUID[b["id"]] or "log" in b["tags"]
+                       or b["shape"] in ("cactus", "pole"))
+_LAND = [("natural" in b["tags"] or "road" in b["tags"]) and b["id"] not in NOT_GROUND for b in B.BLOCKS]
+_BUILT = [bool(B.SOLID[b["id"]]) and "natural" not in b["tags"] for b in B.BLOCKS]
+
+
+def on_ground(world, x, y, z):
+    """What a body standing in feet cell (x, y, z) stands on: 2 the land itself or a road, 1 something built (a floor, a
+    deck, a roof, a wall top), 0 not the ground at all - the leaves or the trunk of a tree, a cactus or a pole, water or
+    lava (or the column is not loaded).  A slab, a layer of snow or a carpet in the feet cell counts with what is under
+    it: snow on a tree's crown is still the tree."""
+    f = world.get(x, y, z)
+    g = world.get(x, y - 1, z)
+    if f is None or g is None or (f and B.IS_LIQUID[f]):
+        return 0
+    if f and B.SOLID[f]:
+        if f in NOT_GROUND or g in NOT_GROUND:
+            return 0
+        return 2 if _LAND[f] and _LAND[g] else 1
+    if not g or g in NOT_GROUND:
+        return 0
+    return 2 if _LAND[g] else 1
+
+
+def open_above(world, x, y, z, top=None):
+    """Nothing built over the head of a body standing in feet cell (x, y, z), up to the top of the column (top: its
+    World.surface_y): the sky, or only the land and trees - an overhang of rock, a tree's crown - never a roof, a floor,
+    a bridge or water."""
+    if top is None:
+        top = world.surface_y(x, z)
+        if top is None:
+            return False
+    if top == 255:
+        return True
+    for yy in range(y + 2, top + 1):
+        b = world.get(x, yy, z)
+        if b and (_BUILT[b] or B.IS_LIQUID[b]):
+            return False
+    return True
+
+
+def walks_off(world, x, y, z, far=4, cap=64):
+    """Can a body standing in feet cell (x, y, z) walk away from it - `far` blocks or more, stepping up a block or down
+    up to three as people walk (a small fill over the cells they could stand in) - rather than being in a pit, on a
+    pillar or on a ledge it cannot leave?"""
+    seen = {(x, y, z)}
+    todo = [(x, y, z)]
+    k = 0
+    while k < len(todo):
+        cx, cy, cz = todo[k]
+        k += 1
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            for dy in (0, 1, -1, -2, -3):
+                c = (cx + dx, cy + dy, cz + dz)
+                if node_ok(world, c[0], c[1], c[2]) is None:
+                    continue
+                if c not in seen:
+                    if max(abs(c[0] - x), abs(c[2] - z)) >= far or len(seen) >= cap:
+                        return True
+                    seen.add(c)
+                    todo.append(c)
+                break                           # (a step on, up or down: the first cell there a body could be in)
+    return False
+
+
+def nearest_ground(world, x, z, y_ref=None, radius=6, free=None, depth=40):
+    """The nearest place to stand on the ground itself about column (x, z), as a feet cell, or None: room to stand; the
+    land or a road underfoot (a floor, a deck or a wall top only when nothing better is near - never the leaves or the
+    trunk of a tree, a cactus, water or lava: on_ground); nothing built overhead (never inside a building or a vault,
+    under a bridge: open_above); a way to walk off (walks_off: not a pit, not a pillar top).  y_ref, the feet height the
+    land has there by a route or the map, chooses between a ledge and the ground under it and leaves a cell up a cliff
+    or down a gully from it after the ones level with it; free(x, y, z) -> False passes a cell over (someone stands
+    there).  Searched ring by ring, the nearest first and no farther than needed; columns not loaded are skipped."""
+    cx, cz = int(math.floor(x)), int(math.floor(z))
+    best, cell = None, None
+    for r in range(0, int(radius) + 1):
+        for dx in range(-r, r + 1):
+            for dz in (range(-r, r + 1) if abs(dx) == r else (-r, r)):
+                d0 = math.hypot(dx, dz)
+                if best is not None and d0 >= best:
+                    continue
+                qx, qz = cx + dx, cz + dz
+                top = world.surface_y(qx, qz)
+                if top is None or top == 255:
+                    continue
+                floor = False
+                for y in range(min(H - 3, top + 1), max(0, top - depth), -1):
+                    if floor and (y_ref is None or y < y_ref - 4):
+                        break                           # (below the ground there: a cave is no place to come out in)
+                    f = world.get(qx, y, qz)
+                    if f and B.IS_LIQUID[f]:
+                        break                           # (a lake, a river: nothing under it is out in the open)
+                    ok = node_ok(world, qx, y, qz)
+                    if ok is None or ok[1] < STAND_H:
+                        continue
+                    g = on_ground(world, qx, y, qz)
+                    if not g:
+                        continue                        # (a tree's crown, the water: on down to the ground under it)
+                    floor = True
+                    sc = d0 + (0.0 if g == 2 else 3.0)
+                    if y_ref is not None:
+                        dy = abs(ok[0] - y_ref)
+                        if dy > 2.0:
+                            sc += (dy - 2.0) * 0.6
+                    else:
+                        sc += (top + 1 - y) * 0.02      # (nothing to go by: the highest ground there)
+                    if (best is not None and sc >= best) or not open_above(world, qx, y, qz, top):
+                        continue
+                    if (free is not None and not free(qx, y, qz)) or not walks_off(world, qx, y, qz):
+                        continue
+                    best, cell = sc, (qx, y, qz)
+        if best is not None and best <= r + 1:
+            break                                       # (nothing in a farther ring can do better)
+    return cell
 
 
 # ---------------------------------------------------------------------------

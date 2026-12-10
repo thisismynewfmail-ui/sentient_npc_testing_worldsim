@@ -38,6 +38,7 @@ WATER = B.bid("water")
 FARMLAND = B.bid("farmland")
 SAPLING = B.bid("sapling")
 FLOWER = B.bid("flower")
+SNOW = B.bid("snow_layer")
 GRASS = B.bid("grass")
 DIRT = B.bid("dirt")
 SHAPE = B.SHAPE
@@ -148,7 +149,11 @@ class Interact:
 
     # ================================================================== world block listener (fluids)
     def _on_block_change(self, x, y, z, bid, meta, cause):
-        # queue this cell and its neighbours if water may need to move
+        # queue this cell and its neighbours if water may need to move - never for the weather: still water freezing
+        # over and thawing, snow lying and melting move no water (and woken, the generated falls and river steps, which
+        # are not at rest under these rules, would pour out over the land and the ice)
+        if cause and cause[0] == "weather":
+            return
         world = self.s.world
         cells = [(x, y, z), (x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1), (x, y + 1, z), (x, y - 1, z)]
         if bid == WATER or SHAPE[bid] == "floodgate" or any(world.get(*c) == WATER for c in cells[1:]):
@@ -305,6 +310,9 @@ class Interact:
             return self.sit(conn, x, y, z, bid, meta)
         if sh == "crop":
             return self.harvest(conn, x, y, z, bid, meta)
+        if sh == "sign" and self._sign_writable(w.get_tile(x, y, z)):
+            # your own sign, or a blank one: write on it (the browser's sign editor, then sign_write)
+            return self._send(conn, {"t": "sign_edit", "x": x, "y": y, "z": z, "block": name, "text": (w.get_tile(x, y, z) or {}).get("text") or ""})
         if sh in ("sign", "gravestone") or furn in ("grave", "art") or name in ("statue",):
             tile = w.get_tile(x, y, z) or {}
             text = tile.get("text") or ("Here lies someone forgotten." if sh == "gravestone" or furn == "grave" else "")
@@ -446,11 +454,13 @@ class Interact:
         if furn == "wardrobe":
             wealth = min(4, tier)
             sex = rng.choice("mf")
+            # the clothes of the people whose town it stands in (building entries carry no culture of their own: their
+            # key is "<town id>:...")
+            culture = (self.s.world.plot_culture(e["key"]) if e and e.get("key") else None) or "hearth"
             for _ in range(rng.randint(2, 5)):
                 tags = {"casual": 0.6, "practical": 0.5, "formal": 0.3 * wealth}
                 try:
-                    outfit = C.make_outfit(rng, sex, tags, None, (e or {}).get("culture", "hearth") if e else "hearth", wealth,
-                                           "spring", False)
+                    outfit = C.make_outfit(rng, sex, tags, None, culture, wealth, "spring", False)
                     pick = rng.choice(list(outfit.values())) if outfit else None
                     if pick:
                         out.append(pick)
@@ -1231,6 +1241,47 @@ class Interact:
         self.s.push_inventory(conn)
         self._notify(conn, "item", "You write it down.")
 
+    # ------------------------------------------------------------------ signs
+    SIGN_LINES, SIGN_CHARS = 8, 40
+
+    def _sign_writable(self, tile):
+        """The player may write on a sign they put up, a blank one, or - in creative mode - any."""
+        tile = tile or {}
+        return not (tile.get("text") or "").strip() or tile.get("by") == self.s.player.id or self.s.player.gamemode == "creative"
+
+    def on_block_placed(self, x, y, z, bid, meta, actor):
+        """A blank sign the player has just put up: the sign editor opens for it."""
+        if SHAPE[bid] == "sign" and actor and actor[0] == "player":
+            tile = self.s.world.get_tile(x, y, z) or {}
+            if not (tile.get("text") or "").strip():
+                self.s.app.broadcast({"t": "sign_edit", "x": x, "y": y, "z": z, "block": B.BLOCKS[bid]["name"], "text": ""})
+
+    def sign_write(self, conn, msg):
+        """Words on a sign (the sign editor): at most SIGN_LINES lines of SIGN_CHARS letters; the browsers get them at once."""
+        p = self.s.player
+        try:
+            x, y, z = int(msg["x"]), int(msg["y"]), int(msg["z"])
+        except (KeyError, TypeError, ValueError):
+            return
+        w = self.s.world
+        bid = w.get(x, y, z)
+        if not bid or SHAPE[bid] != "sign" or not p.body.alive or not self._reach(x, y, z, 8.0):
+            return
+        tile = w.get_tile(x, y, z) or {}
+        if not self._sign_writable(tile):
+            return self._notify(conn, "info", "That sign isn't yours to write on.")
+        lines = ["".join(ch for ch in ln if ch.isprintable()).strip()[:self.SIGN_CHARS]
+                 for ln in str(msg.get("text") or "").replace("\r", "").split("\n")][:self.SIGN_LINES]
+        while lines and not lines[-1]:
+            lines.pop()
+        nt = dict(tile)
+        nt.update({"type": "sign", "text": "\n".join(lines)})
+        if not (tile.get("text") or "").strip() and not tile.get("plot"):
+            nt["by"] = p.id                                # a blank sign of no one's: yours now
+        w.update_tile(x, y, z, nt)
+        if lines:
+            self._notify(conn, "item", "You write on the sign.")
+
     # ================================================================== growth
     def _grow_step(self):
         if not self.growth:
@@ -1271,6 +1322,9 @@ class Interact:
                         g["t"] = now  # no room yet: try again later
             elif kind == "flower":
                 if bid != FLOWER:
+                    tl = w.get_tile(x, y, z) if bid == SNOW else None
+                    if tl and tl.get("type") == "buried" and (tl.get("b") or [[None]])[0][0] == FLOWER:
+                        continue  # under the snow: it comes back where it was when the snow melts (weather.py)
                     dead.append(key)
                     continue
                 if age_h > 18 and self.rng.random() < 0.02 * rate:
@@ -1734,6 +1788,9 @@ class Interact:
             return True
         if t == "write":
             self.write(conn, msg)
+            return True
+        if t == "sign_write":
+            self.sign_write(conn, msg)
             return True
         if t == "admin":
             self.admin(conn, msg)

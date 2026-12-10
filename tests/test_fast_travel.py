@@ -129,6 +129,7 @@ def main():
     from sentient.life.npc import YEAR
     from sentient.sim import travel as T
     from sentient.sim.clock import DAY_SECONDS
+    GAME_H = DAY_SECONDS / 24.0
     data = tempfile.mkdtemp(prefix="fasttravel_")
     t_start = time.time()
     app = None
@@ -148,7 +149,8 @@ def main():
         load_around(s.world, p.pos[0], p.pos[2], 3)
         for g in s.explorers.guilds.values():
             g["next_t"] = 1e18                       # no expedition sets off by itself (they are sent out below)
-        # the clock to day 8, 07:00: the long journey later crosses midnight and the turn of spring into summer
+        # the clock to day 8, 07:00, the last day of spring: the long journey later sets off that evening and crosses midnight
+        # and the turn of spring into summer
         s.clock.t = ((8 + 7.0 / 24.0) - 0.25) * DAY_SECONDS
         ticks(s, 60, 0.002)
         home = s.town_by_id[s.meta["start_town"]]
@@ -248,6 +250,16 @@ def main():
         ride = s.travel.plan(near["id"])
         check(walk["pace"] == "walking" and ride["pace"] == "riding" and ride["dur"] < walk["dur"] * 0.8 and ride["mount"],
               "riding a horse of your own: %s instead of %s on foot" % (ride["label"], walk["label"]))
+        # on foot the journey goes at your own sustained pace (about seven tenths of the 4.3 blocks a second you walk in
+        # the world), never at an expedition's laden, scouting pace: 1400 blocks of open grassland set off at 06:00 are
+        # walked by late afternoon the same day (at the expeditions' pace that was 32 hours and a night out)
+        from sentient.sim import explorers as X_
+        day6 = ((20 + 6.0 / 24.0) - 0.25) * DAY_SECONDS
+        own, exp_ = T.schedule(day6, 1400.0 / T.WALK), T.schedule(day6, 1400.0 / X_.WALK)
+        check(0.6 * 4.3 <= T.WALK <= 4.3 and T.WALK > X_.WALK * 1.5 and own["nights"] == 0 and own["dur"] < 12 * GAME_H
+              and exp_["nights"] >= 1,
+              "a journey on foot goes at your own pace (%.1f blocks a second): 1400 blocks from 06:00 take %s, the same day "
+              "(an expedition's pace: %s)" % (T.WALK, T.fmt_duration(own["dur"]), T.fmt_duration(exp_["dur"])))
         s.creatures.items.pop(horse.id, None)
         s.creatures._grid_tick = -1
         for nid in p.party:
@@ -362,6 +374,11 @@ def main():
             check(False, "a bed in the start town to sleep in")
 
         # ------------------------------------------------------------------ 5. the long journey: everything sees the time pass
+        # (it sets off on the evening of day 8, the last day of spring: however quick the road - a journey is never slower
+        # than your own pace on foot - it crosses midnight, a night's camp and the turn of the season)
+        t_eve = ((8 + 20.5 / 24.0) - 0.25) * DAY_SECONDS
+        check(s.clock.t <= t_eve, "the long journey can set off on the evening of the last day of spring (it is %s)" % s.clock.label())
+        s.clock.t = max(s.clock.t, t_eve)
         ticks(s, 40, 0.002)
         X = s.explorers
         econ = s.economy
@@ -539,6 +556,7 @@ def main():
         while tgt <= c_.t:
             tgt += DAY_SECONDS
         c_.t = tgt
+        p.body.energy = max(p.body.energy, 0.9)      # (the night that just went by: slept through, rested for the road)
         ticks(s, 80, 0.003)
         near_ex = X.admin_launch(near_player=True, state="travelling", ahead=24.0)
         ticks(s, 30, 0.002)

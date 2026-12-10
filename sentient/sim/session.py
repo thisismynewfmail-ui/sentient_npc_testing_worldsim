@@ -105,6 +105,7 @@ class Session:
             self.clock = Clock.from_json(meta["clock"])
         self.world = World(save_dir, self.seed, wm, self.towns)
         self.world.listeners.append(self._on_block)
+        self.world.tile_listeners.append(self._on_tile)
         self.world.chunk_listeners.append(self._on_chunk)
         self.player = Player()
         self.entities = EntityManager(self)
@@ -285,6 +286,28 @@ class Session:
         self.running = False
         if self.thread and self.thread is not threading.current_thread():
             self.thread.join(timeout=5)
+        # the map's last view and marker, sent as the map closed just before "Save & quit", go into the save too (the
+        # other messages wait in the inbox as they were; never wait long for a wedged game thread's lock)
+        if self.lock.acquire(timeout=2.0):
+            try:
+                keep = []
+                while True:
+                    try:
+                        item = self.inbox.get_nowait()
+                    except queue.Empty:
+                        break
+                    msg = item[1]
+                    if isinstance(msg, dict) and msg.get("t") in ("map_view", "map_marker"):
+                        try:
+                            self._handle(item[0], msg)
+                        except Exception:
+                            errors.report("handling a %r message" % msg.get("t"))
+                    else:
+                        keep.append(item)
+                for item in keep:
+                    self.inbox.put(item)
+            finally:
+                self.lock.release()
 
     def shutdown(self):
         for sub in self.subsystems:
@@ -479,6 +502,7 @@ class Session:
                                                                          "Look at someone and press J to catch them in a capsule; J again sets them down."})
         elif not on and p.gamemode == "creative":
             p.gamemode = "survival"
+            p.flying = False
             p.body.god = bool(getattr(p, "god_before", False))
             self.send(conn, {"t": "notify", "kind": "system", "text": "Survival mode."})
         self.send(conn, {"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
@@ -550,8 +574,9 @@ class Session:
         p.crouch = bool(msg.get("crouch"))
         p.sprint = bool(msg.get("sprint"))
         p.on_ground = bool(msg.get("ground"))
+        p.flying = bool(msg.get("fly")) and p.gamemode == "creative"      # (creative flight: a double-press of Space)
         p.noise = 0.0 if p.crouch else (1.0 if p.sprint else 0.45) * (1.0 if msg.get("moving") else 0.05)
-        if msg.get("fall", 0) > 3.5 and not admin:
+        if msg.get("fall", 0) > 3.5 and not admin and p.gamemode != "creative":
             self._fall_damage(float(msg["fall"]))
         if msg.get("submerged") is not None:
             p.body.wet = max(p.body.wet, 1.0 if msg.get("submerged") else p.body.wet)
@@ -598,25 +623,49 @@ class Session:
         elif cmd == "heal":
             self.player.body.full_heal()
         elif cmd == "tp" and len(parts) > 3:
-            self.player.pos = [float(parts[1]), float(parts[2]), float(parts[3])]
-            self.send(conn, {"t": "correct", "pos": self.player.pos})
+            try:
+                to = [float(parts[1]), float(parts[2]), float(parts[3])]
+            except ValueError:
+                to = None
+            # (a NaN or an infinity here would go into every message about the player)
+            if to and all(math.isfinite(v) for v in to):
+                self.player.pos = to
+                self.send(conn, {"t": "correct", "pos": self.player.pos})
         elif cmd == "save":
             self.save()
         self.notify("system", "Command: " + text)
 
     # -- block interaction ---------------------------------------------------
-    def _reach_ok(self, x, y, z, reach=6.5):
-        p = self.player
-        ex, ey, ez = p.pos[0], p.pos[1] + 1.62, p.pos[2]
+    def _reach_ok(self, x, y, z, reach=6.5, at=None):
+        p = at or self.player.pos
+        ex, ey, ez = p[0], p[1] + 1.62, p[2]
         return (x + 0.5 - ex) ** 2 + (y + 0.5 - ey) ** 2 + (z + 0.5 - ez) ** 2 <= reach * reach
+
+    def resync_cells(self, conn, cells):
+        """Tell one client what really is in these cells.  The browser draws a block it breaks or places at once
+        (player.js predicts it); when the server does not do the same - out of reach, someone standing there, the
+        item gone from the hand - the client must hear so, or it keeps drawing what isn't there (a hole that is a
+        wall, a block nobody can stand on)."""
+        out = []
+        for (x, y, z) in cells:
+            bid = self.world.get(x, y, z)
+            if bid is None:
+                continue                                  # not loaded here: the client's next fetch of it is fresh
+            rec = [x, y, z, bid, self.world.get_meta(x, y, z)]
+            tile = self.world.get_tile(x, y, z)
+            if tile and tile.get("type") in ("sign", "flower", "station"):
+                rec.append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"), "station": tile.get("station")})
+            out.append(rec)
+        if out:
+            self.send(conn, {"t": "blocks", "list": out})
 
     def _m_dig(self, conn, msg):
         x, y, z = int(msg["x"]), int(msg["y"]), int(msg["z"])
         if not self._reach_ok(x, y, z):
-            return
+            return self.resync_cells(conn, [(x, y, z)])
         bid = self.world.get(x, y, z)
         if not bid or bid == b("bedrock") or B.IS_LIQUID[bid]:
-            return
+            return self.resync_cells(conn, [(x, y, z)])
         meta = self.world.get_meta(x, y, z)
         held = self.player.held()
         tool = I.get(held["k"]).get("tool") if held and I.get(held["k"]) else None
@@ -634,7 +683,7 @@ class Session:
             return []
         meta = self.world.get_meta(x, y, z)
         tile = self.world.get_tile(x, y, z)
-        drops = block_drops(bid, meta, tile, tool, self.rng)
+        drops = block_drops(bid, meta, tile, tool, self.rng) + buried_drops(bid, tile, self.rng)
         shape = B.SHAPE[bid]
         # paired blocks
         if shape == "door":
@@ -667,36 +716,78 @@ class Session:
                 fn(x, y, z, bid, meta, tile, cause)
         return drops
 
+    # the player's collision box, as the browser moves it (web/js/physics.js W_HALF and STAND_H; crouched, player.js
+    # CROUCH_H): a block may go anywhere this box isn't - right under your feet the moment they clear the cell
+    PLAYER_HALF, PLAYER_H, PLAYER_CROUCH_H = 0.3, 1.8, 1.5
+    PLACE_SLACK = 0.01               # positions come rounded to the millimetre: touching is not overlapping
+
+    def _place_pos(self, msg):
+        """Where the player stood when they placed: the position sent with the request (the client sends it the
+        moment its feet clear the cell, together with an 'input' just before), if it is close to the last one
+        known (an 'input' is at most 50 ms old) - otherwise the last one known."""
+        p = self.player
+        q = msg.get("pos")
+        try:
+            q = [float(q[0]), float(q[1]), float(q[2])] if q and len(q) == 3 else None
+        except (TypeError, ValueError):
+            q = None
+        if q and all(math.isfinite(v) for v in q) and math.dist(q, p.pos) <= 1.5:
+            return q
+        return list(p.pos)
+
     def _m_place(self, conn, msg):
         p = self.player
         slot = p.hotbar
         held = p.inv.slots[slot]
-        if not held:
+        try:
+            cell = (int(msg["x"]), int(msg["y"]), int(msg["z"]))
+        except (KeyError, TypeError, ValueError):
+            cell = None
+        d = I.get(held["k"]) if held else None
+        if held and (not d or not d.get("block")):
+            # a place request that waited for the body to clear its cell arrived after the hand changed to something
+            # that isn't a block: nothing is placed and nothing else is used (the bread is not eaten) - and the
+            # browser, which may have drawn the block already, hears what really is there
+            if cell is not None:
+                self.resync_cells(conn, [cell])
             return
-        d = I.get(held["k"])
-        if not d or not d.get("block"):
-            return self.use_item(conn, held, msg)
-        x, y, z = int(msg["x"]), int(msg["y"]), int(msg["z"])
-        if not self._reach_ok(x, y, z):
-            return
-        bid = d["block"]
-        ok = self.place_block(x, y, z, bid, held, p.yaw, msg.get("face", 1), actor=("player", p.id), actor_pos=p.pos,
-                              hit=msg.get("hit"))
+        ok = False
+        if held and cell is not None:
+            x, y, z = cell
+            at = self._place_pos(msg)
+            if self._reach_ok(x, y, z, at=at):
+                box = (self.PLAYER_HALF, self.PLAYER_CROUCH_H if p.crouch else self.PLAYER_H, self.PLACE_SLACK)
+                ok = self.place_block(x, y, z, d["block"], held, p.yaw, msg.get("face", 1), actor=("player", p.id), actor_pos=at,
+                                      hit=msg.get("hit"), actor_box=box)
         if ok:
             held["n"] -= 1
             if held["n"] <= 0:
                 p.inv.slots[slot] = None
             self.push_inventory(conn)
+        elif cell is not None:
+            self.resync_cells(conn, [cell])               # the client may have drawn it already: show what is there
 
-    def place_block(self, x, y, z, bid, inst, yaw, face, actor=None, actor_pos=None, hit=None):
+    @staticmethod
+    def body_in_cell(x, y, z, pos, half=0.3, height=1.8, slack=0.0):
+        """Does an upright box (feet at pos, half-width half, height height) overlap the block cell (x, y, z)?
+        slack > 0 lets it touch the cell by that much."""
+        px, py, pz = pos
+        r = 0.5 + half - slack
+        return abs(x + 0.5 - px) < r and abs(z + 0.5 - pz) < r and py < y + 1 - slack and py + height > y + slack
+
+    def place_block(self, x, y, z, bid, inst, yaw, face, actor=None, actor_pos=None, hit=None, actor_box=None):
         cur = self.world.get(x, y, z)
         if cur is None or (cur != 0 and not B.REPLACEABLE[cur]):
             return False
         shape = B.SHAPE[bid]
-        # never place a solid block inside a person
+        # never place a solid block inside a person: the player's own box exactly (actor_box: half-width, height,
+        # slack), anyone else with a margin round the feet
         if B.SOLID[bid] and shape not in ("carpet", "layer", "torch", "sign", "painting", "banner", "door") and actor_pos is not None:
-            px, py, pz = actor_pos
-            if abs(x + 0.5 - px) < 0.8 and abs(z + 0.5 - pz) < 0.8 and py - 0.1 < y + 1 and py + 1.8 > y:
+            if actor_box is not None:
+                inside = self.body_in_cell(x, y, z, actor_pos, actor_box[0], actor_box[1], actor_box[2])
+            else:
+                inside = self.body_in_cell(x, y, z, (actor_pos[0], actor_pos[1] - 0.1, actor_pos[2]), 0.3, 1.9)
+            if inside:
                 return False
         if hasattr(self, "npcs") and B.SOLID[bid] and self.npcs.occupies(x, y, z):
             return False
@@ -715,12 +806,15 @@ class Session:
             meta = {2: 0, 3: 2, 4: 3, 5: 1}.get(face, 0)
             if shape == "torch" and face == 1:
                 meta = 4
+            if shape == "sign" and face in (0, 1):
+                meta = (4 if face == 1 else 8) | ((f + 2) & 3)     # on a post or hanging from above, turned to whoever put it up
             if shape == "ladder" and face in (0, 1):
                 return False
         elif shape == "door":
             if self.world.get(x, y + 1, z) not in (0,) and not (self.world.get(x, y + 1, z) and B.REPLACEABLE[self.world.get(x, y + 1, z)]):
                 return False
             meta = f
+            self._knock_out(x, y, z, cur, bid)
             self.world.set(x, y, z, bid, meta, actor)
             self.world.set(x, y + 1, z, bid, meta | 16, actor)
             self._after_place(x, y, z, bid, meta, actor)
@@ -731,6 +825,8 @@ class Session:
             hcur = self.world.get(hx, y, hz)
             if hcur is None or (hcur != 0 and not B.REPLACEABLE[hcur]):
                 return False
+            self._knock_out(x, y, z, cur, bid)
+            self._knock_out(hx, y, hz, hcur, bid)
             self.world.set(x, y, z, bid, f, actor)
             self.world.set(hx, y, hz, bid, f | 4, actor)
             self._after_place(x, y, z, bid, f, actor)
@@ -750,11 +846,28 @@ class Session:
             tile = {"type": "flower", "genome": inst["g"], "color": inst.get("col")}
         if shape == "sign":
             tile = {"type": "sign", "text": (inst or {}).get("text", "")}
+            if actor and actor[0] == "player":
+                tile["by"] = actor[1]                     # theirs to write on (interact.py sign_write)
         if B.SHAPE[bid] == "crop":
             meta = 0
+        self._knock_out(x, y, z, cur, bid)
         self.world.set(x, y, z, bid, meta, actor, tile=tile)
         self._after_place(x, y, z, bid, meta, actor)
         return True
+
+    def _knock_out(self, x, y, z, cur, bid):
+        """Block bid is going into (x, y, z), where cur is: a flower with genes of its own standing there (planted, or
+        bred) - or lying buried under the snow there - is knocked out, not lost: it drops as if dug, on top of what goes
+        in.  (A wild flower without a genome is simply covered over, as before.)"""
+        if cur != _FLOWER and cur != _SNOW:
+            return
+        old = self.world.get_tile(x, y, z)
+        if cur == _FLOWER:
+            lost = block_drops(cur, self.world.get_meta(x, y, z), old, None, self.rng) if (old or {}).get("genome") else []
+        else:
+            lost = buried_drops(cur, old, self.rng, only=_FLOWER) if ((old or {}).get("t") or {}).get("genome") else []
+        for it in lost:
+            self.entities.drop(it, (x + 0.5, y + (1.05 if B.SOLID[bid] else 0.4), z + 0.5))
 
     def _after_place(self, x, y, z, bid, meta, actor):
         if bid == B.WAYPOINT and actor and actor[0] == "player":
@@ -779,9 +892,17 @@ class Session:
             self.send_waypoint()
             self.app.broadcast({"t": "notify", "kind": "system", "text": "Your waypoint is gone."})
         tile = self.world.get_tile(x, y, z)
-        if tile and tile.get("type") in ("sign", "flower", "station"):
+        if tile and tile.get("type") == "sign":
+            self.outbox_blocks[-1].append(self.world.client_tile(tile))
+        elif tile and tile.get("type") in ("flower", "station"):
             self.outbox_blocks[-1].append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"),
                                            "station": tile.get("station")})
+
+    def _on_tile(self, x, y, z, tile):
+        """A tile browsers show changed without its block (a sign's words): sent with its block, like an edit."""
+        bid = self.world.get(x, y, z)
+        if bid:
+            self.outbox_blocks.append([x, y, z, bid, self.world.get_meta(x, y, z), self.world.client_tile(tile)])
 
     # -- items -----------------------------------------------------------------
     def push_inventory(self, conn=None):
@@ -800,6 +921,7 @@ class Session:
         for e in self.entities.near((p.pos[0], p.pos[1] + 0.5, p.pos[2]), 1.6):
             if e.pickup_delay > 0:
                 continue
+            had = e.item["n"]
             left = p.inv.add(e.item)
             if left is None:
                 self.entities.remove(e.id)
@@ -807,8 +929,13 @@ class Session:
                     self.npcs.witness_theft(p.id, e.owner, e.item, p.pos)
                 self.app.broadcast({"t": "pickup", "id": e.id, "by": p.id, "k": e.item["k"], "n": e.item["n"]})
                 self.push_inventory()
-            else:
-                e.item = left
+            elif left["n"] < had:
+                e.item = left                         # some of it fitted: the rest stays on the ground
+                self.push_inventory()
+            elif time.time() - getattr(self, "_full_note", 0.0) > 30.0:
+                # nothing fits: it stays where it is (you walk through it) - say why, now and then
+                self._full_note = time.time()
+                self.notify("info", "Your pack is full.")
 
     def use_item(self, conn, inst, msg=None):
         d = I.get(inst["k"])
@@ -975,8 +1102,23 @@ class Session:
             except (TypeError, ValueError):
                 return 400, {"error": "x and z"}, "json"
             h, biome, info = self.wm.column(x, z)
+            info = info or {}                     # (plain land carries no flags)
             return 200, {"x": x, "z": z, "h": h, "biome": BIOMES[biome] if 0 <= biome < len(BIOMES) else biome,
                          "water": info.get("water"), "site": info.get("site"), "road": info.get("road")}, "json"
+        if path == "debug/probe":
+            # for tests driving the browser: what the server holds - the player, the things lying within 64 blocks,
+            # and the blocks in the cells asked for (?cells=x,y,z;x,y,z...)
+            cells = []
+            for part in str(q.get("cells", "") or "").split(";")[:256]:
+                try:
+                    x, y, z = (int(v) for v in part.split(","))
+                except ValueError:
+                    continue
+                cells.append([x, y, z, self.world.get(x, y, z)])
+            p = self.player
+            return 200, {"player": p.pos, "crouch": p.crouch, "blocks": cells,
+                         "items": [{"id": e.id, "k": e.item["k"], "n": e.item["n"], "p": [round(c, 2) for c in e.pos]}
+                                   for e in self.entities.near(p.pos, 64)]}, "json"
         if path == "nn":
             return 200, self.nn_info(q.get("id")), "json"
         if path == "lore":
@@ -1150,6 +1292,25 @@ CROP_PRODUCE = {"crop_wheat": ("wheat", "seed_wheat"), "crop_carrot": ("carrot",
                 "crop_hops": ("hops", "seed_hops"), "crop_cotton": ("cotton_boll", "seed_cotton"), "crop_barley": ("barley", "seed_barley"),
                 "crop_tomato": ("tomato", "seed_tomato"), "crop_coffee": ("coffee_beans", "seed_coffee"),
                 "crop_tobacco": ("tobacco_leaf", "seed_tobacco")}
+
+
+def buried_drops(bid, tile, rng, only=None):
+    """What a snow layer had buried (weather.py keeps it in the snow's 'buried' tile: the plant, and a flower's own tile
+    with its genes) comes out when the snow is dug away or knocked off: the plant's drops, as if it were dug itself.
+    only: just a plant of this block (else nothing)."""
+    if bid != _SNOW or not tile or tile.get("type") != "buried" or not tile.get("b"):
+        return []
+    try:
+        b0, m0 = int(tile["b"][0][0]), int(tile["b"][0][1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return []
+    if not 0 < b0 < B.NUM_BLOCKS or b0 == _SNOW or (only is not None and b0 != only):
+        return []
+    return block_drops(b0, m0, tile.get("t"), None, rng)
+
+
+_SNOW = B.bid("snow_layer")
+_FLOWER = B.bid("flower")
 
 
 def block_drops(bid, meta, tile, tool, rng):

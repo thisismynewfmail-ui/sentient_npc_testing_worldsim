@@ -31,7 +31,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Move | W A S D / arrows | Inventory + 2×2 crafting | Tab / I |
 | Jump / swim up | Space | Interact (talk, open, use) | E / right mouse |
 | Sprint | Left Shift | Attack / break | left mouse |
-| Crouch / sneak | C / Left Alt | Use item / place block | right mouse / F |
+| Crouch / sneak | C / Left Alt | Use item / place block (hold to keep placing) | right mouse / F |
 | Inspect NPC (inventory, mind, body) | F2 | Read thoughts | R |
 | Admin top-down view | F6 | Debug overlay | F7 |
 | Full NPC debug (anywhere) | F10 | Screenshot | F9 |
@@ -40,6 +40,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | NPC Collar (hotbar 8): on / off | right mouse on a person | Yank the collar chain | left mouse (collar in hand) |
 | Hook the chain to a block / take it back | right mouse on the block | Waypoint: show marker / go back | O / L |
 | Map & fast travel (click a visited town) | M | Party & reputation | P |
+| Map marker: set / remove (on the map) | right mouse | Fly / land (creative) | Space twice |
 | Journal & news | J | Stock exchange | K |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
 | Hotbar | 1–9, wheel | Drop item | Q |
@@ -51,11 +52,25 @@ there, like placing a block. They come out dazed, with no idea how they got ther
 themselves set down somewhere strange (more so among strangers dressed exactly like them, or shut in) starts
 to wonder whether they are being held.
 
+In creative mode a quick **double-press of Space** takes off and flies (Space up, crouch down, sprint faster); another
+double-press - or coming down onto the ground - lands, and a flight ended in mid-air never hurts.
+
 **Waypoint**: you start with one. Set it down and it is your respawn point, with a beam and a marker (and the
 distance) you can see through walls; O shows or hides the marker, L takes you straight back to it.
 
+**Map marker**: right-click the world map to set a marker there (right-click again, anywhere, to take it away). It stands
+in the world as a brass-and-ember beacon - a pillar of light from the ground, a turning ring, a floating compass-star with
+the distance under it, readable near or far - and shows on the compass at the top of the screen; it is kept with your
+save. The map remembers where it was looking and how far it was zoomed, between opening it and across saves. Escape
+closes the map (or any other window) and nothing else.
+
 **Creative palette**: in creative mode the inventory's right-hand panel is a searchable, grouped palette of every
 block and item - click for a stack, right-click for one.
+
+**Signs** carry their words: every shop, hall and café has its name (or its menu) lettered on its sign in its people's
+style - ink on oak, brass, gold leaf, carved letters, chalk on slate, neon in the Neon Prefectures - and the builders word
+a new building's sign when it is finished. Put a sign on a wall, on top of a block (it stands on a post) or under one (it
+hangs from it), write on it in the sign editor (the sign is drawn as you type) and right-click it later to change it.
 
 **Doors** lock: crouch and right-click one to lock it (or unlock it). A locked door won't open for you until you
 unlock it, and it is a wall to anyone without the key - people still let themselves into their own home or
@@ -82,6 +97,12 @@ from your pack. Your party comes with you (anyone told to wait stays), and so do
 can't set off with something dangerous close by, a guard after you, while swimming, falling, bleeding or shut in. While
 the map is open, every party of explorers away from home moves on it, live - hover one to see who they are and where
 they are going.
+
+In **creative mode** the map shows everything - every town (the hidden peoples' too) and every site of the lost age -
+and every place on it is a destination: click any town, visited or not, any site, any party of explorers (you arrive
+wherever they have got to, beside them and their camp, and they walk on) or your marker. The journey still takes its
+time and the world lives through it, unless you tick "Arrive at once". You arrive on open ground - never in a wall, in
+water, on a roof, up a tree or in a pit - with the land loaded and the people there awake.
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
@@ -192,7 +213,10 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   culture, wealth, job and weather (children only ever get age-appropriate clothes); work and
   off-duty outfits; any trade or sale lowers quality one step. Each trade has recognisable work wear
   (chef's whites, butcher's and smithing aprons, scrubs, cassocks, uniforms, hi-vis vests...), grown-ups
-  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed. The Neon
+  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed and back into the day's
+  clothes on getting up. Babies wear their people's baby clothes and grow into a child's at two; whatever reaches
+  someone (lent, found, carried) goes on only if it fits their sex and age, and no garment is ever lost or doubled
+  by dressing, lending or giving. The Neon
   Prefectures dress in street fashion and tradition - yukata and kimono with an obi, haori, hakama,
   hoodies, cargo trousers, tabi and geta, shrine vestments, cafe and arcade uniforms - and the Elder
   Remnant in long robes of deep blue and teal trimmed with gold, tabards, hooded cloaks and jade circlets.
@@ -207,7 +231,9 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   animals rest in cover, drink at the water, never walk off cliffs or into lava, migrate or hibernate
   with the seasons, and regional populations recover after hunting (elk, mountain goats, yaks, marmots,
   red pandas, snow hares, white foxes, cranes, pheasants and ember lizards among them); distant groups
-  are folded into summaries so the world stays cheap. Livestock and pets with genomes and breeding; flowers that cross-pollinate
+  are folded into summaries so the world stays cheap. Towns are where people are safe: packs of rad hounds and rats
+  keep out of them and break a chase off at their edge, townspeople cry the alarm, the weak get indoors and bar the
+  door while guards and the brave go for the beast, and raids are announced, fought off and never take a whole town. Livestock and pets with genomes and breeding; flowers that cross-pollinate
   and blend colours; crops and saplings that grow; water that flows through floodgates; creatures of the
   night and of the depths.
 * **Weather and sky** — weather from air masses, fronts and cyclones with wind, humidity, rain, sleet, storms,
@@ -358,6 +384,67 @@ or beside your bed; the party, the dog and someone on your chain come along; the
 and everything lives through it (the people left behind, towns, markets, weather and season, wildlife, expeditions,
 crops, items on the ground, your body and your companions'); a save on the road finishes the journey; the explorers
 away from home are listed and move.
+
+```bash
+python tests/test_placement.py
+```
+
+About 10 seconds: a block goes under your feet the moment they clear its cell, so jumping and placing below you builds
+a pillar (and the browser's own code, run in Node, really does build one at 60, 20 and 8 frames a second); never into
+your body or anyone else's; bridging, slabs, stairs, doors, beds and torches still go where they should; a refused
+place or dig is answered so the browser never keeps drawing what isn't there; things picked up are gone for good; a block
+waiting for your feet is dropped if you change what you hold (the bread is never eaten by it), a torch held down is put
+once, and logs and slabs are drawn at once the way the server lays them.
+
+```bash
+python tests/test_client_state.py
+python tests/test_robustness.py
+```
+
+About ten seconds: the browser's own code in Node keeps asking for the looks of the people it sees, nearest first,
+and never lets people who walked off hold the queue (that is what left the people met after a long walk invisible);
+the same notice again is one line with a count. On the server, an error in the game loop is printed in full once and
+then only counted (and kept in `errors.log`), a person whose update keeps failing lets go of what they were doing and
+goes on living, and the browser's questions about looks are always answered.
+
+```bash
+python tests/test_browser_play.py
+```
+
+A few minutes, in headless Chromium: breaks blocks, drops and picks up items and checks after every step that the
+page draws exactly what the server holds, then pillars up eight blocks holding jump and use while looking down.
+
+```bash
+python tests/test_signs.py
+```
+
+A few minutes (Node.js, and Playwright for the browser part): the lettering's layout and every sign's lettered faces in
+Node; a shop sign's words and people in the chunk payload, the player's signs and the sign editor, a crew-built shop's
+sign from laying it to its owner's line, all through a reload; and in headless Chromium the words really on screen on a
+generated shop's sign, the crew's and the player's, with no console errors.
+
+```bash
+python tests/test_map_creative.py
+```
+
+About a minute: in creative mode every town (an unvisited one, a hidden one), every site of the lost age, a party of
+explorers far away and the map marker are destinations, survival refuses them; you arrive on standable open ground
+(never in a block, water, a building, a tree or the air) with the chunks loaded; an expedition is brought into the world
+once, at its place, on the ground, with its camp if it is camping, and walks on; "arrive at once" passes no time, an
+ordinary journey does; the map's view and marker are saved and restored (and an older save has neither); flight is
+accepted only in creative mode and a creative fall never hurts. `node tools/map_creative_check.mjs` checks the browser
+side (Escape, zoom kept, the marker and its beacon, flying) and takes screenshots.
+
+```bash
+python tests/test_town_safety.py
+```
+
+About five minutes, at a wasteland town among rad hounds and scavenger rats: a game day and a half with the player in the
+street costs the town nobody (before the fix, 6 of its 14 people were dead by the first morning) and the player is
+never bitten; no pack lives in or by a town, none starts a hunt on someone in the town and a chase is broken off at its
+edge; a hound struck in town snaps back, set on by two it is driven off with its pack; nothing bites through a closed
+door; someone who sees a raider cries out, the weak get indoors and shut the door, a guard goes for it; a raid is
+announced, the bell rings and the raiders withdraw before it costs the town more than a raid may.
 
 ```bash
 python tests/test_collision.py

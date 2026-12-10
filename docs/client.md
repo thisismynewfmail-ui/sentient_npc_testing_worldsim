@@ -13,7 +13,9 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
-| `map.js`, `travel.js` | the world map (visited towns, the travel panel, explorers away from home, live) and the screen while on the road |
+| `map.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker) and the screen while on the road |
+| `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
+| `beacon.js` | the map marker in the world: a beacon over the spot, and its diamond on the compass strip |
 
 ## Smooth movement (`entities.js`)
 
@@ -113,6 +115,31 @@ move the choice (`Game.capSel`); J (shared with the journal; in creative mode it
 person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if nobody is targeted, sets the chosen one
 down at the block face you look at (`op: 'release'` with their `id`, like placing a block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
 
+**Flying** (creative only): a double-press of Space - two presses within 320 ms, timed by the keys themselves
+(`Input.doublePressed`, so it works at any frame rate) - takes off; another double-press lands. `Player._flyStep` moves
+with the same collision as walking (`moveEntity` without gravity): Space rises, crouch sinks, sprint flies faster
+(10.9 / 21.6 blocks a second). Coming down onto the ground lands; so do leaving creative mode, sitting, sleeping, dying,
+a respawn and a journey's end (`correct` with `respawn`). The creative badge reads CREATIVE · FLYING meanwhile. The
+'input' message carries `fly: true`; the server accepts it only in creative mode (`player.flying`) and never counts a
+fall against you in creative mode, so a flight ended in mid-air never hurts. In survival a double-press does nothing.
+
+## Escape: one press, one thing
+
+Escape closes the window on top (the map, the inventory, a conversation, a shop, the journal, the travel screen's map
+panel...), or leaves the admin view, or pauses - one of them, never two. The cause of the pause menu popping up after a
+single press closed the map: closing a window took the pointer lock back at once, inside the Escape key-down; the
+browser then let the lock go again as the key came up (Escape releases the pointer), and the game read the lost lock
+as a request to pause. Now:
+
+* `Input` sees Escape first (capture listeners on `window`, so text fields and the chat box count too): `escDown`,
+  `escAt`, `escUpAt`, and `escUsed` - whether this press has done its one thing yet.
+* `Game.onUIClosed` calls `Input.lockSoon`: with Escape still held, the pointer is taken back only once the key is up
+  (or after 4 s if the key-up is never seen).
+* The `pause` action (when bound to Escape), the `escape` event (Escape in a text field) and the lost-lock handler each do
+  nothing if the press is already used; a lock lost as an echo of a press that closed a window (`Input.escapeEcho`) just
+  takes the pointer back. A press that pauses by losing the lock marks itself used, so a key-down that arrives after
+  the lock change (some browsers) doesn't close the pause menu again.
+
 ## The world map and fast travel (`map.js`, `travel.js`)
 
 `MapWindow` (M) draws the server's map image, rivers, roads and towns on a base canvas (redrawn when you pan, zoom or
@@ -134,12 +161,114 @@ their next waypoint and the leader's name with the party size. Hovering one show
 days out, what they are doing and where they are headed) and a dashed line to their goal (unless it is a hidden town no
 one has found). `dispose()` (the window closing) stops the polling and the animation and removes the window listeners.
 
+**The view** (zoom and centre) is kept: in memory (`game.mapView`) the moment the map closes, and on the server with the
+player (`{t: 'map_view'}` on closing and a moment after panning or zooming stops; `map_state` brings it back on joining),
+so the map opens where you left it - after closing, after a reload, after Save & quit. "Map" on a house or a lot for sale
+(`Game.mapMark`) opens it on that place with a red pin (`game.mapPin`, not your marker).
+
+**The marker**: a right-click on the map sets it there (`{t: 'map_marker', x, z}`); a right-click again, anywhere, takes it
+away (`{t: 'map_marker', clear: true}`) - the legend line says which. The server answers every client with `marker`. On
+the map it is a brass compass-star on a pin with an ember ring breathing round it (`_drawMarker`, in the live layer).
+In the world `MarkerBeacon` (`beacon.js`, updated every frame from `Game._frame`) draws a pillar of ember light from the
+ground with sparks drifting up it (soft camera-facing quads occluded by the land: an amber haze that reads against a
+bright sky, an additive core that glows at night), a brass compass ring turning slowly on the ground (near enough to make
+out), and a floating brass compass-star drawn through everything with the distance under it (an HTML label on a small
+dark plate edged in brass: metres, then km). The star keeps a readable size at any distance:
+`clamp(64 - 9.5 * log10(d), 34, 60)` pixels, turned into a world size from the camera's field of view; the beam widens
+with distance, and from afar is never thinner than 9 pixels on screen or shorter than 300 (and a little stronger), so
+the pillar still stands out against a bright sky; beyond `FAR` (900 m) it is all drawn that far along the line of sight,
+scaled to match, inside the camera's far plane. It stands on the ground once the chunk there is loaded (the top solid block, looking down through
+leaves and logs; `_groundY`), before that at the height the world map gives (`marker.y`), easing between the two; it
+fades as you come within a few metres; and a brass diamond shows its bearing on the compass strip (at the strip's end,
+pointing, when it is behind you). The waypoint block's marker (O) stays blue: the two never look alike.
+
+**Creative mode** (F4): `GET /api/travel` adds `places` - every site of the lost age and the hidden peoples' towns (a
+dashed teal ring, the name in italics) - and every place on the map is clickable for the travel panel: a town (visited or
+not), a site (a brass emblem by kind: `siteIcon`), a party of explorers (their icon), your marker. The legend says so in
+amber, the panel shows a CREATIVE line and an "Arrive at once" checkbox (off by default; the plan is asked for with
+`instant=1` and the journey sent with `instant: true`). Survival shows the sites someone has found (`places`), clickable for
+what they are, but travel goes only to visited towns.
+
 `TravelOverlay` (`travel.js`) handles `travel` messages: `depart` opens a full-screen modal (a UI window, so you can't
 walk about and the mouse is free; Esc can't close it while on the road) with the route on a small map, the journey's
 length, a progress bar, the clock racing on and what you are doing (on the road, resting, camping, on a boat); `road`
 updates it (`p`, `pos`, `clock`, `doing`); `arrive` moves the player (with the server's `correct`), turns them to face
 the town's centre or their bed, shows the summary and keeps the screen up until the chunks around the new place are
 loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown while on the road.
+
+## Placing and breaking blocks (`player.js`, `physics.js`)
+
+* **Jumping** is integrated exactly under gravity (`moveEntity` moves by the mean of the velocities over each step), so
+  a jump (8.1 up, `GRAV` 26) rises 1.26 blocks at any frame rate. The plain Euler step it replaced reached 1.02 blocks
+  at 10 fps, 1.13 at 30 and 1.20 at 60 - too low to land on a block placed under you.
+* **Placing**: a use press with a block in hand asks for the cell against the face looked at (`_requestPlace`). If your
+  own box is still in that cell (the server's test: solid blocks other than carpet, layer, torch, sign, painting,
+  banner, door) the request waits up to `PLACE_WAIT` (0.5 s) and goes out the moment you are clear of it
+  (`_flushPlace`) - so looking down and jumping puts the block under your feet. Holding the button places again
+  every `PLACE_REPEAT` (0.22 s), only for blocks (never re-opening a door or eating again). Each request is sent right
+  after an `input` message with your position and carries `pos` itself: the server tests the block against your body
+  where it is now (`Session._place_pos`, `body_in_cell`: the 0.3 half-width box, 1.8 tall, 1.5 crouched, 0.01 slack
+  for rounding), not where you were up to 50 ms ago.
+* **Prediction**: a broken block is drawn as air at once, and a plain cube you place is drawn at once
+  (`_predictPlace`; blocks that turn to face you, carry contents or are logs wait for the server). The server answers
+  every refused dig or place with what really is in that cell (`Session.resync_cells`, a `blocks` message to that
+  client only), so a prediction never outlives the server's no.
+
+## Things on the ground (`entities.js`)
+
+Dropped items are entities in the `ents` snapshots: one missing from a snapshot leaves the map and the scene
+(`Entities.forget`: out of the map and the group first, the model freed afterwards and guarded - a model that fails to
+free can't keep it drawn, nor stop the next ones going), and a `pickup` message takes it away at once. Items are not
+picked by the crosshair (`Entities.pick` skips them): they are walked over, never clicked, and must not stand between
+you and the block you are aiming at. With no room in the pack an item stays where it is and the server says the pack
+is full (at most every 30 s); part of a stack that fits is taken and the inventory is sent.
+
+Messages the browser cannot parse are logged (`Link`, at most every 10 s) - the server never sends a bare NaN or
+Infinity (`net/websocket.py dumps` writes them as null): a lost `ents` snapshot would leave every person, animal and
+item on screen where it was.
+
+## Signs and their lettering (`signs.js`, `signtext.js`, `signedit.js`)
+
+A sign is a block of shape `sign` (`sign`, `menu_board`) with a tile `{type: 'sign', text}`. Its meta: bits 0-1 the way
+the lettering faces (N E S W), bit 2 (4) standing on a post, bit 3 (8) hanging from the block above, neither: on the wall
+behind it (`shapes.js` `signParts`: the board is always 16 x 10 sixteenths; a wall sign is lettered on its front, the
+others on both sides). Generated shops, halls and cafés carry their name or menu; the town's builders word a finished
+building's sign ("Name / Since 2031", then the owner's own line from the language model); the player writes their own.
+
+The text reaches the browser in the chunk payload (`chunk.client_tile`: `text`, `cu` - the people of the plot's town,
+from `World.plot_culture` - and `glyphs` for the lost age's legends) and with every `blocks` edit; a tile that changes on
+its own (`World.update_tile`: words written or worded later) bumps the chunk's version (so no cached payload holds the
+old words) and goes out as a `blocks` edit of the same block (`Session._on_tile`). `world.js` keeps it in `c.tiles`.
+
+`SignBoards` (signs.js, `world.signs`) gives every sign with text within `TEXT_CHUNKS` (5) chunks of the camera a layer
+of one `DataArrayTexture` (256 x 160, one byte per texel: the ink's coverage; it starts at 32 layers and doubles as
+needed, up to 1024) when its chunk is sent to be meshed (`forChunk`), and draws the lettering into it a few signs per frame
+(`update`, about 3 ms at most) with a 2D canvas, uploading that layer alone (`addLayerUpdate`). The mesher draws the
+sign's board, post or cords and puts the layer and the style on the faces that carry lettering (flag 11: layer in the
+tint's red and green, the corner's place in the lettering and the style in its blue) and the style on the rest (flag 12).
+The chunk shader lays the ink over the board's own texture before the light (`uSignTex`, `uSignInk`, `uSignBoard`), so
+the lettering is lit exactly like the board - dark at night unless a lamp is near - never z-fights and costs no draw call;
+glowing styles add their own light (and a halo drawn into the layer) after it, gilt glints in the sun. Up close the
+coverage is sharpened about its edge (crisp at any magnification, no mipmaps needed); far off it is box-filtered and
+fades to an even tone. New words for a sign that has a layer are drawn again in place. A chunk unloading hands its layers
+back at once; one the camera leaves behind is meshed again without them and they cool for 120 frames before reuse.
+
+Styles (`signtext.js` `STYLES`, by `cu`): dark ink on oak (Hearthfolk and anything else), brass on sooty wood (Ironclad),
+indigo on sun-bleached wood (Sunvale), letters cut into weathered wood (Frostholm) or into stone-grey wood (Stonewright),
+green ink (Verdant), gold leaf on oxblood lacquer (Aurelian), a backlit white panel (Neo-Meridian), rust-red scrawl
+(Ashen), neon in pink, cyan, amber or green on black lacquer (the Neon Prefectures, by position), gold on jade (the Elder
+Remnant), chalk on a framed slate (any `menu_board`), and the lost age's runes under the site's name cut in limestone
+(`glyphs`). `layoutSign` sets the first line (the name) bigger than the rest, word-wraps to the board, picks the largest
+size that fits and ends what cannot fit with an ellipsis.
+
+Placing a sign: on a wall it hangs there, on top of a block it stands on a post, under one it hangs from it - both of
+the last turned to face you. A blank sign you put up opens the sign editor (`signedit.js`, `{t: 'sign_edit'}`) with the
+sign drawn live as you type (`drawSignPreview`); Done sends `{t: 'sign_write', x, y, z, text}` (at most 8 lines of 40
+letters, 4 on a sign in the editor). Using your own sign (or a blank one, or any in creative mode) opens it again;
+anyone else's is read (`{t: 'read'}`).
+
+To add a style: append to `STYLES` (16 at most: the shader's uniform arrays), map a culture to it in `CULTURE`, and check
+it with the probe in testing.md.
 
 ## Labels and subtitles
 
@@ -156,13 +285,15 @@ see the person's head. `Entities._seen` tests two lines through the blocks, to t
 (taken from the model's head joint, so a sitting, kneeling or lying person is looked at where their head really is),
 and the person is seen if either is clear. `sight.js` `lineClear` walks the cells along the line (Amanatides & Woo):
 
-* opaque cubes and work stations hide the whole cell; so does a paper screen (a cut-out texture painted opaque);
-* glass of every kind, window frames, ice, leaves, grates and crystal (cut-out or blended cubes), water, iron bars,
+* opaque cubes and work stations hide the whole cell; so does a paper screen (a cut-out texture painted opaque), and
+  so do leaves (cut-out, but drawn as a mass: a hedge or a crown of leaves hides whoever is behind it);
+* glass of every kind, window frames, ice, grates and crystal (cut-out or blended cubes), water, iron bars,
   ladders, scaffolding, torches, lamps, candles, chains, signs, paintings, banners, vines, flowers, crops and potted
   plants never hide a face;
 * everything else (slabs, stairs, doors, fences, walls, gates, beds, chests, tables, chairs, benches, carpets, snow,
   floodgates, cactus, lava...) hides only where its boxes are (`visualBoxes`): a half slab under the line or an open
-  door beside it hides nothing, a closed door does, the window in the upper half of a glass door does not, and a
+  door beside it hides nothing, a closed door does, the window in the upper half of a glass door does not, nor the
+  window of a wooden or dark door (its frame does), and a
   fence (1.5 high) hides a child's face but not a grown-up's;
 * nothing loaded counts as clear, the cell the camera is in is skipped, and in the admin view nothing above the
   cutaway (which is not drawn) hides anyone.
@@ -170,7 +301,7 @@ and the person is seen if either is clear. `sight.js` `lineClear` walks the cell
 Each person's line of sight is tested again about four times a second (each at their own moment, so the tests spread
 over the frames; a 28-block line costs a few microseconds) and at once when they come back into view or the camera
 jumps (respawn, a teleport, fast travel); the tag and bubble fade in and out over 150 ms so an edge going by does not
-make them flicker. A name tag stays while the person's head is within 2.5 m (right beside you, through a door frame).
+make them flicker. Name tags follow the same rule at any distance: nobody's name shows through a wall.
 The person you are talking to follows the same rule: their words are in the conversation window anyway.
 
 To add a block that looks see-through but is not (a cut-out texture painted opaque all over) put its name in

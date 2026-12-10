@@ -8,7 +8,7 @@ A world lives in `<data>/saves/<name>/`:
 |---|---|---|
 | `world.json` | `Session.save` | seed, size, clock, day, version; the world options (`world_options`, all of them) and the world's type for the Load list (`world_type`) |
 | `map.json`, `history.json` | world creation | the world map and the generated history; each keeps the world options it depends on that differ from the defaults (`opts`; absent in every older world and every world made with the defaults - see worldgen.md) |
-| `player.json`, `entities.json` | `Session.save` | the player (with the towns visited, for fast travel); dropped items |
+| `player.json`, `entities.json` | `Session.save` | the player (with the towns visited, for fast travel, the world map's view and its marker); dropped items |
 | `npcs/<id>.json`, `npcs/_index.json` | `NPCManager.save` / `_write` | one record per person (body, mind with memories, places and intentions, wardrobe, chat log...), and a small index of everyone (and `pop_q`: towns woken but not yet peopled, raised again after a reload) |
 | `towns/<tid>.json`, `towns/aesthetics.json` | `TownRegistry.save` | buildings with anchors, town state; the beauty network |
 | `towns/_dormant.json` | `TownRegistry.save` | the largest worlds only: the towns still asleep (not surveyed, nobody living there yet); missing means every town is awake |
@@ -16,7 +16,7 @@ A world lives in `<data>/saves/<name>/`:
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |
 | `weather.json` | `Weather.save` | the weather grid, snow depth, wet ground and frost per cell, air masses, cyclones, an admin override, the weather's random state (see weather.md) |
-| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks |
+| `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks, with their tiles (a sign's `text`, its `plot`, `by`: the player's id on a sign they put up or wrote on first, `"owner"` once a shop's owner worded it) - see "Which chunks are saved" |
 
 Settings and the profile live in `<data>/settings.json` and `<data>/profile.json`.
 
@@ -36,6 +36,22 @@ Rules:
   `NPCManager.load_record` do).
 * Never write save files with `open(...).write` from the game thread - use the writer.
 * On exit `main.py` unloads the world and flushes before the process ends.
+
+## Which chunks are saved
+
+A chunk is saved (when the world is saved, and when it unloads) only once it is `touched`: an edit by the player, a
+person, the builders, the water or growing plants went into it (`World.set`). Every other chunk is generated afresh
+from the seed each time it loads - with the towns' newest buildings, from their overrides. The weather's edits (cause
+`("weather", ...)`, `world.UNTRACKED`) do not touch a chunk: snow, the plants it buries and the ice on still water
+follow `weather.json`, and the weather lays them on a chunk as it arrives, before anyone can see it (`World.prepare`
+hooks, `Weather.prepare_chunk`). So a long winter does not fill `chunks/` with snowed-on chunks, nor freeze them on disk
+away from the town's later building work. A chunk saved for other reasons keeps its snow, ice and buried plants in its
+file and is brought up to date the same way when it is read back. (Worlds saved before this kept every chunk the weather
+had changed; those files stay and load as they are.) A building a town finishes while one of its chunks lies saved on
+disk is written into that chunk once when it next loads (`state["replay"]`, see building.md).
+
+`World.prepare` hooks run on whatever thread delivers a chunk (the generator pool's, an HTTP thread, the game thread):
+they may change only that chunk (straight through `Chunk.set`) and must copy anything of the game's they read in one go.
 
 ## Save & quit (`App.unload`)
 
@@ -90,6 +106,13 @@ travel) starts with the start town, the town the player stands in, their home's 
 town's `bg_t` (in its town state) is the time its background life has been simulated to; after a long jump it may lag
 the clock and is caught up by the next jobs (see travel.md).
 
+`player.json` also keeps `map_view` (`{"cx", "cz", "scale"}`: where the world map was looking and how far it was zoomed when
+it was last closed) and `marker` (`{"x", "z", "y"}`: the map marker, y the ground height by the world map; null when none).
+Both are checked on load (`player.clean_map_view`, `clean_marker`: anything that is not numbers is dropped) and a save
+without them (older) opens the map on the player with no marker. `Session.stop` handles any `map_view` / `map_marker`
+message still in the inbox before the final save, so the view sent as the map closed just before "Save & quit" is kept.
+Creative flight (`player.flying`) is not saved: a reload starts on your feet.
+
 ## Capsules
 
 `player.json` keeps `gamemode` and the canister (`capsules`: id, name, appearance). A person in a capsule has
@@ -108,7 +131,14 @@ anyone no longer in the canister back into their life and drops entries for peop
   own carry no `dress_v`: when their record is first loaded (`NPC.__init__` -> `clothing.refresh_wardrobe`) they
   get a wardrobe of their people's clothes, the same for the same person every time, and change into it if they
   were wearing one of their own old outfits (given or found clothes, being half dressed, and the dead are left as
-  they are). New records get `dress_v` at birth.
+  they are). New records get `dress_v` at birth. A baby of theirs gets a newborn's clothes of their people only if
+  that is what they had; a toddler dressed like any child gets a child's wardrobe.
+* Babies born in play before newborns had anything over their legs (a little top over underwear) get what their
+  people put over a baby's legs added to their newborn's clothes when their record is loaded (`clothing.cover_newborn`,
+  the same garment every time), and anyone who has outgrown their clothes (a newborn's at `clothing.BABY_AGE`)
+  gets a wardrobe for their age when they come into the world (`NPCManager.outgrow`).
+* Garments are told apart by their `seed`: a person's wardrobe sets are their own clothes, everything else they have
+  is in their outfit or pockets (see npc-mind.md). Records keep the same fields - nothing new to default.
 * If a format really must change, bump `VERSION` and convert on load.
 * The writer never fails a whole file for one bad value: anything that isn't JSON (a runtime object left in a
   dict) is skipped with a warning (`writer._fallback`) - but keep runtime objects out of saved dicts anyway

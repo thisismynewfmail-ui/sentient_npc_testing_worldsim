@@ -20,7 +20,6 @@ const KEEP = 10;        // snapshots kept per entity
 // person, and faded in or out so an edge going by does not make them flicker.
 const TAG_DIST = 14;    // name tags within this distance
 const BUBBLE_DIST = 28; // speech bubbles within this distance
-const TAG_NEAR = 2.5;   // a name tag stays, seen or not, while the head is this close (a person right beside you)
 const SIGHT_DT = 0.25;  // each person's line of sight is tested again after about this long
 const FADE = 0.15;      // fade in / out (s)
 const STALE = 3;        // no snapshot for this long: the world isn't live (link lost, server stopped) - no labels
@@ -135,7 +134,7 @@ export class Entities {
       }
     }
     // gone from the snapshot: gone from the screen (out of the list first, so nothing can keep it there)
-    for (const [id, e] of this.map) if (!seen.has(id)) { this.map.delete(id); this.pendingApp.delete(id); this.appAsked.delete(id); this._remove(e); }
+    for (const id of [...this.map.keys()]) if (!seen.has(id)) this.forget(id);
     this._askLooks(now);
   }
 
@@ -238,6 +237,17 @@ export class Entities {
       e.model = { group: m, update: () => {}, dispose: () => { m.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }, setLight: (f) => { m.traverse((o) => { if (o.material && o.material.color) o.material.color.setScalar(f); }); } };
       e.obj.add(m);
     }
+  }
+
+  // an entity is gone (left the snapshot, or picked up): out of the map and the scene first, then its model freed -
+  // so a model that fails to free can never leave it drawn, nor stop the next ones from going
+  forget(id) {
+    const e = this.map.get(id);
+    if (!e) return;
+    this.map.delete(id);
+    this.pendingApp.delete(id);
+    this.appAsked.delete(id);
+    this._remove(e);
   }
 
   // everything of one entity goes, whatever happens on the way: a model that fails to free itself must never leave its
@@ -395,7 +405,7 @@ export class Entities {
     v.project(lc.camera);
     if (!(v.z < 1 && v.z > -1 && Math.abs(v.x) < 1.2 && Math.abs(v.y) < 1.2)) return;
     const seen = this._seen(e, st, lc);
-    const tagA = wantTag ? clamp(1.4 - dist / TAG_DIST, 0, 1) * (e.headDist < TAG_NEAR ? 1 : seen) : 0;
+    const tagA = wantTag ? clamp(1.4 - dist / TAG_DIST, 0, 1) * seen : 0;     // (behind a wall even an arm's length away: no tag)
     if (tagA > 0.01) {
       if (!e.label) {
         e.label = h('div', { class: 'nametag' });
@@ -472,11 +482,12 @@ export class Entities {
     return out;
   }
 
-  // pick the entity under the crosshair (ray vs capsule)
+  // pick the person or animal under the crosshair (ray vs capsule); things lying on the ground are not picked - they
+  // are walked over, never clicked, and must not stand between the crosshair and the block behind them
   pick(origin, dir, maxDist = 6) {
     let best = null;
     for (const e of this.map.values()) {
-      if (!e.pos || !e.last) continue;
+      if (!e.pos || !e.last || e.last.type === 'item') continue;
       const s = e.last;
       const hgt = s.type === 'npc' ? (this.apps.get(e.id)?.h || 1.7) : s.type === 'creature' ? (s.h || 1) * (s.size || 1) : 0.4;
       const rad = s.type === 'npc' ? 0.38 : s.type === 'creature' ? Math.max(0.25, (s.w || 0.4) * (s.size || 1)) : 0.3;

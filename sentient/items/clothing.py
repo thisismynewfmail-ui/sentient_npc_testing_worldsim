@@ -787,6 +787,12 @@ CLOTHES = {
                         ("explorer", "hunter", "miner", "mason", "builder", "lumberjack", "shepherd", "guard", "soldier", "farmer", "laborer",
                          "fisher"), cultures=("elder",), warmth=0.6, cover=("feet", "shins"),
                         shape={"kind": "boots", "height": "mid", "laces": True, "fur": True}, pal="elder_leather"),
+    # --- a baby's things ------------------------------------------------------------------------------------------
+    # soft leggings under the older peoples' newborns' little tunic (only newborn_outfit hands them out: ctx keeps them out
+    # of every other outfit, shop and wardrobe, and a baby grows out of them - BABY_ONLY)
+    "baby_leggings": G("Baby Leggings", "outer_bottom", "u", ["cozy", "plain"], warmth=0.3, formality=0.0,
+                       cover=("pelvis", "buttocks", "thighs", "shins"), shape={"kind": "pants", "length": "full", "fit": "regular"},
+                       pal="pastel", ctx="baby"),
 }
 
 # occupations to profession names used by stations/jobs
@@ -966,10 +972,15 @@ ADULT_ONLY = {"crop_top", "crop_hoodie", "off_shoulder_top", "mini_skirt", "plea
 CHILD_INNER_TOPS = {"undershirt", "tank_undershirt", "camisole", "chemise", "thermal_top", "elder_undertunic"}
 # school clothes: worn by children, teens and the youngest adults only
 YOUTH_ONLY = {"sailor_top", "school_blazer"}
+# a baby's things, worn until they grow into a small child's clothes at BABY_AGE (see grown_wardrobe)
+BABY_ONLY = {"baby_leggings"}
+BABY_AGE = 2.0
 
 
 def age_ok(key, age):
     if key in YOUTH_ONLY and age >= 22:
+        return False
+    if key in BABY_ONLY and age >= BABY_AGE:
         return False
     if age >= 18:
         return True
@@ -979,6 +990,19 @@ def age_ok(key, age):
     if t["slot"] == "inner_top" and age < 13 and key not in CHILD_INNER_TOPS:
         return False
     return True
+
+
+def wearable(inst, sex, age):
+    """Whether someone may put this garment on at all: cut for their sex (or for anyone) and right for their age - no
+    grown-up or flirtatious clothes on a child, no school clothes on a grown-up.  The rule the shop sells by, for every
+    other way clothes reach someone too (lent, given, found, carried)."""
+    t = template_of(inst)
+    return bool(t) and t["g"] in ("u", sex) and age_ok(inst["k"].split(":", 1)[1], age)
+
+
+def in_nightwear(outfit):
+    """Whether the outfit is someone's nightwear (pyjamas, a nightgown, a sleeping robe or yukata, a dressing gown)."""
+    return any((template_of(g) or {}).get("ctx") == "sleep" for g in (outfit or {}).values() if g)
 
 
 def _kits(worn):
@@ -997,6 +1021,21 @@ def _harmony(t, kits):
     """Garments of one kit go together - a yukata with geta and tabi, a big hoodie with chunky sneakers: +1 for every
     garment of the same kit already chosen, -1.5 for every one of another kit.  Garments of no kit are neutral."""
     return sum(1.0 if k == t["kit"] else -1.5 for k in kits)
+
+
+def layer_fits(outfit, g):
+    """Whether garment g may go on over the rest of an outfit by the kit rules the generator dresses people by: with a
+    sole garment on (a kimono), socks, shoes, hat and jacket of its own kit only (a haori, never a puffer or a cap), and
+    a garment that needs a kit (tabi, geta, a kanzashi) only over that kit.  (The older peoples' clothes have no kits:
+    anything goes on over them.)"""
+    t = template_of(g)
+    if not t:
+        return False
+    rest = {k: v for k, v in (outfit or {}).items() if k != t["slot"]}
+    if t.get("needs") and t["needs"] not in _kits(rest):
+        return False
+    rule = _sole_kit(rest)
+    return not (rule and t["slot"] in SOLE_SLOTS and t.get("kit") != rule)
 
 
 def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, exclude=(), ctx=None, age=30, worn=None):
@@ -1118,13 +1157,69 @@ def nightwear_set(rng, sex, age=30, wealth_tier=2, culture=None):
     return sleep
 
 
-# a newborn's first clothes: a little top their people would dress a baby in, over an under layer
-NEWBORN = {"neo": ("jinbei_top", None), "elder": ("elder_tunic", "elder_smallclothes")}
+# a newborn's first clothes: a little top their people would dress a baby in, something over the legs and an under
+# layer (top, legs, under; under None: briefs or panties) - decent, as the modesty rule sees it - until they grow into a
+# small child's clothes of their people at BABY_AGE (grown_wardrobe)
+NEWBORN = {"neo": ("jinbei_top", "jinbei_shorts", None), "elder": ("elder_tunic", "elder_leggings", "elder_smallclothes")}
+NEWBORN_OTHERS = ("tunic", "baby_leggings", None)          # the older peoples
+NEWBORN_TOPS = {v[0] for v in NEWBORN.values()} | {NEWBORN_OTHERS[0]}
 
 
 def newborn_outfit(rng, sex, culture=None):
-    top, under = NEWBORN.get(culture, ("tunic", None))
-    return {"inner_bottom": garment(under or ("briefs" if sex == "m" else "panties"), rng, 1), "outer_top": garment(top, rng, 1)}
+    top, legs, under = NEWBORN.get(culture, NEWBORN_OTHERS)
+    return {"inner_bottom": garment(under or ("briefs" if sex == "m" else "panties"), rng, 1), "outer_top": garment(top, rng, 1),
+            "outer_bottom": garment(legs, rng, 1)}
+
+
+def is_newborn_set(o):
+    """Whether an outfit is a newborn's first clothes (newborn_outfit, or an older version's): one of the little tops
+    and no socks or shoes - which every outfit made for anyone else has."""
+    top = o.get("outer_top") if isinstance(o, dict) else None
+    return bool(top) and str(top.get("k", "")).split(":", 1)[-1] in NEWBORN_TOPS and "feet_inner" not in o and "feet_outer" not in o
+
+
+def cover_newborn(d):
+    """A baby born before newborns had anything over their legs wears a little top over underwear, which the modesty
+    rule rightly calls half-dressed: what their people put over a baby's legs joins their newborn's clothes, and goes on
+    if that is what they have on (the same for the same baby every time).  Returns True if the record changed."""
+    wd = d.get("wardrobe") or {}
+    bare = [o for o in (wd.get("work"), wd.get("casual")) if is_newborn_set(o) and "outer_bottom" not in o
+            and CLOTHES.get(str(o["outer_top"].get("k", "")).split(":", 1)[-1], {}).get("shape", {}).get("kind") not in ("dress", "robe")]
+    if not bare or d.get("corpse") or (d.get("body") or {}).get("alive") is False:
+        return False
+    g = garment(NEWBORN.get(d.get("culture"), NEWBORN_OTHERS)[1], random.Random(hash64(str(d.get("id", "")), "newborn legs")), 1)
+    for o in bare:
+        o["outer_bottom"] = g
+    cur = d.get("outfit")
+    if is_newborn_set(cur) and "outer_bottom" not in cur:
+        cur["outer_bottom"] = g
+    return True
+
+
+def grown_wardrobe(d, age):
+    """The wardrobe someone has grown into, or None while theirs still fits them: a newborn's first clothes are outgrown
+    at BABY_AGE (clothes of their people for a small child then), and clothes no longer right for their age - school
+    clothes on a grown-up, a baby's things - make way for a wardrobe that is.  The same for the same person at the same
+    age every time."""
+    wd = d.get("wardrobe") or {}
+    if not wd:
+        return None
+    if is_newborn_set(wd.get("casual")):
+        if age < BABY_AGE:
+            return None
+    else:
+        stale = False
+        for key in ("work", "casual", "sleep", "extra"):
+            o = wd.get(key)
+            for g in (o.values() if isinstance(o, dict) else o if isinstance(o, list) else ()):
+                k = str((g or {}).get("k", "")).split(":", 1)[-1] if isinstance(g, dict) else ""
+                if (k in YOUTH_ONLY or k in BABY_ONLY) and not age_ok(k, age):
+                    stale = True
+        if not stale:
+            return None
+    rng = random.Random(hash64(str(d.get("id", "")), "grown", int(age)))
+    return wardrobe_for(rng, d.get("sex", "f"), d.get("tags") or {}, d.get("profession"), d.get("culture"), int(d.get("wealth_tier", 1)),
+                        age=age)
 
 
 # Version of the wardrobes the generation-2 peoples are dressed from.  Records made before they had clothes of
@@ -1136,8 +1231,9 @@ def refresh_wardrobe(d):
     """Bring an older record of someone of the Neon Prefectures or the Elder Remnant up to date: a wardrobe of
     their people's clothes in place of the one made before there were any (the same for the same person every
     time).  What they have on changes too if it is one of their own outfits from the old wardrobe; clothes they
-    were given, bought or found, or having next to nothing on, are left as they are.  The dead keep theirs.
-    Returns True if the record changed."""
+    were given, bought or found, or having next to nothing on, are left as they are (a newborn's own first clothes
+    count as dressed).  A baby gets a newborn's clothes of their people only if that is what they had; a toddler
+    dressed like any child gets a child's wardrobe.  The dead keep theirs.  Returns True if the record changed."""
     culture = d.get("culture")
     if culture not in OWN_DRESS or d.get("dress_v", 0) >= DRESS_V:
         return False
@@ -1147,29 +1243,34 @@ def refresh_wardrobe(d):
         return True
     rng = random.Random(hash64(str(d.get("id", "")), "dress", DRESS_V))
     sex, age = d.get("sex", "f"), float(d.get("age", 30.0))
-    if age < 2.0:
+    if age < BABY_AGE and is_newborn_set(old.get("casual")):
         baby = newborn_outfit(rng, sex, culture)
-        new = {"work": baby, "casual": baby, "extra": []}
+        new = {"work": baby, "casual": dict(baby), "extra": []}
     else:
         new = wardrobe_for(rng, sex, d.get("tags") or {}, d.get("profession"), culture, int(d.get("wealth_tier", 1)), age=age)
 
     def seeds(o):
         return {g.get("seed") for g in (o.values() if isinstance(o, dict) else o or []) if isinstance(g, dict)}
-    owned = seeds(old.get("work")) | seeds(old.get("casual")) | seeds(old.get("_day")) | seeds(old.get("sleep")) | seeds(old.get("extra"))
+    kept = seeds(old.get("work")) | seeds(old.get("casual")) | seeds(old.get("sleep")) | seeds(old.get("extra"))
+    owned = kept | seeds(old.get("_day"))
     cur = d.get("outfit") or {}
     on = seeds(cur)
-    if on and on <= owned and (age < 2.0 or modesty_state(cur) <= 0.2):
+    if on and on <= owned and (modesty_state(cur) <= 0.2 or (is_newborn_set(cur) and is_newborn_set(old.get("casual")))):
         if on & seeds(old.get("sleep")) and new.get("sleep"):
             outfit = dict({k: v for k, v in new["casual"].items() if k in ("inner_top", "inner_bottom")}, **new["sleep"])
         else:
             outfit = dict(new["work"] if d.get("dressed_for") == "work" else new["casual"])
             if on & seeds(old.get("extra")):
                 for g in new["extra"]:
-                    outfit[g["slot"]] = g
+                    if layer_fits(outfit, g):     # (a cap or a puffer never goes on over a kimono)
+                        outfit[g["slot"]] = g
         d["outfit"] = outfit
     if old.get("_day"):                           # (the day clothes put away for the night)
         day = new["work"] if d.get("dressed_for") == "work" else new["casual"]
         new["_day"] = {k: v for k, v in day.items() if k not in ("inner_top", "inner_bottom")}
+        for k, g in old["_day"].items():          # ... and what they were given or found, put away with them, is still theirs
+            if isinstance(g, dict) and g.get("seed") not in kept:
+                new["_day"][k] = g
     d["wardrobe"] = new
     return True
 

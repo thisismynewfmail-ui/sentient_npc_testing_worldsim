@@ -5,8 +5,8 @@
 web/js/sight.js (with web/js/shapes.js and the real block registry) is run in Node on a small made-up world: the eye of
 someone standing on flat stone looks 8 blocks east at a grown-up's head (the top of the head and the mouth, the two
 points the browser tests) through a wall of one kind of block or another. Stone, stations, lava, a paper screen, a
-closed wooden door and a top slab hide the face; nothing at all, glass of every kind, iron bars, leaves, water, ice,
-an open door, the window of a glass door, a half slab under the line, a table, a carpet, a torch, a sign and flowers
+closed door's panel, leaves and a top slab hide the face; nothing at all, glass of every kind, iron bars, water, ice,
+an open door, the window of a glass door or of a wooden door, a half slab under the line, a table, a carpet, a torch, a sign and flowers
 do not; a fence hides a child's face but not a grown-up's; nothing loaded counts as clear; a camera pushed into a
 block still sees out; the admin view's cutaway lets it see through what it does not draw. It also checks the cost:
 a 28-block line must take only microseconds. Without Node.js the test is skipped. The browser side (tags only on
@@ -73,6 +73,10 @@ res.door_closed = seen(door('door_wood', false));
 res.door_open = seen(door('door_wood', true));
 res.door_iron_closed = seen(door('door_iron', false));
 res.door_glass_closed = seen(door('door_glass', false));
+// a wooden door's window (upper block, 0.25-0.75 across, 0.47-0.81 up): a face looked at through it, and one only the
+// panel below the window is in front of (the line crosses the upper block at 0.3 up)
+res.door_wood_window = lineClear(door('door_wood', false), 0.5, 2.65, 0.5, 8.5, 2.65, 0.5, Infinity);
+res.door_wood_panel = lineClear(door('door_wood', false), 0.5, 2.3, 0.5, 8.5, 2.3, 0.5, Infinity);
 // a table and a carpet in the way (at head height on a raised floor): the line passes under the table top
 const furn = (name) => { const w = new World(); for (let z = -1; z <= 1; z++) { w.set(4, 1, z, B.stone); w.set(4, 2, z, B[name]); } return w; };
 res.table = B.table !== undefined ? seen(furn('table')) : 'missing';
@@ -141,20 +145,24 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     check(res["open"] is True, "with nothing in between, the face is seen")
-    hide = ["stone", "bricks", "planks_oak", "lava", "paper_screen", "carpentry_bench"]
-    see = ["glass", "glass_tinted", "glass_blue", "stained_glass", "window_frame", "steel_window", "iron_bars", "leaves_oak", "leaves_pine", "ice",
+    hide = ["stone", "bricks", "planks_oak", "lava", "paper_screen", "carpentry_bench", "leaves_oak", "leaves_pine"]
+    see = ["glass", "glass_tinted", "glass_blue", "stained_glass", "window_frame", "steel_window", "iron_bars", "ice",
            "water", "metal_grate", "torch", "flower", "tall_grass"]
     missing = [k for k in hide + see if res.get(k) == "missing"]
     check(not missing, "every block the test names exists (%s)" % (missing or "all there"))
     wrong = [k for k in hide if res.get(k) is not False]
-    check(not wrong, "stone, bricks, planks, lava, a paper screen and a work station hide a face (%s)" % (wrong or "all hide"))
+    check(not wrong, "stone, bricks, planks, lava, a paper screen, a work station and leaves (a hedge) hide a face (%s)" % (wrong or "all hide"))
     wrong = [k for k in see if res.get(k) is not True]
-    check(not wrong, "glass of every kind, window frames, iron bars, leaves, ice, water, grates, torches and plants do not (%s)" % (wrong or "all clear"))
+    check(not wrong, "glass of every kind, window frames, iron bars, ice, water, grates, torches and plants do not (%s)" % (wrong or "all clear"))
     check(res["slab_under"] is True and res["slab_in_line"] is False, "a half slab under the line does not hide the face, one in the line does (%s / %s)"
           % (res["slab_under"], res["slab_in_line"]))
-    check(res["door_closed"] is False and res["door_iron_closed"] is False and res["door_open"] is True,
-          "a closed door hides the face, an open one does not (wood %s, iron %s, open %s)" % (res["door_closed"], res["door_iron_closed"], res["door_open"]))
+    check(res["door_iron_closed"] is False and res["door_open"] is True and res["door_closed"] is True,
+          "a closed door with no window hides the face, an open one does not, and a closed wooden door shows it through the "
+          "window in its upper half, where faces are (iron %s, open %s, wood %s)" % (res["door_iron_closed"], res["door_open"],
+                                                                                    res["door_closed"]))
     check(res["door_glass_closed"] is True, "the window of a closed glass door shows the face (%s)" % res["door_glass_closed"])
+    check(res["door_wood_window"] is True and res["door_wood_panel"] is False,
+          "a wooden door's window shows a face, its panel below the window hides it (%s / %s)" % (res["door_wood_window"], res["door_wood_panel"]))
     check(res["table"] is True and res["carpet"] is True and res["sign"] is True, "a table, a carpet and a sign hide nothing (%s %s %s)"
           % (res["table"], res["carpet"], res["sign"]))
     check(res["fence_adult"] is True and res["fence_child"] is False, "a grown-up's face shows over a fence, a child's does not (%s / %s)"

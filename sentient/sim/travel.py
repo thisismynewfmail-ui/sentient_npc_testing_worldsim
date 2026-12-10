@@ -45,6 +45,20 @@ through the journey a slice at a time within TICK_BUDGET, so the game thread nev
 
 A save on the road finishes the journey first (finish_now).
 
+Creative mode (F4) sees everything and may go anywhere on the map: every town (visited or not, the hidden peoples' too),
+every site of the lost age, every party of explorers away from home and the map marker (destination: a town id,
+"site:<id>", "exp:<id>" or "marker").  The journey takes its time as in survival - the world lives through it - unless
+"arrive at once" is chosen (instant: no time passes).  The survival refusals that mean nothing there (food, the forecast,
+bleeding, danger, swimming, being shut in) are skipped; the physical ones stay (already there, already on the road,
+seated, nowhere to stand).  Out in the open country the player is set down on the ground itself (_wild_spot: natural
+ground or a road, open to the sky or the trees, never on a roof, a tree, in water or a pit) beside the site, the marker,
+or the party of explorers - who are brought into the world where they are by the hour of arrival, their camp with them
+if they are camping (Explorers.materialize), and go on with their journey.
+
+The map's view (zoom and centre) and the map marker (a right-click on the map) are kept with the player (player.json
+"map_view", "marker"): {"t": "map_view", "cx", "cz", "scale"}, {"t": "map_marker", "x", "z"} / {"t": "map_marker",
+"clear": true}; both come back on joining ("map_state").
+
 Explorers on the map: explorers_away() (GET /api/explorers/away) lists every party away from its home town - in the
 world near the player or walking its route abstractly far away - with where it is, who leads it, what it is doing and
 where it is headed (the map polls it while open).
@@ -67,6 +81,7 @@ from ..life.body import Body
 from ..life.npc import YEAR
 from . import explorers as XP
 from .clock import Clock, DAY_SECONDS
+from .player import clean_map_view, clean_marker
 
 GAME_HOUR = 50.0
 WALK = 3.0                     # blocks per game second over open grassland: your sustained pace on foot (you walk 4.3)
@@ -94,8 +109,13 @@ CENTRE_KINDS = ("market_hall", "townhall", "temple", "cathedral", "shrine", "pag
 OPEN_KINDS = {"plaza": 0.0, "garden": 1.0, "graveyard": 3.0, "field": 3.0, "camp": 1.0}
 GROUND_SHAPES = ("cube", "slab", "farmland", "stairs")      # what a person can arrive standing on
 OFF_STREET = 10.0              # (arrival) standing on the land over a buried street scores this much worse than the street
+COVERED = 5.0                  # (arrival) something built overhead (eaves, an arch, a balcony): this much worse than open sky
 WALK_CHECKS = 8                # (arrival) best candidates checked for a way out on foot
-TRANSIT_OK = ("join", "close", "party_view", "travel", "ping")
+TRANSIT_OK = ("join", "close", "party_view", "travel", "ping", "map_view", "map_marker")
+NEAR = {"site": 32.0, "exp": 40.0, "marker": 10.0}   # (creative) this close to a place already: you are there
+WILD_R = 30                    # (arrival out in the open) the farthest from the spot a place to stand is looked for
+SHORE_R = 96                   # (the map marker out on the water) the nearest land within this many blocks will do
+KIND_WORD = {"expedition": "expedition", "outing": "outing", "work": "work party"}
 LAVA = B.bid("lava")
 DOING = {"walk": "On the road", "rest": "Resting by the wayside", "camp": "Camping for the night", "boat": "On a boat across the water",
          "wait": "Waiting"}
@@ -185,6 +205,11 @@ def fmt_duration(s):
     if h:
         return "%d h%s" % (h, (" %d min" % m) if m else "")
     return "%d min" % max(1, m)
+
+
+def site_name(q):
+    """A site of the lost age by the name the chronicle gives it ('the Circle of Vaeloreth'), or by what it is."""
+    return q.get("name") or "an old %s" % str(q.get("kind") or "site").replace("_", " ")
 
 
 class Traveller:
@@ -347,8 +372,159 @@ class Travel:
         self.job = None
 
     def on_join(self, conn):
+        p = self.s.player
+        self.s.send(conn, {"t": "map_state", "view": p.map_view, "marker": p.marker})
         if self.job is not None:
             self.s.send(conn, dict(self.job["depart_msg"]))
+
+    # ================================================================== destinations
+    def creative(self):
+        return self.s.player.gamemode == "creative"
+
+    def destination(self, to):
+        """What a travel id names: a town ("t12"), a site of the lost age ("site:a3"), a party of explorers away from home
+        ("exp:e5") or the map marker ("marker") - {"kind", "id", "name", "x", "y", "z", ...} - or None.  Survival knows
+        only the towns it has heard of; creative mode sees everything, the hidden peoples' towns too."""
+        s = self.s
+        to = str(to or "")
+        if to.startswith("site:"):
+            for q in getattr(s.wm, "pois", None) or []:
+                if "site:" + str(q.get("id")) == to:
+                    return {"kind": "site", "id": to, "name": site_name(q), "x": q["x"] + 0.5, "z": q["z"] + 0.5,
+                            "y": int(q.get("y", 64)) + 1, "site": q}
+            return None
+        if to.startswith("exp:"):
+            X = getattr(s, "explorers", None)
+            ex = X.exps.get(to[4:]) if X is not None and X.enabled else None
+            if ex is None or not ex.get("away") or ex.get("state") not in XP.AWAY:
+                return None
+            pos = self._exp_pos(ex)
+            if not pos:
+                return None
+            return {"kind": "exp", "id": to, "name": self._exp_words(ex), "x": pos[0], "z": pos[2], "y": pos[1], "ex": ex}
+        if to == "marker":
+            mk = s.player.marker
+            if not mk:
+                return None
+            return {"kind": "marker", "id": "marker", "name": "your marker", "x": mk["x"], "z": mk["z"], "y": mk.get("y")}
+        t = s.town_by_id.get(to)
+        if t is None or not (s.town_known(t) or self.creative()):
+            return None
+        return {"kind": "town", "id": t["id"], "name": t["name"], "x": t["x"], "z": t["z"], "y": int(t.get("h", 64) or 64) + 1, "town": t}
+
+    def _exp_pos(self, ex):
+        """Where a party of explorers is: the leader's own place while they are in the world, else their journey's."""
+        if ex.get("active"):
+            ln = self.s.npcs.active.get(ex.get("leader"))
+            if ln is not None:
+                return list(ln.pos)
+        pos = ex.get("pos")
+        return list(pos) if pos else None
+
+    def _exp_words(self, ex):
+        X = self.s.explorers
+        return "%s's %s" % (X.name_of(ex.get("leader")), KIND_WORD.get(ex.get("kind"), "expedition"))
+
+    def _map_ground(self, x, z):
+        """Where one would stand at (x, z) by the world map alone: the top of the ground (or of the water)."""
+        try:
+            return int(math.floor(R.landmap(self.s.wm).surface(x, z)))
+        except Exception:
+            try:
+                return int(self.s.wm.column(int(x), int(z))[0]) + 1
+            except Exception:
+                return 65
+
+    def _shore(self, x, z):
+        """(x, z) if it is dry land by the world map, else the nearest land within SHORE_R of it, else None."""
+        try:
+            lm = R.landmap(self.s.wm)
+            if not lm.is_water(x, z):
+                return x, z
+            size = self.s.wm.size
+            for r in range(8, SHORE_R + 1, 8):
+                n = max(8, int(2 * math.pi * r / 8))
+                for i in range(n):
+                    a = 2 * math.pi * i / n
+                    qx, qz = x + math.cos(a) * r, z + math.sin(a) * r
+                    if 8 < qx < size - 8 and 8 < qz < size - 8 and not lm.is_water(qx, qz):
+                        return round(qx, 1), round(qz, 1)
+            return None
+        except Exception:
+            return x, z
+
+    def _wild_target(self, dest):
+        """Where a journey out into the open country ends: beside a site of the lost age, with a party of explorers
+        (wherever they are by the hour of arrival: _retarget), or at the map marker - on the nearest shore if it is out
+        on the water.  A point to search from for a place to stand (_wild_spot), not yet checked."""
+        kind = dest["kind"]
+        x, z = dest["x"], dest["z"]
+        y = dest.get("y")
+        tg = {"kind": kind, "x": x, "y": y if y is not None else self._map_ground(x, z), "z": z, "face": [x, z]}
+        if kind == "site":
+            tg["label"] = "at %s" % dest["name"]
+        elif kind == "exp":
+            tg["label"] = "with %s" % dest["name"]
+            tg["exp"] = dest["ex"]["id"]
+        else:
+            tg["label"] = "at your marker"
+            shore = self._shore(x, z)
+            if shore is None:
+                tg["water"] = True
+            elif shore != (x, z):
+                tg.update(x=shore[0], z=shore[1], y=self._map_ground(shore[0], shore[1]), label="on the shore nearest your marker")
+        return tg
+
+    def _known_sites(self):
+        """The keys ("site:<id>") of the sites of the lost age that anyone has found and told of."""
+        X = getattr(self.s, "explorers", None)
+        out = set()
+        if X is not None and X.enabled:
+            for g in X.guilds.values():
+                for k in (g.get("known") or {}):
+                    if str(k).startswith("site:"):
+                        out.add(k)
+        return out
+
+    def places(self):
+        """What the map shows besides the towns it knows: the sites of the lost age that have been found (every one of
+        them in creative mode) and, in creative mode, the hidden peoples' towns nobody has found yet."""
+        s = self.s
+        cr = self.creative()
+        known = self._known_sites()
+        out = []
+        for q in getattr(s.wm, "pois", None) or []:
+            k = "site:" + str(q.get("id"))
+            found = k in known or bool(q.get("found") or q.get("discovered"))
+            if cr or found:
+                out.append({"id": k, "kind": "site", "site": q.get("kind"), "name": site_name(q), "x": q["x"], "z": q["z"],
+                            "found": found, "builder": q.get("builder")})
+        if cr:
+            for t in s.towns:
+                if not s.town_known(t):
+                    out.append({"id": t["id"], "kind": "town", "name": t["name"], "x": t["x"], "z": t["z"], "r": t["r"], "type": t["type"],
+                                "culture": t["culture"], "civ": t["civ"], "destroyed": t["destroyed"], "hidden": True,
+                                "pop": len(s.npcs.by_town.get(t["id"], []))})
+        return out
+
+    # ================================================================== the map's view and its marker
+    def set_view(self, msg):
+        v = clean_map_view(msg)
+        if v is not None:
+            self.s.player.map_view = v
+
+    def set_marker(self, msg):
+        """A right-click on the map: the marker there - or, with one already set, gone (clear)."""
+        s = self.s
+        p = s.player
+        mk = None if msg.get("clear") else clean_marker({"x": msg.get("x"), "z": msg.get("z"), "y": 0})
+        if mk is not None:
+            size = s.wm.size
+            mk["x"] = round(max(0.5, min(size - 0.5, mk["x"])), 1)
+            mk["z"] = round(max(0.5, min(size - 0.5, mk["z"])), 1)
+            mk["y"] = self._map_ground(mk["x"], mk["z"])
+        p.marker = mk
+        s.app.broadcast({"t": "marker", "marker": mk})
 
     # ================================================================== the plan
     def _plan_of(self, t):
@@ -550,17 +726,21 @@ class Travel:
         k = max(0.0, min(1.0, (t - sch["t0"]) / max(1e-6, sch["dur"])))
         return [a[0] + (g[0] - a[0]) * k, a[1] + (g[1] - a[1]) * k, a[2] + (g[2] - a[2]) * k]
 
-    def _compute(self, to):
-        """The journey to a town as it stands now: (public plan for the browser, internals for the journey) - or
-        (error plan, None)."""
+    def _compute(self, to, instant=False):
+        """The journey to a town (or, in creative mode, anywhere on the map) as it stands now: (public plan for the
+        browser, internals for the journey) - or (error plan, None).  instant (creative mode only): arrive at once, no
+        time passing."""
         s = self.s
         p = s.player
-        t = s.town_by_id.get(to)
-        if t is None or not s.town_known(t):
+        dest = self.destination(to)
+        if dest is None:
             return {"ok": False, "reason": "You know of no such place.", "error": "unknown"}, None
+        cr = self.creative()
+        instant = bool(instant) and cr
+        t = dest.get("town")
         here = s.townreg.town_at(p.pos[0], p.pos[2])
         visited = self.visited()
-        tg = self.arrival_target(t)
+        tg = self.arrival_target(t) if t is not None else self._wild_target(dest)
         comp = self.companions()
         k, pace = self._pace(comp)
         speed = WALK * k
@@ -587,36 +767,46 @@ class Travel:
             pts, road, walk_s = self._crow(start, goal, speed)
         boat_s = boat / FERRY + FERRY_WAIT if boat > 0 else 0.0
         t0 = s.clock.t
-        sch = schedule(t0, walk_s, boat_s)
+        sch = schedule(t0, walk_s, boat_s) if not instant else schedule(t0, 0.0, 0.0)
         legs = self._legs(lm, pts, speed) if len(pts) >= 2 else []
-        job = {"to": t["id"], "t0": t0, "t1": t0 + sch["dur"], "sch": sch, "legs": legs, "pts": pts, "start": start, "goal": goal,
-               "target": tg, "comp": comp, "pace": pace}
+        job = {"to": dest["id"], "dest": dest, "t0": t0, "t1": t0 + sch["dur"], "sch": sch, "legs": legs, "pts": pts, "start": start,
+               "goal": goal, "target": tg, "comp": comp, "pace": pace, "instant": instant}
         lab = self._clock_label
         coming = [n.d.get("first") or n.name for n in comp["come"]]
         pets = [c.name or c.label().title() for c in comp["pets"]]
         stays = [n.d.get("first") or n.name for n in comp["wait"]] + [n.d.get("first") or n.name for n in comp["hooked"]]
         meals = sum(s_["n"] for s_ in p.inv.slots if _meal_ok(s_))
         drinks = sum(s_["n"] for s_ in p.inv.slots if _drink_ok(s_))
-        fc = self._forecast(job)
-        civ = s.hist.civ(t.get("civ")) if hasattr(s.hist, "civ") else None
-        pub = {"to": {"id": t["id"], "name": t["name"], "type": t["type"], "culture": t["culture"], "destroyed": bool(t["destroyed"]),
-                      "civ": civ["name"] if civ else None, "x": t["x"], "z": t["z"]},
-               "visited": t["id"] in visited, "here": here["id"] if here else None,
+        fc = self._forecast(job) if not instant else None
+        if t is not None:
+            civ = s.hist.civ(t.get("civ")) if hasattr(s.hist, "civ") else None
+            to_pub = {"id": t["id"], "name": t["name"], "kind": "town", "type": t["type"], "culture": t["culture"],
+                      "destroyed": bool(t["destroyed"]), "civ": civ["name"] if civ else None, "x": t["x"], "z": t["z"],
+                      "hidden": not s.town_known(t)}
+        else:
+            to_pub = {"id": dest["id"], "name": dest["name"], "kind": dest["kind"], "x": round(dest["x"], 1), "z": round(dest["z"], 1)}
+            if dest["kind"] == "site":
+                to_pub["site"] = dest["site"].get("kind")
+            elif dest["kind"] == "exp":
+                to_pub["state"] = dest["ex"].get("state")
+        pub = {"to": to_pub, "kind": dest["kind"], "creative": cr, "instant": instant,
+               "visited": t is not None and t["id"] in visited, "here": here["id"] if here else None,
                "dist": round(road + boat), "road": round(road), "boat": round(boat), "straight": round(straight),
-               "dur": round(sch["dur"], 2), "label": fmt_duration(sch["dur"]), "depart": lab(t0), "arrive": lab(t0 + sch["dur"]),
+               "dur": round(sch["dur"], 2), "label": fmt_duration(sch["dur"]) if not instant else "at once",
+               "depart": lab(t0), "arrive": lab(t0 + sch["dur"]),
                "arrive_t": round(t0 + sch["dur"], 2), "nights": sch["nights"], "rests": sch["rests"], "pace": pace,
                "mount": (comp["mount"].name or comp["mount"].label().title()) if comp["mount"] is not None and pace == "riding" else None,
                "arrival": tg["label"], "arrival_kind": tg["kind"], "party": coming, "pets": pets,
                "chain": (comp["chain"].d.get("first") or comp["chain"].name) if comp["chain"] is not None else None,
                "stays": stays, "supplies": {"meals": meals, "drinks": drinks}, "forecast": fc,
                "route": [[round(q[0]), round(q[2])] for q in pts[::max(1, len(pts) // 60)]] + ([[round(goal[0]), round(goal[2])]] if pts else [])}
-        reason = self.refusal(t, pub, here, fc)
+        reason = self.refusal(dest, pub, here, fc, tg)
         pub["reason"] = reason
         pub["ok"] = reason is None
         return pub, job
 
-    def plan(self, to):
-        return self._compute(to)[0]
+    def plan(self, to, instant=False):
+        return self._compute(to, instant)[0]
 
     def _clock_label(self, t):
         c = Clock.from_json(self.s.clock.to_json())
@@ -711,22 +901,40 @@ class Travel:
             return False
         return not self._walk_away(p.pos)
 
-    def refusal(self, t, pub, here, fc):
+    def refusal(self, dest, pub, here, fc, tg=None):
+        """Why the journey can't be made now (words for the player), or None.  Creative mode keeps only the physical
+        reasons: already there, already on the road, seated or asleep, nowhere to stand at the other end."""
         s = self.s
         p = s.player
-        name = t["name"]
+        cr = self.creative()
+        if "town" not in dest and dest.get("kind") not in NEAR and dest.get("id") in s.town_by_id:
+            dest = {"kind": "town", "id": dest["id"], "name": dest["name"], "x": dest["x"], "z": dest["z"], "town": dest}  # (a town itself)
+        name = dest["name"]
+        t = dest.get("town")
         if self.job is not None:
             return "You are already on the road."
         if not p.body.alive:
             return "The dead don't travel."
-        if t["id"] not in self.visited():
-            return "You haven't been to %s yet: you can only travel to towns you have visited." % name
-        if here is not None and here["id"] == t["id"]:
-            return "You are already in %s." % name
+        if t is not None:
+            if t["id"] not in self.visited() and not cr:
+                return "You haven't been to %s yet: you can only travel to towns you have visited." % name
+            if here is not None and here["id"] == t["id"]:
+                return "You are already in %s." % name
+        else:
+            kind = dest["kind"]
+            if not cr:
+                return "You can only travel to towns you have visited (in creative mode, F4, anywhere on the map)."
+            if math.hypot(dest["x"] - p.pos[0], dest["z"] - p.pos[2]) < NEAR.get(kind, 16.0):
+                return {"site": "You are already at %s." % name, "exp": "You are already with them.",
+                        "marker": "You are already at your marker."}.get(kind, "You are already there.")
+            if tg is not None and tg.get("water"):
+                return "There's nowhere to stand there: nothing but water all round."
         if p.sleeping or p.sitting:
             return "Get up first."
         if p.body.unconscious or p.body.collapsed:
             return "You can barely stand."
+        if cr:
+            return None                            # (creative mode: no hunger, no harm, flying - nothing else holds you back)
         w = s.world
         x, z = int(math.floor(p.pos[0])), int(math.floor(p.pos[2]))
         for dy in (0.1, 1.0):
@@ -752,14 +960,21 @@ class Travel:
 
     # ================================================================== setting off
     def on_message(self, conn, msg):
-        if msg.get("t") != "travel":
-            return False
-        self.start(conn, str(msg.get("to") or ""))
-        return True
+        t = msg.get("t")
+        if t == "travel":
+            self.start(conn, str(msg.get("to") or ""), instant=bool(msg.get("instant")))
+            return True
+        if t == "map_view":
+            self.set_view(msg)
+            return True
+        if t == "map_marker":
+            self.set_marker(msg)
+            return True
+        return False
 
-    def start(self, conn, to):
+    def start(self, conn, to, instant=False):
         s = self.s
-        pub, job = self._compute(to)
+        pub, job = self._compute(to, instant)
         if not pub.get("ok") or job is None:
             self.stats["refused"] += 1
             reason = pub.get("reason") or "You can't travel there."
@@ -819,9 +1034,10 @@ class Travel:
         job["real_t0"] = time.time()
         job["note"] = []
         self._request(job["target"], ARRIVE_R)
-        t = s.town_by_id[job["to"]]
+        dest = job["dest"]
         frm = s.townreg.town_at(p.pos[0], p.pos[2])
-        job["depart_msg"] = {"t": "travel", "phase": "depart", "to": t["name"], "tid": t["id"], "from": frm["name"] if frm else None,
+        job["depart_msg"] = {"t": "travel", "phase": "depart", "to": dest["name"], "tid": dest["id"], "kind": dest["kind"],
+                             "instant": bool(job.get("instant")), "from": frm["name"] if frm else None,
                              "dur": pub["dur"], "label": pub["label"], "depart": pub["depart"], "arrive": pub["arrive"],
                              "pace": pub["pace"], "nights": pub["nights"], "party": pub["party"], "pets": pub["pets"], "chain": pub["chain"],
                              "route": pub["route"], "start": [round(p.pos[0]), round(p.pos[2])], "goal": [round(job["goal"][0]), round(job["goal"][2])],
@@ -898,8 +1114,28 @@ class Travel:
     def _journey(self, job):
         yield from self._road(job)
         yield from self._world(job)
+        self._retarget(job)
         yield from self._people(job)
         yield from self._arrive(job)
+
+    def _retarget(self, job):
+        """A party of explorers walked on while you travelled (Explorers._advance_bg, in _world): the journey ends where
+        they are now.  If they went home meanwhile, it ends where they were."""
+        dest = job["dest"]
+        if dest["kind"] != "exp":
+            return
+        X = getattr(self.s, "explorers", None)
+        ex = X.exps.get(dest["ex"]["id"]) if X is not None else None
+        if ex is None or not ex.get("away") or ex.get("state") not in XP.AWAY:
+            job["note"].append("they had turned for home before you caught up with them")
+            job["lost"] = True
+            return
+        pos = self._exp_pos(ex)
+        if pos:
+            tg = job["target"]
+            tg.update(x=pos[0], y=pos[1], z=pos[2], face=[pos[0], pos[2]])
+            job["goal"] = [pos[0], pos[1], pos[2]]
+            self._request(tg, ARRIVE_R)
 
     # -- 2. the road: the clock, the weather and the travellers' bodies -------------------------------------------
     def _road(self, job):
@@ -1190,7 +1426,8 @@ class Travel:
         s = self.s
         w = s.world
         p = s.player
-        t = s.town_by_id[job["to"]]
+        dest = job["dest"]
+        t = dest.get("town")
         tg = job["target"]
         cx, cz = int(math.floor(tg["x"])) >> 4, int(math.floor(tg["z"])) >> 4
         need = [(cx + dx, cz + dz) for dx in range(-ARRIVE_R, ARRIVE_R + 1) for dz in range(-ARRIVE_R, ARRIVE_R + 1)]
@@ -1202,41 +1439,77 @@ class Travel:
             for c in missing:
                 w.request(*c)
             yield "wait"
-        spot, face, where = self._find_spot(job, t)
+        if dest["kind"] == "exp" and not job.get("lost"):
+            self._bring_in(job)                    # the party comes into the world where it is (and its camp with it)
+        spot, face, where = yield from self._find_spot(job, t)
         if spot is None:
             spot = self._fallback_spot(job)
-            face, where = tg.get("face"), "in %s" % t["name"]
+            face, where = tg.get("face"), ("in %s" % t["name"]) if t is not None else tg.get("label", "there")
         p.pos = [round(spot[0], 3), round(spot[1], 3), round(spot[2], 3)]
         p.vel = [0.0, 0.0, 0.0]
         p.on_ground = True
         p.sitting = None
-        if face:
+        p.flying = False
+        if face and math.hypot(face[0] - p.pos[0], face[1] - p.pos[2]) > 1.0:
             p.yaw = math.atan2(-(face[0] - p.pos[0]), -(face[1] - p.pos[2]))
         self._place_companions(job)
         self._settle_companions(job)
-        self.mark_visited(t, quiet=True)
+        if t is not None:
+            self.mark_visited(t, quiet=True)
         # the view around the new place: the browser's chunks start generating now
         self._request({"x": p.pos[0], "z": p.pos[2]}, min(10, max(3, s.view_distance + 1)))
         if p.gamemode == "creative":
             p.hold_full()
         job["arrived"] = time.time()
-        summary = self._summary(job, t, where)
+        summary = self._summary(job, where)
         s.app.broadcast({"t": "correct", "pos": p.pos, "respawn": True})
-        s.app.broadcast({"t": "travel", "phase": "arrive", "to": t["name"], "tid": t["id"], "pos": p.pos, "yaw": round(p.yaw, 4),
-                         "summary": summary, "clock": s.clock.state(), "where": where})
+        s.app.broadcast({"t": "travel", "phase": "arrive", "to": dest["name"], "tid": dest["id"], "kind": dest["kind"], "pos": p.pos,
+                         "yaw": round(p.yaw, 4), "summary": summary, "clock": s.clock.state(), "where": where})
         s.app.broadcast({"t": "hud", "hud": p.hud(), "clock": s.clock.state(), "weather": s.weather.state(p.pos)})
         s.push_inventory()
         s.notify("town", summary)
         self.stats["last_ms"] = round((time.time() - job["real_t0"]) * 1000.0, 1)
-        self.last = {"to": t["id"], "t0": job["t0"], "t1": job["t1"], "dur": job["t1"] - job["t0"], "pos": list(p.pos), "where": where,
-                     "kind": job["target"]["kind"], "ms": self.stats["last_ms"], "ate": job["travellers"][0].ate,
-                     "drank": job["travellers"][0].drank}
+        self.last = {"to": dest["id"], "dest": dest["kind"], "t0": job["t0"], "t1": job["t1"], "dur": job["t1"] - job["t0"],
+                     "pos": list(p.pos), "where": where, "kind": job["target"]["kind"], "ms": self.stats["last_ms"],
+                     "ate": job["travellers"][0].ate, "drank": job["travellers"][0].drank, "instant": bool(job.get("instant")),
+                     "target": [round(tg["x"], 2), round(tg["y"], 2) if tg.get("y") is not None else None, round(tg["z"], 2)]}
         yield
 
-    def _summary(self, job, t, where):
+    def _bring_in(self, job):
+        """Travelling to a party of explorers: they come into the world where they are by the hour of arrival - each of
+        them once, on the ground there, their camp set up if they are camping (Explorers.materialize) - before you are
+        set down beside them (never in the middle of their camp)."""
+        X = getattr(self.s, "explorers", None)
+        ex = X.exps.get(job["dest"]["ex"]["id"]) if X is not None else None
+        if ex is None or not ex.get("away") or ex.get("state") not in XP.AWAY:
+            return None
+        if not ex.get("active"):
+            try:
+                X.materialize(ex)
+            except Exception:
+                errors.report("fast travel")
+        tg = job["target"]
+        ln = self.s.npcs.active.get(ex.get("leader")) if ex.get("active") else None
+        if ln is not None:
+            tg.update(x=ln.pos[0], y=ln.pos[1], z=ln.pos[2], face=[ln.pos[0], ln.pos[2]])
+        camp = ex.get("camp") or {}
+        avoid = [camp["fire"]] if camp.get("fire") else []
+        avoid += [b.get("p") for b in camp.get("beds") or [] if b.get("p")]
+        tg["avoid"] = avoid
+        return ex
+
+    def _summary(self, job, where):
         tr = job["travellers"][0]
         sch = job["sch"]
-        line = "You arrive in %s, %s, after %s on the road" % (t["name"], where, fmt_duration(job["t1"] - job["t0"]))
+        dest = job["dest"]
+        kind = dest["kind"]
+        took = "at once" if job.get("instant") else "after %s on the road" % fmt_duration(job["t1"] - job["t0"])
+        if kind == "town":
+            line = "You arrive in %s, %s, %s" % (dest["name"], where, took)
+        elif kind == "exp" and not job.get("lost"):
+            line = "You catch up with %s %s" % (dest["name"], took)
+        else:
+            line = "You arrive %s %s" % (where, took)
         if sch["nights"]:
             line += " (%d night%s camping)" % (sch["nights"], "" if sch["nights"] == 1 else "s")
         line += "."
@@ -1267,9 +1540,21 @@ class Travel:
         return line
 
     def _find_spot(self, job, t):
-        """Where to stand on arrival: (pos, face point, words) - beside the bed, at the waypoint, or in the centre."""
+        """Where to stand on arrival: (pos, face point, words) - beside the bed, at the waypoint, in a town's centre, or
+        out in the open country beside a site of the lost age, a party of explorers or the map marker.  A generator (the
+        open country is searched a few rings at a time, within the tick's budget)."""
         s = self.s
         tg = job["target"]
+        if tg["kind"] in ("site", "exp", "marker"):
+            town = s.townreg.town_at(tg["x"], tg["z"]) if tg["kind"] == "marker" else None
+            if town is not None:
+                at = self._open_cell(tg, town)            # (a marker in a town: its streets, as for any town)
+                if at is not None:
+                    return at, tg.get("face"), tg.get("label")
+            at = yield from self._wild_spot(tg, r0=3 if tg["kind"] == "exp" else 0, rmax=WILD_R, avoid=tg.get("avoid") or ())
+            if at is not None:
+                return at, tg.get("face"), tg.get("label")
+            return None, None, None
         if tg["kind"] == "waypoint":
             at = s._waypoint_stand()
             if at is not None:
@@ -1387,6 +1672,9 @@ class Travel:
                         if pos is None or not self._natural_ground(pos) or (y_ref is not None and abs(pos[1] - y_ref) > 8):
                             continue
                         pen += OFF_STREET
+                    top = s.world.surface_y(x, z)
+                    if top is not None and top != 255 and not self._open_above(x, int(math.floor(pos[1] + 0.1)), z, top):
+                        pen += COVERED                        # (under eaves, an arch, a balcony: the open street a step on is better)
                     cands.append((math.hypot(dx, dz) + pen, pos))
                     if first is None:
                         first = r
@@ -1407,6 +1695,89 @@ class Travel:
         if b is None or not b:
             b = w.get(x, y, z)
         return bool(b) and (b in XP.NATURAL_GROUND or "road" in B.BLOCKS[b]["tags"] or "natural" in B.BLOCKS[b]["tags"])
+
+    # -- arriving out in the open country ---------------------------------------------------------------------------------
+    def _wild_spot(self, tg, r0=0, rmax=WILD_R, avoid=()):
+        """The nearest place to stand on the ground itself about tg (a site of the lost age, a party of explorers, the
+        map marker): natural ground or a road - never a roof, a wall, a tree, water, lava or a pit - open to the sky or
+        the trees (never under a roof), outside every building, and one can walk away from.  r0: no nearer than this
+        (not in the middle of a party's camp); `avoid`: points to keep three steps from (a campfire, bedrolls).  A
+        generator: it gives the tick back every few rings; returns the position or None."""
+        s = self.s
+        reg = s.townreg
+        cx, cz = int(math.floor(tg["x"])), int(math.floor(tg["z"]))
+        y_ref = tg.get("y")
+        cands = []
+        first = None
+        for r in range(max(0, int(r0)), int(rmax) + 1):
+            ring = [(0, 0)] if r == 0 else [(dx, dz) for dx in range(-r, r + 1) for dz in range(-r, r + 1) if max(abs(dx), abs(dz)) == r]
+            for dx, dz in ring:
+                x, z = cx + dx, cz + dz
+                e = reg.building_at(x, z)
+                if e is not None and e.get("kind") not in OPEN_KINDS:
+                    continue                                  # never inside a building or on its roof
+                pos = self._ground_spot(x, z)
+                if pos is None:
+                    continue
+                sc = math.hypot(dx, dz)
+                for a in avoid:
+                    if a and math.hypot(pos[0] - a[0] - 0.5, pos[2] - a[2] - 0.5) < 3.0:
+                        sc += 6.0
+                if y_ref is not None:
+                    sc += max(0.0, abs(pos[1] - y_ref) - 3.0) * 0.5     # (up a cliff or down a gully from it: worse)
+                cands.append((sc, pos))
+                if first is None:
+                    first = r
+            if first is not None and r >= first + 5 and len(cands) >= 10:
+                break
+            if r % 4 == 3:
+                yield
+        cands.sort(key=lambda c: c[0])
+        for sc, pos in cands[:WALK_CHECKS]:
+            if self._walk_away(pos):
+                return pos
+            yield
+        return cands[0][1] if cands else None
+
+    def _ground_spot(self, x, z):
+        """A place to stand on the ground itself in column (x, z) - the land or a road, open to the sky or the trees above
+        it - or None (a roof, a wall top, a tree's crown, water, lava, under a roof, the column not loaded)."""
+        w = self.s.world
+        top = w.surface_y(x, z)
+        if top is None or top == 255:
+            return None
+        for y in range(min(H - 3, top + 1), max(1, top - 24), -1):
+            ok = nav.node_ok(w, x, y, z)
+            if ok is None or ok[1] < nav.STAND_H:
+                continue
+            pos = self._cell_ok(x, y, z)
+            if pos is None or not self._earth(x, y, z):
+                continue                                      # (leaves, a roof: look further down - the ground under the trees)
+            if not self._open_above(x, y, z, top):
+                return None                                   # under a roof: indoors
+            return pos
+        return None
+
+    def _earth(self, x, y, z):
+        """Is what the feet stand on in cell (x, y, z) the land itself or a road (not leaves, a log, a roof, a plank)?"""
+        w = self.s.world
+        f = w.get(x, y, z)
+        b = f if (f and B.SOLID[f] and B.SHAPE[f] in GROUND_SHAPES) else w.get(x, y - 1, z)
+        if not b:
+            return False
+        tags = B.BLOCKS[b]["tags"]
+        if B.IS_LEAVES[b] or "log" in tags or B.IS_LIQUID[b] or b == LAVA:
+            return False
+        return b in XP.NATURAL_GROUND or "road" in tags or "natural" in tags
+
+    def _open_above(self, x, y, z, top):
+        """Nothing built over the head in column (x, z) - the sky, or only trees, rock and the like (natural)."""
+        w = self.s.world
+        for yy in range(y + 2, top + 1):
+            b = w.get(x, yy, z)
+            if b and ((B.SOLID[b] and "natural" not in B.BLOCKS[b]["tags"]) or B.IS_LIQUID[b]):
+                return False                                  # (a roof - or water overhead: a cave under a lake)
+        return True
 
     def _walk_away(self, pos):
         """Can someone standing here walk away - out into the world, not just round a closed room or a pit?  (The bounded
@@ -1532,7 +1903,8 @@ class Travel:
                 if tr.bought:
                     n.wallet = max(0.0, n.wallet - tr.bought)
                 continue
-            town = s.town_by_id[job["to"]]["name"]
+            dest = job["dest"]
+            town = dest["name"] if dest["kind"] in ("town", "site") else "the wilds"
             if n is comp["chain"]:
                 n.mind.feel("fear", 0.3, s.player.id, "dragged on a chain all the way to %s" % town, None, now)
                 n.mind.feel("anger", 0.25, s.player.id, "taken so far from home", None, now)
@@ -1601,9 +1973,10 @@ class Travel:
             p = s.player
             here = s.townreg.town_at(p.pos[0], p.pos[2])
             return 200, {"visited": sorted(self.visited()), "here": here["id"] if here else None, "busy": self.job is not None,
-                         "to": self.job["to"] if self.job else None}, "json"
+                         "to": self.job["to"] if self.job else None, "creative": self.creative(), "places": self.places(),
+                         "marker": p.marker, "view": p.map_view}, "json"
         if path == "travel/plan":
-            return 200, self.plan(str(q.get("to") or "")), "json"
+            return 200, self.plan(str(q.get("to") or ""), instant=str(q.get("instant") or "") in ("1", "true", "yes")), "json"
         if path == "explorers/away":
             return 200, self.explorers_away(), "json"
         return None

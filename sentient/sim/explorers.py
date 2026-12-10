@@ -41,6 +41,7 @@ import json
 import math
 import os
 import random
+import time
 import traceback
 
 from ..core import errors
@@ -82,6 +83,9 @@ NATURAL_GROUND = {B.bid(n) for n in ("grass", "dirt", "coarse_dirt", "podzol", "
                                      "terracotta_yellow", "terracotta_cream", "terracotta_brown", "terracotta_red")
                   if n in B.BY_NAME}
 PLANTS = {b["id"] for b in B.BLOCKS if b["shape"] in ("cross", "layer") or "cover" in b["tags"] or "litter" in b["tags"]}
+OPEN_PLOTS = ("plaza", "garden", "graveyard", "field", "camp")   # plots open to the sky one may stand in (as travel.OPEN_KINDS)
+MAT_RETRY = 2.0              # real seconds before trying again to bring an expedition in where there was no ground to stand on
+LOOK_GAP = (9.0, 14.0)       # game seconds between one person's looks over the land (_look_over_land), at least / at most
 
 
 def hour_at(t):
@@ -139,6 +143,7 @@ class Explorers:
         self.stats = {"expeditions": 0, "outings": 0, "work": 0, "discoveries": 0, "reports": 0, "phone": 0, "camps": 0, "cairns": 0,
                       "materialized": 0, "roads": 0, "road_blocks": 0, "trade": 0, "raids": 0}
         self._road_cells = {}        # plan id -> {chunk: [(index, x, z)]} (built lazily from the plan's points)
+        self._mat_wait = {}          # expedition id -> real time before which it is not tried again (materialize found no ground)
         self._hooked = False
 
     # ================================================================== genesis: the calling
@@ -292,10 +297,31 @@ class Explorers:
         self.stats.update(stats)
         self.by_member = {}
         for eid, ex in self.exps.items():
+            if ex.get("active") or ex.get("carried"):
+                self._packs_back(ex)
             ex["active"] = False                  # nobody is in the world yet: activated again where they are
             for nid in ex.get("members", []):
                 self.by_member[nid] = eid
         self._heal_orphans()
+
+    def _packs_back(self, ex):
+        """An expedition saved while its people were in the world: what they carried of the packs (in their pockets, on
+        their records) goes back into the expedition's supplies - the journey goes on in the abstract from the hour of the
+        save, eating from the packs, until they come into the world again and the packs are shared out once more."""
+        npcs = self.s.npcs
+        if not isinstance(ex.get("supplies"), dict):
+            ex["supplies"] = {k: 0 for k in SUPPLY_KEYS}
+        for nid in ex.get("members", []):
+            if nid in npcs.active:
+                continue                          # (in the world: they carry it - only after a load is nobody yet)
+            rec = npcs.load_record(nid)
+            try:
+                if rec and self._collect(ex, nid, rec):
+                    npcs._write(rec)
+            except (TypeError, ValueError, KeyError, AttributeError):
+                errors.report("an expedition's packs after a load", who=nid)
+        ex["carried"] = False
+        ex["t_last"] = self.s.clock.t             # (the hour of the save: walked for themselves up to then)
 
     def _heal_orphans(self):
         """Anyone marked as out on an expedition that no longer exists (a file lost or damaged) is home again: an
@@ -344,6 +370,17 @@ class Explorers:
             if isinstance(r.get("due"), (int, float)):
                 r["due"] -= back
         self.recent_launches = [t_ - back for t_ in self.recent_launches]
+        # everyone's next look over the land, the work orders' next parties, the cells walkers found blocked
+        for n in self.s.npcs.active.values():
+            if isinstance(getattr(n, "next_land", None), (int, float)):
+                n.next_land -= back
+        for st in self.s.townreg.state.values():
+            for o in st.get("work_orders") or ():
+                if isinstance(o.get("next_t"), (int, float)):
+                    o["next_t"] -= back
+        lm = R.landmap(self.s.wm)
+        for c in list(lm.blocked):
+            lm.blocked[c] -= back
 
     def _install_hooks(self):
         if not self._hooked:
@@ -446,11 +483,27 @@ class Explorers:
         return None
 
     def _surface(self, x, z):
-        w = self.s.world
-        top = w.surface_y(int(math.floor(x)), int(math.floor(z)))
-        if top is not None and 0 < top < 250:
-            return top + 1
+        """The feet height of the ground at (x, z): the land itself where the chunk is loaded (under the trees - never a
+        tree's crown or a roof, the top of the column), else the map's."""
+        c = nav.nearest_ground(self.s.world, x, z, None, radius=0)
+        if c is not None:
+            return c[1]
         return R.landmap(self.s.wm).surface(x, z)
+
+    def _stand_spot(self, x, z, y_ref=None, radius=8, others=True):
+        """Where someone of an expedition stands about (x, z), as a feet cell: the nearest place on the ground itself
+        (nav.nearest_ground: never up in a tree's crown or on a trunk, in the water, under a roof or in a pit), outside
+        every building, nobody standing there (others) - level with y_ref (the height the route or the map gives) rather
+        than up a bank or down a gully.  None if there is none within radius (or the chunks there are not loaded yet)."""
+        npcs = self.s.npcs
+        reg = self.s.townreg
+
+        def free(qx, qy, qz):
+            e = reg.building_at(qx, qz)
+            if e is not None and e.get("kind") not in OPEN_PLOTS:
+                return False                          # (never in a building, on its roof or in its yard)
+            return not (others and npcs.occupies(qx, qy, qz))
+        return nav.nearest_ground(self.s.world, x, z, y_ref, radius=radius, free=free)
 
     def name_of(self, nid):
         return self.s.npcs.name_of(nid)
@@ -1001,6 +1054,7 @@ class Explorers:
                 self._dematerialize(ex)
                 return
             ex["pos"] = [round(leader.pos[0], 2), round(leader.pos[1], 2), round(leader.pos[2], 2)]
+            ex["t_last"] = now                    # (they walk for themselves: a save and reload takes the journey up from here)
             for nid in ex["members"]:
                 if nid != ex["leader"] and nid not in npcs.active:
                     self._activate_member(ex, nid, near=leader.pos)
@@ -1169,6 +1223,11 @@ class Explorers:
             for d in ex["found"]:
                 if d["key"] == g.get("key"):
                     d["met"] = True
+        elif g.get("type") == "landmark" and str(g.get("key") or "").startswith("peak:"):
+            # a high peak someone saw from afar: they have been up there now - the guild hears of it with the rest (and
+            # stops going after it), as nothing they could see from there would ever tell it so
+            self.add_discovery(ex, {"key": g["key"], "kind": "landmark", "id": g.get("id"), "name": g.get("name") or "a high peak",
+                                    "x": g["x"], "z": g["z"], "y": g.get("y")})
         ex["leg"] = "back"
         self._route_home(ex)
         self._set_state(ex, "returning")
@@ -1192,8 +1251,11 @@ class Explorers:
         if camp is None or camp.get("placed"):
             return camp
         w = self.s.world
-        base = camp.get("pos") or ex["pos"]
-        bx, by, bz = int(math.floor(base[0])), int(math.floor(base[1])), int(math.floor(base[2]))
+        ln = self._npc(ex["leader"])
+        # (made where the leader stands, on the ground: the camp's place by the abstract journey is the map's height there,
+        # which can be a bank or a roof away from it)
+        base = list(ln.pos) if ln is not None else (camp.get("pos") or ex["pos"])
+        bx, by, bz = int(math.floor(base[0])), int(math.floor(base[1] + 0.1)), int(math.floor(base[2]))
         if w.get_chunk(bx >> 4, bz >> 4) is None:
             w.request(bx >> 4, bz >> 4)
             return camp
@@ -1202,8 +1264,8 @@ class Explorers:
             for dx in range(-r, r + 1):
                 for dz in (-r, r) if abs(dx) != r else range(-r, r + 1):
                     c = self._camp_cell(bx + dx, by, bz + dz)
-                    if c and self._ring_free(c):
-                        fire = c
+                    if c and self._ring_free(c) and not self._stood_on(c):
+                        fire = c                            # (never where someone stands - the leader's own spot)
                         break
                 if fire:
                     break
@@ -1252,14 +1314,22 @@ class Explorers:
                 continue
             below = w.get(x, yy - 1, z)
             here = w.get(x, yy, z)
-            if below is None or not below or not B.SOLID[below] or B.IS_LIQUID[below] or B.SHAPE[below] != "cube":
-                continue
+            if below is None or not below or not B.SOLID[below] or B.IS_LIQUID[below] or B.SHAPE[below] != "cube" \
+                    or B.IS_LEAVES[below] or "log" in B.BLOCKS[below]["tags"]:
+                continue                                    # (never up in a tree's crown or on a stump)
             if here not in (0,) and not (here and B.REPLACEABLE[here]):
                 continue
             if self.s.townreg.building_at(x, z) is not None:
                 continue
             return (x, yy, z)
         return None
+
+    def _stood_on(self, c):
+        """Someone - a person in the world or the player - stands in cell c (no campfire there)."""
+        p = self.s.player.pos
+        if abs(p[0] - (c[0] + 0.5)) < 0.8 and abs(p[2] - (c[2] + 0.5)) < 0.8 and p[1] - 0.1 < c[1] + 1 and p[1] + 1.8 > c[1]:
+            return True
+        return self.s.npcs.occupies(*c)
 
     def _ring_free(self, c):
         w = self.s.world
@@ -1426,29 +1496,36 @@ class Explorers:
 
     # ================================================================== reporting and what comes of it
     def report(self, ex, by_phone=False):
-        """Back home: everything the guild doesn't know yet is told - only now does the town know."""
+        """Back home: everything the guild doesn't know yet is told - only now does the town know.  (What another party of
+        the town brought home first is old news: not told twice.)  Returns what was new to the guild."""
+        g = self._guild(ex["town"])
         left = [d for d in ex["found"] if d["key"] not in ex["reported"]]
+        new = [d for d in left if d["key"] not in g["known"]]
         for d in left:
             self.deliver(ex, d, how="phone" if by_phone else "report")
-        g = self._guild(ex["town"])
         g["trips"] = g.get("trips", 0) + 1
         self.stats["reports"] += 1
         ln = self._npc(ex["leader"])
         if ln is not None:
-            if left:
-                self.s.npcs.say(ln, "We're back - and we found %s." % (left[0]["name"] if len(left) == 1 else "%d things worth the trip" % len(left)))
+            if new:
+                self.s.npcs.say(ln, "We're back - and we found %s." % (new[0]["name"] if len(new) == 1 else "%d things worth the trip" % len(new)))
             else:
                 self.s.npcs.say(ln, "We're back. Nothing new out there this time, but the land's mapped.")
-        return left
+        return new
 
     def deliver(self, ex, disc, how="report"):
-        """A discovery reaches the town: the guild's knowledge, the chronicle, the news - and what follows from it."""
+        """A discovery reaches the town: the guild's knowledge, the chronicle, the news - and what follows from it.  Once:
+        what the guild already knows (another party of the town brought it home first, or telephoned it in) is not told
+        again - not in the chronicle, the news or the guild's reports."""
         if disc["key"] in ex["reported"]:
             return
         ex["reported"].append(disc["key"])
         tid = ex["town"]
         t = self.s.town_by_id.get(tid) or {}
         g = self._guild(tid)
+        if disc["key"] in g["known"]:
+            g["leads"] = [ld for ld in g.get("leads", []) if ld["key"] != disc["key"]]
+            return
         g["known"][disc["key"]] = {"kind": disc["kind"], "name": disc["name"], "x": disc["x"], "z": disc["z"], "y": disc.get("y"),
                                    "t": round(self.s.clock.t, 1), "by": ex["leader"], "how": how, "id": disc.get("id"), "res": disc.get("res")}
         g["leads"] = [ld for ld in g.get("leads", []) if ld["key"] != disc["key"]]
@@ -2031,27 +2108,32 @@ class Explorers:
         pos = ex.get("pos")
         if not pos or math.hypot(pos[0] - p.pos[0], pos[2] - p.pos[2]) > MAT_R:
             return False
+        if time.monotonic() < self._mat_wait.get(ex["id"], 0.0):
+            return False                              # (no ground to stand on there a moment ago: they walk on meanwhile)
         return self.materialize(ex)
 
     def materialize(self, ex):
-        """The expedition comes into the world where it is: its people activated around the leader's spot (with the camp
-        set up if they are camping), each with their share of the packs."""
+        """The expedition comes into the world where it is: its people activated on the ground around the leader's spot
+        (_stand_spot: never up in the trees, in the water or in a building), the camp set up if they are camping, each
+        with their share of the packs.  False - they come in a little later - while the chunk there is not loaded, or
+        when there is no ground to stand on near them (out in a ford: they walk on to the bank)."""
         w = self.s.world
         pos = ex["pos"]
         cx, cz = int(pos[0]) >> 4, int(pos[2]) >> 4
-        missing = 0
         for dx in (-1, 0, 1):
             for dz in (-1, 0, 1):
                 if w.get_chunk(cx + dx, cz + dz) is None:
                     w.request(cx + dx, cz + dz)
-                    missing += 1
         if w.get_chunk(cx, cz) is None:
             return False
         npcs = self.s.npcs
-        y = self._surface(pos[0], pos[2])
-        lead = self._activate_member(ex, ex["leader"], at=[pos[0], y, pos[2]])
+        y_ref = pos[1] if len(pos) > 2 and isinstance(pos[1], (int, float)) else None     # (the route's height: the land's)
+        cell = self._stand_spot(pos[0], pos[2], y_ref) or self._stand_spot(pos[0], pos[2], y_ref, radius=16)
+        lead = self._activate_member(ex, ex["leader"], cell=cell) if cell is not None else None
         if lead is None:
+            self._mat_wait[ex["id"]] = time.monotonic() + MAT_RETRY
             return False
+        self._mat_wait.pop(ex["id"], None)
         for nid in ex["members"]:
             if nid != ex["leader"]:
                 self._activate_member(ex, nid, near=lead.pos)
@@ -2060,11 +2142,14 @@ class Explorers:
         self._hand_out(ex)
         ex["last_pos"] = list(lead.pos)
         ex["pos"] = list(lead.pos)
+        ex["t_last"] = self.s.clock.t
         # back on the route: the next waypoint ahead of where they stand
         self._resync_route(ex)
         if ex["state"] == "camping":
             if ex.get("camp") is None:
                 ex["camp"] = {"pos": list(ex["pos"]), "placed": False, "t": self.s.clock.t}
+            if not ex["camp"].get("placed"):
+                ex["camp"]["pos"] = list(lead.pos)      # (made where the leader stands: on the ground, not where the map says)
             self.place_camp(ex)
         for nid in ex["members"]:
             n = npcs.active.get(nid)
@@ -2073,7 +2158,10 @@ class Explorers:
         self._log(ex, "came into the world near the player")
         return True
 
-    def _activate_member(self, ex, nid, at=None, near=None):
+    def _activate_member(self, ex, nid, cell=None, near=None):
+        """Bring one of the expedition's people into the world: in `cell` (the leader's place on the ground), else on the
+        ground beside `near` (the leader) - never up a tree beside them, inside someone or in a building.  None if they
+        cannot come (held, in the player's party or canister) or there is nowhere to stand yet."""
         npcs = self.s.npcs
         n = npcs.active.get(nid)
         if n is not None:
@@ -2081,16 +2169,17 @@ class Explorers:
         sm = self._sm(nid)
         if sm is None or not sm.get("alive") or sm.get("state") == "capsule" or sm.get("pinned") or sm.get("party"):
             return None                                 # (never out of the player's canister, off a chain, or from the party)
-        if at is None:
+        if cell is None:
             k = ex["members"].index(nid) if nid in ex["members"] else 1
             ang = k * 2.2
             base = near or ex["pos"]
-            at = [base[0] + math.cos(ang) * 1.6, base[1], base[2] + math.sin(ang) * 1.6]
-        x, z = at[0], at[2]
-        top = self.s.world.surface_y(int(math.floor(x)), int(math.floor(z)))
-        y = (top + 1) if top is not None and 0 < top < 250 else at[1]
+            y_ref = base[1] if len(base) > 2 and isinstance(base[1], (int, float)) else None
+            cell = self._stand_spot(base[0] + math.cos(ang) * 1.6, base[2] + math.sin(ang) * 1.6, y_ref, radius=4) or \
+                self._stand_spot(base[0], base[2], y_ref, radius=6)
+            if cell is None:
+                return None
         sm["pos_valid"] = False
-        n = npcs.activate(nid, at=[x, y, z])
+        n = npcs.activate(nid, at=[cell[0] + 0.5, cell[1], cell[2] + 0.5], ground=True)
         if n is None:
             return None
         n.d["exp"] = ex["id"]
@@ -2159,21 +2248,29 @@ class Explorers:
         self._log(ex, "went on out of sight")
 
     def _resync_route(self, ex):
-        """The next waypoint is the first one ahead of where they actually are."""
+        """The next waypoint is the first one ahead of where they actually are: the end of the leg of the route they are
+        nearest to - never the waypoint nearest to them when that is one they have passed, which sent them back the way
+        they came as they came into the world (into the one walking behind them) - or the one after it if they are all
+        but there."""
         pts = (ex.get("route") or {}).get("pts") or []
-        if not pts:
+        if len(pts) < 2:
             return
         pos = ex["pos"]
         best = None
         for i in range(max(1, ex.get("ri", 1) - 2), len(pts)):
-            d = math.hypot(pts[i][0] - pos[0], pts[i][2] - pos[2])
-            if best is None or d < best[0]:
+            ax, az = pts[i - 1][0], pts[i - 1][2]
+            vx, vz = pts[i][0] - ax, pts[i][2] - az
+            l2 = vx * vx + vz * vz
+            f = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((pos[0] - ax) * vx + (pos[2] - az) * vz) / l2))
+            d = math.hypot(ax + vx * f - pos[0], az + vz * f - pos[2])
+            if best is None or d < best[0] - 1e-6:
                 best = (d, i)
-        if best is not None:
-            i = best[1]
-            if i + 1 < len(pts) and best[0] < 6.0:
-                i += 1
-            ex["ri"] = max(1, i)
+        if best is None:
+            return
+        i = best[1]
+        if i + 1 < len(pts) and math.hypot(pts[i][0] - pos[0], pts[i][2] - pos[2]) < 6.0:
+            i += 1
+        ex["ri"] = max(1, i)
 
     def _drop_member(self, ex, nid, why):
         if nid in ex["members"]:
@@ -2246,6 +2343,7 @@ class Explorers:
             del g["history"][:-30]
         g["last_trip_t"] = now
         self.exps.pop(ex["id"], None)
+        self._mat_wait.pop(ex["id"], None)
 
     # ================================================================== everyone's eyes on the land (active people)
     def _look_over_land(self):
@@ -2258,9 +2356,10 @@ class Explorers:
         for _ in range(min(len(act), 6)):
             self.land_cursor = (self.land_cursor + 1) % len(act)
             n = act[self.land_cursor]
-            if now < getattr(n, "next_land", 0.0) or not n.alive:
-                continue
-            n.next_land = now + 9.0 + (hash64(n.id) % 50) / 10.0
+            nxt = getattr(n, "next_land", 0.0)
+            if (now < nxt and nxt - now <= LOOK_GAP[1]) or not n.alive:
+                continue                          # (a gate farther off than a look ever waits: the clock went back - look now)
+            n.next_land = now + LOOK_GAP[0] + (hash64(n.id) % 50) / 10.0
             k += 1
             if n.d.get("calling") != "explorer" and self.is_explorer(n.id):
                 n.d["calling"] = "explorer"         # (taken up after genesis, in an older world: on their record now)

@@ -15,6 +15,21 @@ if a person can stand (headroom >= 1.8) or duck (>= 1.45) there, else None:
 Results are cached per chunk in `world.nav_cache` and invalidated precisely when blocks change
 (`World.nav_invalidate_block`).
 
+`nearest_standable(world, x, y, z, radius)` is the nearest cell to stand in (three blocks up or down at most). A tree's
+crown is standable - leaves are full blocks - and the top of a column (`World.surface_y`) is often one, so where people
+are set down or sent out in the wild the ground itself is asked for:
+
+* `on_ground(world, x, y, z)` - what the feet stand on: 2 the land or a road, 1 something built, 0 not the ground at
+  all (the leaves or trunk of a tree, a cactus, a pole, water, lava; snow on a crown is still the crown).
+  `nearest_standable(..., ground=True)`, `NPCManager.activate(..., ground=True)` and `teleport_near(..., ground=True)`
+  pass over cells that are 0.
+* `nearest_ground(world, x, z, y_ref, radius, free)` - the nearest place to stand on the ground about a column, looking
+  down through the trees: on the ground, nothing built or water overhead (`open_above`), a way to walk off
+  (`walks_off`: not a pit or a pillar top), built floors only when nothing better is near, the height `y_ref` (a
+  route's, the map's) choosing between a ledge and the ground under it; ring by ring, stopping once no farther ring can
+  do better (well under a millisecond; a few over open water at radius 16). Expeditions coming into the world and their
+  waypoints use it (explorers.md).
+
 ## Moves (`PathSearch`)
 
 From a cell to its 8 neighbours at the same level, one up, or one to three down:
@@ -32,7 +47,9 @@ and down their column, one cell past the top. From a ladder node the next move m
 (they climb over: the side of a roof's stairs too), a level step, or a step down - never a drop: nobody lets go
 of a ladder above the ground. From somewhere to stand, anyone may take hold of scaffolding or a ladder beside them,
 level with their feet or a step down, at any height of the column (`scaffold_at`: off a roof onto a column - its top or
-a section part-way up; never a vine), so a roof reached from a column is never a dead end. The cost function applies to
+a section part-way up; never a vine), so a roof reached from a column is never a dead end. A ladder is got on and off
+only from its open side or along it, never across its back (`ladder_back`, `enterable`): its panel faces one way and
+stands in the way of a body crossing it - at its foot too, where the search never steps off it through the panel. The cost function applies to
 ladder moves too: `NPCManager.path_cost` keeps everyone who is not at work on a site (no `n.d["bld"]`) off scaffolding
 above where they stand - they may climb down it, never up - and keeps a builder out of the places inside their building
 that the rest of it will close over (`closed_over`, unless they are in one already: then any way out will do; see
@@ -107,5 +124,6 @@ seats, wardrobes, stoves, taps...). They are kept true to the world, live:
 When you add a furniture kind that NPCs should use, add it to both tables in `sim/towns.py`.
 
 From a roof or a floor, the path search steps sideways onto a scaffolding section at any height of its column (and climbs
-down), never onto a ladder that way: a ladder's panel faces one way and a body coming across onto a ladder's back can't take
-hold (the Mover gets on a ladder from its open side); a ladder whose top is level with the floor is walked onto as before.
+down), and onto a ladder's rung from its open side or along it - never across its back: a ladder's panel faces one way and
+a body coming across onto its back can't take hold, nor step off it that way at its foot (the panel is in the way, the Mover
+would be stuck); a ladder whose top is level with the floor is walked onto as before.

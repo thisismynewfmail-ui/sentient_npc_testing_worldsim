@@ -43,17 +43,22 @@ export function collides(world, x, y, z, w = W_HALF, h = STAND_H) {
 export function moveEntity(world, pos, vel, dt, w = W_HALF, h = STAND_H, step = STEP, gravity = true, gmul = 1) {
   let [x, y, z] = pos;
   let [vx, vy, vz] = vel;
+  const vy0 = vy;
   if (gravity) { vy -= GRAV * gmul * dt; vy = Math.max(vy, -40); }
   let onGround = false, hitWall = false;
-  let dy = vy * dt;
+  // the mean of the velocities over the step: exact under constant gravity, so a jump rises just as high at any frame
+  // rate (the plain Euler step v * dt lost a tenth of a block at 30 fps and a quarter at 10, too little to jump a
+  // block onto the one placed under you)
+  const want = (gravity ? (vy0 + vy) * 0.5 : vy) * dt;
+  let dy = want;
   if (dy !== 0) {
     const boxes = overlaps(world, x - w, Math.min(y, y + dy), z - w, x + w, Math.max(y + h, y + h + dy), z + w);
     if (dy < 0) {
       for (const b of boxes) if (b[4] <= y + 1e-6 && b[4] > y + dy) dy = Math.max(dy, b[4] - y);
-      if (dy > vy * dt) { onGround = true; vy = 0; }
+      if (dy > want) { onGround = true; vy = 0; }
     } else {
       for (const b of boxes) if (b[1] >= y + h - 1e-6 && b[1] < y + h + dy) dy = Math.min(dy, b[1] - (y + h));
-      if (dy < vy * dt) vy = 0;
+      if (dy < want) vy = 0;
     }
     y += dy;
   }

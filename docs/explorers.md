@@ -73,19 +73,31 @@ enough for the local planner.
 * Nobody near (`_advance_bg`): along the route at the speed the land allows (`WALK` x `LandMap.speed_at`, the slowest
   member's pace), camping at night, eating and drinking from the packs (needs in the index), filling flasks at
   streams, turning back when supplies run out, looking over the land from the map every `SURVEY_EVERY` blocks.
-* Near the player (`materialize`, within `MAT_R`): the members are activated where the expedition is, the packs shared
-  into their pockets (items tagged `xp`), the camp set up if they are camping; they walk the route (`journey.Trek`: the
-  leader waypoint to waypoint with the local planner, asking for the chunks ahead - `request_ahead` - and replanning
-  when blocked; the others follow), build a cairn every `CAIRN_EVERY` blocks, place a real campfire and bedrolls at
-  dusk (`place_camp`) and sleep there (`CampOut`: kneeling two steps from the fire, sleeping on the half of the bedroll
-  nearer to it - inside its light, which the things of the night keep away from in `sim/creatures.py`, as
-  `perception.light_at` measures it: lights an even number of steps away), pack up at dawn (`break_camp`; blocks in
-  unloaded chunks are cleared when they load). When the leader goes out of the world the expedition goes back to the abstract journey, and what
-  they carried returns to the packs (`_dematerialize`).
+* Near the player (`materialize`, within `MAT_R`; also when fast travel in creative mode takes the player to them):
+  the members are activated where the expedition is, each once, on the ground itself (`_stand_spot` ->
+  `nav.nearest_ground`: the nearest place with the land or a road underfoot - never the leaves or the trunk of a tree,
+  water or lava, whatever the top of the column is - nothing built overhead, outside every building, not a pit, nobody
+  else there; level with the height the route gives, searched ring by ring out to 8 blocks, then 16; with no ground
+  that near - out in a ford - they come in a moment later, `MAT_RETRY`, as they walk on; `NPCManager.activate(...,
+  ground=True)` never moves them off it onto leaves). The packs are shared into their pockets (items tagged `xp`), the
+  camp set up if they are camping (where the leader stands, never on leaves or a log, the fire never where someone
+  stands), and the next waypoint is the end of the leg of the route they stand on (`_resync_route`: never one behind
+  them); they walk the route (`journey.Trek`: the leader waypoint to waypoint with the local planner - each waypoint's
+  target on the ground, `journey._cell` - asking for the chunks ahead - `request_ahead` - and replanning when blocked;
+  the others follow, and catch up out of sight on the ground beside the leader), build a cairn every `CAIRN_EVERY`
+  blocks, place a real campfire and bedrolls at dusk (`place_camp`) and sleep there (`CampOut`: kneeling two steps
+  from the fire, sleeping on the half of the bedroll nearer to it - inside its light, which the things of the night
+  keep away from in `sim/creatures.py`, as `perception.light_at` measures it: lights an even number of steps away;
+  never in a building beside a camp at a town's edge), pack up at dawn (`break_camp`; blocks in unloaded chunks are
+  cleared when they load). When the leader goes out of the world the expedition goes back to the abstract journey, and
+  what they carried returns to the packs (`_dematerialize`).
 * Discoveries (`survey_from`, `note`, `add_discovery`; active members' own eyes too): ancient sites, other peoples'
-  towns, hidden towns, resource regions. Whoever carries a pocket telephone (town tech >= `PHONE_TECH`) calls home at
-  once (`call_home`); otherwise the town learns only on their return (`report`).
-* `deliver()` - knowledge reaching the town: the guild's `known`, the chronicle (`hist.log`), the news
+  towns, hidden towns, resource regions - and a high peak reached (a lead after a peak an explorer saw: `_goal_done`
+  makes it a discovery of kind `landmark`, so the guild knows it on their return and stops going after it). Whoever
+  carries a pocket telephone (town tech >= `PHONE_TECH`) calls home at once (`call_home`); otherwise the town learns
+  only on their return (`report`).
+* `deliver()` - knowledge reaching the town, once: what the guild already knows (another party of the town brought it
+  home first) is not told again. The guild's `known`, the chronicle (`hist.log`), the news
   (`director.post`), `Session.discover_town` for a hidden town, and follow-ups: `work_order` (town state
   `work_orders`; `_work_parties` sends the town's miners, lumberjacks, farmers out to work the site), `plan_road`
   (town state `road_plans`, built by the town's builders over time, laid as path blocks in loaded chunks and replayed
@@ -96,6 +108,10 @@ enough for the local planner.
   `outing`); work parties are kind `work`.
 * The trail field: 16-block cells, `deposit` as expeditions pass, half-life `TRAIL_HALF` (six game days); routes to
   known places follow it, surveys avoid it.
+* The clock turned back (the `/time` command, the admin bar's hour): `_sync_clock` notices and `_clock_set_back` moves
+  every time stamp back with it - the expeditions', the guilds' plans, the trail, raids, the work orders' next parties,
+  the cells walkers found blocked (`LandMap.blocked`) and each person's next look over the land (`next_land`; a look
+  waiting longer than `LOOK_GAP` allows is taken at once, whatever moved the clock).
 
 ## Debug and HTTP
 
@@ -117,6 +133,11 @@ pending raids. Records: `calling`, `exp` (while out); the index keeps `exp` and 
 live in the town state (`towns/<tid>.json`). Everything has defaults: older worlds load with no expeditions and take
 the calling up from the index (people already called keep it); a damaged `explorers.json` is set aside the same way
 rather than failing the load.
+
+An expedition saved while its people were in the world comes back out of it (`restore` -> `_packs_back`): what they
+carried of the packs goes from their records back into its supplies, and its journey takes up from the hour of the save
+(`t_last`, kept current while they walk in the world) - so far from the player it eats from its packs, near the player it
+comes into the world again and shares them out once more.
 
 ## How to extend it
 

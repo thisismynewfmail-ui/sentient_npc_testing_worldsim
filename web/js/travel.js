@@ -81,7 +81,8 @@ export class TravelOverlay {
     this.doingEl = h('div', { class: 'doing' }, 'Setting off');
     this.titleEl = h('div', { class: 'ttl' }, (m.from ? m.from + '  →  ' : '') + m.to);
     const bits = [m.label, m.pace, m.nights ? (m.nights === 1 ? 'one night camping' : m.nights + ' nights camping') : null].filter(Boolean);
-    this.subEl = h('div', { class: 'sub' }, bits.join('  ·  ') + '  —  you arrive ' + (m.arrive || ''));
+    this.subEl = h('div', { class: 'sub' }, m.instant ? 'At once (creative mode): no time passes on the way'
+      : bits.join('  ·  ') + '  —  you arrive ' + (m.arrive || ''));
     const withYou = [...(m.party || []), ...(m.pets || [])];
     const lines = [];
     if (withYou.length) lines.push('With you: ' + withYou.join(', '));

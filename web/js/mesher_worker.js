@@ -4,7 +4,7 @@
 // Vertices also carry the biome look of their spot (grass, foliage and water tints blended across biome borders,
 // how strongly the seasons shift them, how snow lies there) and whether the sky reaches them (no snow, wetness or
 // rain look under a roof); and each chunk reports what in it gives off ambient particles or glows (emitters).
-import { T, setup, collisionBoxes, visualBoxes, DIRS } from './shapes.js';
+import { T, setup, collisionBoxes, visualBoxes, DIRS, signParts } from './shapes.js';
 import { packBiomes, BIOME_STRIDE } from './biomes.js';
 import { EK } from './emitters.js';
 
@@ -221,6 +221,7 @@ function meshChunk(m) {
   const bOpaque = new Builder(), bCut = new Builder(), bBlend = new Builder();
   const pick = (id) => (T.pass[id] === 3 || T.liquid[id]) ? bBlend : T.pass[id] === 2 ? bCut : bOpaque;
   const tiles = m.tiles || {};
+  const signs = m.signs || {};       // chunk index -> [lettering layer (-1: none yet), style, board layer (-1: its own)] (signs.js)
 
   const lightAt = (x, y, z) => {
     if (y >= H) return [15, 0];
@@ -353,6 +354,8 @@ function meshChunk(m) {
         if (top) list.push([5 / 16, 0.32, 5 / 16, 11 / 16, 1.0, 11 / 16, { layer: FACES[id * 6 + 1], front: true }]);
         else if (getId(x, y - 1, z) !== id) list.push([6 / 16, 0, 6 / 16, 10 / 16, 0.1, 10 / 16]);
         boxes(id, mt, x, y, z, lx, lz, list);
+      } else if (sh === 'sign') {
+        signBlock(id, mt, x, y, z, lx, lz);
       } else if (sh === 'gate' && (mt & 4)) {
         const ax = mt & 1;
         boxes(id, mt, x, y, z, lx, lz, ax ? [[6 / 16, 0, 0, 10 / 16, 1.5, 2 / 16], [6 / 16, 0, 14 / 16, 10 / 16, 1.5, 1]]
@@ -478,6 +481,20 @@ function meshChunk(m) {
           uvs.push(uvFor(f, px - Math.floor(px === 1 ? 0 : px), py > 1 ? py - 1 : py, pz).map((v) => Math.max(0, Math.min(16, Math.round(v)))));
           lights.push(li);
         }
+        if (ov && ov.sign) {
+          // a sign with lettering: the board's material (its own, or a stone tablet) in the style's paint (flag 12); the
+          // faces that carry the lettering (flag 11) hold its layer of the lettering atlas in the tint's red and green, and
+          // corner by corner where in the lettering they are (blue bit 0: right, bit 1: bottom - uvFor runs u to the
+          // reader's right and v down on every face) with the style above those bits
+          const s = ov.sign, st = s[1] << 2, lay = s[2] >= 0 ? s[2] : faceLayer(id, mt, f);
+          if (s[0] >= 0 && ov.text.includes(f)) {
+            let u0 = 99, v0 = 99;
+            for (const q of uvs) { if (q[0] < u0) u0 = q[0]; if (q[1] < v0) v0 = q[1]; }
+            const tints = uvs.map((q) => [s[0] & 255, s[0] >> 8, st | (q[0] > u0 ? 1 : 0) | (q[1] > v0 ? 2 : 0)]);
+            b.quad(cs, uvs, d.n[0], d.n[1], d.n[2], lay, tints, 11, lights, false, 0);
+          } else b.quad(cs, uvs, d.n[0], d.n[1], d.n[2], lay, [0, 0, st], 12, lights, false, 0);
+          continue;
+        }
         let layer = faceLayer(id, mt, f);
         if (isDoor && (mt & 16)) layer = FACES[id * 6 + 1] !== FACES[id * 6 + 2] ? FACES[id * 6 + 1] : layer;
         if (isDoor && f <= 1) layer = FACES[id * 6 + 2];
@@ -494,6 +511,15 @@ function meshChunk(m) {
           seasonFor(LK, colO, fl, id));
       }
     }
+  }
+
+  // a sign: its board and its post or cords (shapes.js signParts); one with lettering has an entry in m.signs - only the
+  // board carries the lettering, the post and cords take the style's paint
+  function signBlock(id, mt, x, y, z, lx, lz) {
+    const sp = signParts(mt);
+    const s = signs[String(((lx << 4) | lz) * H + y)];
+    boxes(id, mt, x, y, z, lx, lz, [sp.board.concat([s ? { sign: s, text: sp.text } : null]),
+      ...sp.parts.map((bx) => bx.concat([s ? { sign: s, text: [] } : null]))]);
   }
 
   function wallTorch(id, mt, x, y, z, lx, lz) {

@@ -47,6 +47,30 @@ don't dither:
 
 `tests/test_npc_awareness.py` counts quick A-B-A switches over a town-hour; keep it low when adding behaviours.
 
+### A dangerous animal about: the alarm, shelter, the fight
+
+A dangerous animal in view (`Creature.hostile`: a rad hound, a night stalker, a raider, a wolf hunting a person) is
+feared by how near it is and how brave the person is (`appraise_sight`, which `approach`es a level rather than piling
+fear up). A rat or a scorpion on its own is vermin - shooed off with a boot (`is_vermin`) - but three or more running
+together are a pack (`_perceive` marks them `pack`) and count as a danger like any other.
+
+* **The alarm.** Whoever sees one within 20 blocks (30 when it is coming for someone, or is a raider) cries out
+  ("Rad hounds! Get inside!", `NPCManager.raise_alarm`, a noise of kind `alarm`, once in 20 s per person). Everyone
+  who hears it learns where it was (`lkp`), takes fright and reconsiders at once (`_heard_alarm`); a raid rings the
+  town's bell (`town_alarm`): everyone in the town knows, for as long as the raid lasts. `beast_near(n)` is the
+  nearest danger a person knows of - seen, or cried out about.
+* **The weak get indoors** (`actions.Shelter`): home if it is near, else work, else the nearest shop, hall or temple
+  (`shelter_spot`, never past the beast), to a spot a few steps in from the door so the door shuts behind them
+  (`shut_doors` makes sure, and again if someone leaves it open); they bind their bites in there and stay in until
+  nobody has seen it or cried out for a while. Those indoors already stay in (`Shelter(stay=True)`: no stepping out to
+  the well while the raid lasts). Bitten in the street, they make for the door (`_feel`: pain from an animal) rather
+  than run off anywhere; `Flee` is what is left when there is no door near (or out in the wild).
+* **Guards, soldiers, hunters and the brave** (courage above 0.7, with a weapon if they have one; above 0.85 even
+  without) go for it (`Fight`, which draws their weapon); guards who only heard the alarm or the bell go to where it
+  was (`Investigate`). A fighter who loses heart (fear past courage) gets indoors with the rest.
+* Sleepers sleep on behind their doors: nothing bites through a wall, a closed door or a window
+  (`WildMind._reach_clear`), and wild animals keep out of towns (wildlife.md).
+
 When an action ends, `Brain.finish(ctx, ok=...)` tells the habit network how it went and calls
 `ctx.on_action_end(npc, action, ok)` so the map of places learns from it (see memory.md).
 
@@ -146,7 +170,10 @@ properly dressed" (about 0.5) or "practically naked" (0.7) - an undershirt over 
 Onlookers react through `appraise_exposed` (surprise, embarrassment, disgust or anger by persona, worry from
 the kind, a laugh from the cheeky; `ReactTo`, `OfferClothes`, a report from sticklers), and the underdressed
 look for clothes anywhere they know of (`clothes_source`: lying about, a friend right there, a clothier, home)
-- a clothier sells them what actually covers them, a top and trousers in one visit if need be.
+- a clothier sells them what actually covers them, a top and trousers in one visit if need be. Whatever the way
+(lent, found, carried, bought), only clothes right for them go on: their sex and their age (`clothing.wearable`, the
+shop's rule - no grown-up or flirtatious clothes on a child), and `pocket_clothes`, `cover_up`, `clothes_source`
+and `spare_garment` all use that one test (`NPCManager._fits_on`), so `PutOn` never starts with nothing it may put on.
 
 ## Hiding, getting dressed, and ignoring the player
 
@@ -159,8 +186,36 @@ look for clothes anywhere they know of (`clothes_source`: lying about, a friend 
   feeling has passed, or when a body need outweighs it (`Hide.pressing`: the brain doesn't start hiding just
   before the point where hiding gives up, so the two can't alternate). Body needs also lower the hide score
   gradually, so a freezing person warms up first.
-* `cover_up` / `change_outfit` only tell clients about a look when the outfit really changed - every
-  `npc_look` rebuilds the model in the browser (a stream of identical ones made people shake in place).
+* `cover_up` / `change_outfit` / `outgrow` tell clients about a look whenever, and only when, the outfit really
+  changed (every kind of change: work, everyday, nightwear, the winter layer) - `app_v` goes up, which is what makes
+  the browser fetch the look again, and every `npc_look` rebuilds the model there (a stream of identical ones made
+  people shake in place).
+* Dressing never loses or doubles a garment. The wardrobe keeps a person's own clothes (its sets: work, casual,
+  sleep, extra - `_own_seeds`, by garment seed); anything else they have (given, bought, found) is carried: worn,
+  or in their pockets. `_put_on` dresses them in a set: what they had on that is not their own goes into their
+  pockets (at their feet if those are full - `_stow`), and a garment of the set they were carrying comes out of the
+  pockets as it goes on. A garment handed to someone (`spare_garment`, `give_clothes`, to a person or the player)
+  leaves the giver's wardrobe for good (`_drop_from_wardrobe`), so it is never put on or handed over again; a
+  receiver with full pockets puts it straight on. Their own clothes taken off them go back to the wardrobe when they
+  tidy their pockets (`put_in_storage`).
+* Bed and morning: everyone going to bed for the night - in the dark, or once their own bedtime has come
+  (`nightwear_time`) - changes into their nightwear (`Sleep.on_arrive` -> `change_outfit("sleep")`; the day clothes
+  are put away in `wardrobe["_day"]`, given or found ones into their pockets); a nap by day is taken in day clothes,
+  and a nap that runs on into the night changes then (`Sleep.perform` looks every 5 s). Getting up when it is a time
+  to be dressed - their own day, or the morning before their hour with the sun already up (`dress_time`) - they go
+  straight back into the day's clothes (`Sleep.perform` ends with `get_dressed`: work clothes in working hours, else
+  everyday ones); up in the dark of their night, they stay as they are. The two rules never both say "change" while
+  someone dozes in and out of bed, so nightwear never flickers on and off. Anyone up and about in nightwear by day
+  anyway (woken in the night, back from a reload) gets a `ChangeClothes` that comes before ordinary errands
+  (`outfit_mismatch`); in a home with no wardrobe they change by the bed (`ChangeClothes(spot=...)`, from `dress_spot`).
+* The winter layer (`wardrobe["extra"]`) goes on only where it fits the kit rules (`clothing.layer_fits`: never a
+  puffer or a cap over a kimono) - both in `outfit_mismatch` and in `change_outfit("warm")`, so nobody keeps walking
+  to the wardrobe for a layer they will not put on.
+* Babies: a newborn wears their people's baby clothes (`clothing.newborn_outfit`: a little top, something over the
+  legs and an under layer - decent by `modesty_state`), and at `clothing.BABY_AGE` grows into a small child's
+  wardrobe of their people (`NPCManager.outgrow`: on activation, every 5 s of their life, and when the admin panel
+  sets an age; also school clothes on someone past their age). What they had on of the old clothes stays with the
+  old wardrobe; anything else stays on if it still goes, or goes into their pockets.
 * Underdressed and minding it (`exposed` in `Brain.candidates`: exposure above 0.25 and modesty above 0.25),
   people keep away from others even when nobody happens to be looking: no chats, no looking for company or
   calling out, no visits, outings, trips or investigating noises.
