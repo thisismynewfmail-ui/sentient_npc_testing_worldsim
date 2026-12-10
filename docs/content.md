@@ -62,15 +62,35 @@ R("honey_cake", "honey_cake", {"flour": 2, "honey": 1}, station="bakery_oven", t
   jackets `jacket`, `coat`, `cloak`, `apron`, `tabard`; feet `shoes`, `boots`, `sandals`, `socks`; hats
   `hat` with a `style`; face `glasses`, `goggles`, `monocle`, `eyepatch`, `scarf`. Options such as
   `sleeve`, `neck`, `length`, `fit`, `mat: "leather" | "metal"`, `buttons`, `hood`, `apron` are read by the
-  painter; unknown options are ignored.
+  painter; unknown options are ignored. Generation 2 added `sleeve: "wide"` (hanging kimono sleeves), `neck:
+  "cross" | "sailor" | "stand"`, `obi: "bow" | "taiko" | "band"`, `lower: "hakama"` with `lower_col`, `trim: "gold"
+  | "teal" | "silver" | "neon"`, `sash`, `stole`, `rune`, `clasp`, `crest`, `ties`, `badge`; trousers `cargo`,
+  `gathered`, `wraps`; skirts `hakama`; socks and boots `tabi`; sandals `style: "geta" | "zori"`; shoes `chunky`;
+  jackets `style: "bomber" | "puffer" | "patrol"`, `quilted`, `collar_band`, `crest: "back"`, `emblem`, `pockets`,
+  `sleeveless`, `sleeve: "wide"`; aprons `waist`; tabards `layered`, `emblem: "rune"`; cloaks `hood`; the kind
+  `sash`; face `mask` and glasses `tint`; hats `bucket`, `eboshi`, `headband`, `kanzashi`, `peaked`, `diadem` and
+  `gem` / `crest` on circlets and helmets; patterns `scale`, `quilt`, `sashiko`.
 * `ctx="sleep"` (or `"beach"`) keeps a garment out of everyday outfits; nightwear comes from `nightwear_set`.
+* Outfit rules (used by the generation-2 peoples' clothes): `kit` groups garments that go together (+1 per garment
+  of the same kit already chosen, -1.5 per garment of another kit); `needs="wafuku"` allows a garment only over a
+  garment of that kit (tabi, geta, zori, hakama); `sole=True` makes the rest of the outfit's socks, shoes, hat and
+  jacket come from the garment's own kit (a kimono takes zori and a haori, never sneakers); `uniform=True` keeps a
+  trade's garment (shrine vestments, a warden's scale coat) to that trade at work; `season="summer"` prefers it in
+  that season (a yukata).
+* Dress codes per people: `CULTURE_DRESS` in `clothing.py`. A people with `own` keeps to its own dress both ways
+  (nobody else wears what is made only for them; they never wear another people's); `avoid` lists shared garments
+  they still never wear, `basics` (the Elder Remnant) the only shared ones they do; `face`, `hat`, `jacket`,
+  `work_hats` and `work_jackets` add drive to wear those layers. Older peoples have no entry and are unchanged.
+  `tests/test_culture_clothing.py` keeps a fingerprint of the older peoples' outfits (re-record it with `record`
+  only when their clothes change on purpose) and checks every profession gets complete work clothes.
 * Modesty (`modesty_state`) weighs what a public place expects covered; a region covered only by underwear
   (an inner bottom, or a chest-only inner top such as a bra or wrap) counts as mostly bare
   (`UNDERWEAR_BARE`). Inner tops that cover chest, belly and back (undershirts, camisoles) count as dressed.
 * Age rules: anything grown-up goes in `ADULT_ONLY`; children only get the inner tops in `CHILD_INNER_TOPS`.
   Keep everything non-explicit.
 * Check the result with a gallery render (testing.md) - garments are painted onto the 64x64-style skin plus
-  3D pieces (skirts, hoods, brims, capes).
+  3D pieces (skirts, hoods, brims, capes, hanging sleeves, obi knots): `node tools/outfit_shots.mjs --outfits
+  set.json` renders chosen outfits, `--culture neo --kind work --prof barista` generated people.
 
 ## Buildings - `sentient/build/`
 

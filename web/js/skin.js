@@ -75,6 +75,14 @@ const noise = (x, y, s) => hash3(x, y, s | 0, 91);
 const DIRT = [92, 70, 44];
 const WHITE = [246, 244, 238];
 const BLACK = [24, 22, 24];
+// trims and inlays of the generation-2 garments: gold braid on the Remnant's robes, teal, silver, a neon edge
+const TRIM = { gold: [214, 176, 72], teal: [52, 150, 150], silver: [196, 202, 212], neon: [70, 232, 240] };
+const JADE = [62, 150, 112];
+const RUNE = [132, 212, 248];
+const trimCol = (t) => (t ? TRIM[t] || TRIM.gold : null);
+// a rune of the lost age, 5 x 5 texels (on vestments, tabards, a diadem)
+const GLYPH = ['..X..', 'X.X.X', '.XXX.', 'X.X.X', '..X..'];
+const glyphAt = (x, y) => y >= 0 && y < 5 && x >= 0 && x < 5 && GLYPH[y][x] === 'X';
 
 // iterate the side strip of a part (right | front | left | back) between rows r0..r1 (skin pixels from the
 // part's top); fn(c) gets { x, y (atlas texels), sx, sy (surface texels: strip column, row), face, fx, fy, fw }
@@ -145,6 +153,15 @@ function clothPainter(inst, opts = {}) {
       }
       case 'knit': col = (sy % 2) ? shade(base, 0.9) : base; if (sx % 3 === 0) col = shade(col, 0.94); break;
       case 'woven': col = (sx + sy) % 2 ? shade(base, 0.9) : base; if (sy % 6 === 0) col = mix(col, c2, 0.4); break;
+      case 'scale': {
+        // overlapping scales in staggered rows: a dark lower edge, a lit crown
+        const r = sy % 4, x = (sx + (Math.floor(sy / 4) % 2) * 2) % 4;
+        if (r === 3 || (r === 2 && (x === 0 || x === 3))) col = shade(base, 0.7);
+        else if (r === 0 && (x === 1 || x === 2)) col = lighten(base, 0.16);
+        break;
+      }
+      case 'quilt': if ((sx + sy) % 6 === 0 || (sx - sy + 600) % 6 === 0) col = shade(base, 0.8); else if ((sx + sy) % 6 === 3) col = lighten(base, 0.05); break;
+      case 'sashiko': if ((sy % 4 === 0 && sx % 4 < 2) || (sx % 4 === 2 && sy % 4 === 2)) col = mix(base, [236, 232, 220], 0.75); break;
       case 'print': break;
       default: break;
     }
@@ -311,7 +328,9 @@ export function hairSpec(app) {
 
 // rows (skin pixels from the top of the head) each hat covers on the sides and back
 const HAT_COVER = { straw: 2, wide: 2, boater: 2, cap: 2.5, baseball: 3, top: 1.5, beanie: 3.5, fur: 3.5, toque: 2, helmet: 4, hardhat: 3,
-  hood: 8, scarf: 6, circlet: 0, animal_hood: 8 };
+  hood: 8, scarf: 6, circlet: 0, animal_hood: 8, bucket: 3, eboshi: 1.5, headband: 0, kanzashi: 0, peaked: 2.5, diadem: 0 };
+// hat styles that sit on or in the hair without hiding a bun or a top knot
+const HAT_LIGHT = ['circlet', 'diadem', 'headband', 'kanzashi'];
 
 function hairPainter(ctx) {
   const hc = hexToRgb(ctx.app.hair || '#3a2a1a');
@@ -432,6 +451,7 @@ function hairOver(ctx) {
     const fr = boxFaces(head.over, 8, 8, 8);
     const rows0 = fh === 'full_beard' ? 11 : 12;
     for (const nm of ['front', 'right', 'left']) {
+      if (nm === 'front' && ctx.masked) continue;                 // under a face mask
       const r = fr[nm];
       for (let y = rows0; y < 16; y++) for (let x = 0; x < r[2] * U; x++) {
         if (nm === 'front' && ((y < 13 && x > 4 && x < 11) || (y <= 14 && x >= 6 && x <= 9))) continue;      // the mouth stays clear
@@ -539,6 +559,8 @@ function hosiery(ctx, inst) {
       let col = cp(c);
       if (!col) return;
       if (s.kind === 'wraps' && c.sy % 3 === 0) col = shade(col, 0.82);
+      // tabi: the big toe in a pocket of its own (on the inner side of each foot)
+      if (s.tabi && c.face === 'front' && c.sy >= 21 && c.fx === (leg === 'rleg' ? c.fw - 3 : 2)) col = shade(col, 0.68);
       if (s.stripe && c.sy >= top * U + 1 && c.sy < top * U + 3) col = cp.c2;
       if (s.band && c.sy < top * U + 3) col = shade(col, 0.72);              // the elastic band at the top
       if (c.sy === Math.round(top * U)) col = s.sheer ? shade(col, 0.8) : shade(col, 0.88);
@@ -561,8 +583,14 @@ function outerBottom(ctx, inst) {
   const body = L.body;
   if (kind === 'skirt') {
     const cp = clothPainter(inst, { spanX: 24, spanY: 8 });
-    band(body, 'over', 8, 12, (c) => { const col = cp(c); if (col) P.set(c.x, c.y, c.sy < 17 ? shade(col, 0.88) : col); });
-    skirtPiece(ctx, inst, { len: SKIRT_LEN[s.length] ?? 1.0, fit: s.fit || 'regular', from: 'hips' });
+    // hakama are tied high over the waist, the cords wrapped round twice and crossed at the front
+    const top = s.hakama ? 6.5 : 8;
+    band(body, 'over', top, 12, (c) => {
+      const col = cp(c); if (!col) return;
+      const tie = s.hakama ? himo(c, cp.base) : null;
+      P.set(c.x, c.y, tie || (c.sy < (s.hakama ? 15 : 17) ? shade(col, 0.88) : col));
+    });
+    skirtPiece(ctx, inst, { len: SKIRT_LEN[s.length] ?? 1.0, fit: s.fit || 'regular', from: s.hakama ? 'waist' : 'hips', trim: trimCol(s.trim) });
     return;
   }
   const len = { full: 12, capri: 9, knee: 6.5, short: 3, hot: 1.5 }[s.length] ?? 12;
@@ -596,6 +624,13 @@ function outerBottom(ctx, inst) {
       if (s.stripe && ((leg === 'rleg' && c.face === 'right') || (leg === 'lleg' && c.face === 'left')) && (c.fx === 3 || c.fx === 4)) col = cp.c2;
       if (s.seams && ((leg === 'rleg' && c.face === 'right') || (leg === 'lleg' && c.face === 'left')) && c.fx === 4) col = lighten(col, 0.12);
       if (s.patches && c.face === 'front' && c.sy >= 10 && c.sy < 14 && c.fx >= 2 && c.fx < 6) col = shade(mix(col, [140, 110, 70], 0.6), 0.95);
+      // cargo pockets on the outside of the thighs, a flap on top
+      if (s.cargo && ((leg === 'rleg' && c.face === 'right') || (leg === 'lleg' && c.face === 'left')) && c.sy >= 7 && c.sy < 13 && c.fx >= 1 && c.fx < c.fw - 1) {
+        col = c.sy === 7 ? shade(col, 0.72) : (c.fx === 1 || c.fx === c.fw - 2) ? shade(col, 0.84) : shade(col, 0.95);
+      }
+      // gathered at the ankle (samue, monpe, tobi trousers); wrapped from the knee down (the Remnant's trousers)
+      if (s.gathered && c.sy >= len * U - 3) col = (c.fx % 2) ? shade(col, 0.76) : shade(col, 0.9);
+      if (s.wraps && c.sy >= 12 && (c.sx + c.sy) % 4 === 0) col = shade(col, 0.78);
       P.set(c.x, c.y, col);
     });
     faceIter(L[leg], 'over', 'top', (c) => { const col = cp(c); if (col) P.set(c.x, c.y, col); });
@@ -630,18 +665,40 @@ function outerTop(ctx, inst) {
   const offShoulder = neck === 'off_shoulder';
   const r0 = offShoulder ? 1.5 : 0;
   const hemT = lenRows * U;
+  // generation 2: trims, an obi or a sash at the waist, hakama under a robe, stoles, sailor collars
+  const trim = trimCol(s.trim);
+  const lower = s.lower === 'hakama' ? (s.lower_col || '#4a4a52') : null;
+  const lowerCp = lower ? clothPainter(Object.assign({}, inst, { col: lower, pat: 'solid' }), { spanX: 24, spanY: 22, loose: true }) : null;
+  const obi = s.obi ? obiColour(cp) : null;
+  const obiRows = s.obi === 'taiko' ? [11, 17] : s.obi === 'bow' ? [12, 16] : [13, 16];
+  const sashC = s.sash ? (trim || cp.c2) : null;
+  const stoleC = s.stole ? (lum(cp.base) > 0.6 ? [36, 64, 128] : trim || cp.c2) : null;
+  const collarC = neck === 'sailor' ? (lum(cp.base) > 0.6 ? [34, 46, 96] : cp.c2) : null;
+  const opening = trim && (kind === 'robe' || kind === 'dress') && neck !== 'cross' && neck !== 'v';
   const paintTorso = (c) => {
     // necklines are cut from the front (and a little of the back)
     const fx = c.fx, sy = c.sy;
+    const bowPx = s.bow && c.face === 'front' ? bowPixel(fx, sy, cp) : null;
+    if (bowPx) { P.set(c.x, c.y, bowPx); return; }
     if (c.face === 'front') {
       const mid = Math.abs(fx - 7.5);
       if (neck === 'v' && sy < 6 - mid * 1.1) return;
       if ((neck === 'scoop' || neck === 'lace') && sy < 3 && mid < 4.5 - sy) return;
       if (neck === 'torn' && sy < 2 && mid < 3) return;
       if (neck === 'crew' && sy === 0 && mid < 2.5) return;
+      if (neck === 'sailor' && sy < 7 - mid * 1.2) return;
+      if (neck === 'cross' && crossV(fx, sy)) { if (kind === 'robe') P.set(c.x, c.y, [238, 236, 228]); return; }   // a kimono's white under-collar
     }
     let col = cp(c);
     if (!col) return;
+    if (lowerCp && sy >= 15) {
+      // under a montsuki or shrine vestments: the hakama from the waist down, tied with crossed cords
+      col = lowerCp(c) || col;
+      if (c.face === 'front' || c.face === 'back') { if (fx % 3 === 0) col = shade(col, 0.82); }
+      col = himo(c, lowerCp.base, 15) || col;
+      P.set(c.x, c.y, col);
+      return;
+    }
     if (sy >= hemT - 1) col = shade(col, 0.86);
     if (s.buttons && c.face === 'front' && (fx === 7) && sy % 4 === 2 && sy < hemT - 2) col = lighten(cp.c2, 0.2);
     if (s.tie && c.face === 'front' && (fx === 7 || fx === 8) && sy >= 1 && sy < 15 - (fx === 8 ? 1 : 0)) col = cp.c2;
@@ -654,26 +711,50 @@ function outerTop(ctx, inst) {
     if (neck === 'laced' && c.face === 'front' && sy < 7 && (fx === 7 || fx === 8)) col = (sy % 2) ? cp.c2 : skinOrUnder(ctx, c);
     if (neck === 'fur' && sy < 2) col = shade([214, 204, 186], 0.9 + noise(c.sx, sy, 2) * 0.2);
     if (inst.pat === 'print' && c.face === 'front' && sy >= 4 && sy < 12 && fx >= 4 && fx < 12) col = printPixel(inst, fx - 4, sy - 4, cp);
-    if (s.bow && c.face === 'front' && sy >= 2 && sy < 7) {
-      // a ribbon bow at the collar: two wings, a knot and two tails
-      const r = sy - 2, d = Math.abs(fx - 7.5);
-      const bowC = lum(cp.c2) > 0.2 && lum(cp.c2) < 0.85 ? cp.c2 : [204, 56, 78];
-      if ((r <= 2 && d >= 1.5 && d <= 3.5 && !(r === 0 && d < 2.5)) || (r >= 1 && r <= 2 && d < 1)) col = d < 1 ? shade(bowC, 0.8) : bowC;
-      else if ((r === 3 && Math.abs(d - 1.5) < 0.6) || (r === 4 && Math.abs(d - 2.5) < 0.6)) col = shade(bowC, 0.9);
+    // --- generation 2 -----------------------------------------------------------------------------
+    const front = c.face === 'front', mid = Math.abs(fx - 7.5);
+    if (neck === 'cross' && front) col = crossCollar(fx, sy, col, hemT);
+    if (neck === 'stand' && sy < 2) col = shade(col, sy === 0 ? 0.74 : 0.84);
+    if (collarC) {
+      // a sailor collar: a band along the V in front, a square flap over the back, white stripes
+      if (front && sy < 9.2 - mid * 1.2 && mid < 7) col = sy >= 8.4 - mid * 1.2 ? [240, 240, 236] : collarC;
+      if (c.face === 'back' && sy < 12 && fx >= 1 && fx <= 14) col = (sy === 10 || fx === 2 || fx === 13) && sy <= 10 ? [240, 240, 236] : collarC;
     }
+    if (opening && front && Math.abs(fx - 7.5) < 1 && sy >= 1) col = trim;                    // trim down the front opening
+    if (trim && sy < 2 && (c.face === 'back' || (front && mid < 4.5)) && neck !== 'cross' && !collarC) col = trim;      // and round the neck
+    if (trim && neck === 'v' && front && sy >= 6 - mid * 1.1 && sy < 7.6 - mid * 1.1) col = trim;   // ... or along the V
+    if (trim && lenRows < 12 && sy >= hemT - 2) col = trim;                                    // the hem of a short top
+    if (trim === TRIM.neon && front && sy >= 9 && sy < 10) col = trim;                         // a neon stripe across the chest
+    if (obi && sy >= obiRows[0] && sy < obiRows[1]) {
+      // the obi: a broad sash round the waist, edged, with a cord through a kimono's
+      col = sy === obiRows[0] || sy === obiRows[1] - 1 ? shade(obi, 0.8) : obi;
+      if (s.obi === 'taiko' && sy === obiRows[0] + 3) col = front && mid < 1 ? [244, 236, 214] : [214, 70, 92];
+    }
+    if (sashC && sy >= 14 && sy < 16) col = front && fx >= 10 && fx < 13 ? shade(sashC, 0.82) : (sy === 14 ? sashC : shade(sashC, 0.9));
+    if (stoleC && front && (fx === 4 || fx === 5 || fx === 10 || fx === 11) && !(obi && sy >= obiRows[0] && sy < obiRows[1])) {
+      col = trim && (fx === 4 || fx === 11) ? trim : stoleC;
+    }
+    if (s.rune && front && glyphAt(fx - 6, sy - 7)) col = RUNE;
+    if (s.clasp && front && (fx === 7 || fx === 8) && sy >= 3 && sy < 5) col = sy === 3 && fx === 7 ? lighten(JADE, 0.35) : JADE;
+    if (s.buttons && trim && front && fx === 7 && sy % 4 === 2 && sy < hemT - 2 && sy >= 6) col = lighten(trim, 0.25);   // gilt buttons
+    if (s.crest && sy >= 4 && sy < 6 && ((front && (fx === 3 || fx === 4 || fx === 11 || fx === 12)) || (c.face === 'back' && (fx === 7 || fx === 8)))) {
+      col = [236, 232, 222];                                                                   // the family crests of a montsuki
+    }
+    if (s.ties && front && ((sy === 13 && (fx === 2 || fx === 3)) || (sy === 14 && fx === 3))) col = shade(cp.base, 0.55);
+    if (s.badge && front && fx >= 10 && fx < 13 && sy >= 6 && sy < 8) col = sy === 6 || fx === 10 ? [246, 244, 238] : [44, 44, 50];
     P.set(c.x, c.y, col);
   };
   band(body, 'over', r0, Math.min(12, lenRows), paintTorso);
-  if (!offShoulder) faceIter(body, 'over', 'top', (c) => { const col = cp(c); if (col) P.set(c.x, c.y, col); });
-  if (lenRows >= 12) faceIter(body, 'over', 'bottom', (c) => { const col = cp(c); if (col) P.set(c.x, c.y, col); });
+  if (!offShoulder) faceIter(body, 'over', 'top', (c) => { const col = cp(c); if (col) P.set(c.x, c.y, collarC || col); });
+  if (lenRows >= 12) faceIter(body, 'over', 'bottom', (c) => { const col = (lowerCp || cp)(c); if (col) P.set(c.x, c.y, col); });
   // tunics and long shirts hang over the top of the thighs
   if (lenRows >= 12 && !['dress', 'robe'].includes(kind) && !(s.skirt)) {
     const over = s.length === 'thigh' || kind === 'tunic' ? 3 : 0;
-    if (over) skirtPiece(ctx, inst, { len: 0.5, fit: 'regular', from: 'hips', tunic: true });
+    if (over) skirtPiece(ctx, inst, { len: 0.5, fit: 'regular', from: 'hips', tunic: true, trim });
   }
   // sleeves
   const sl = s.sleeve || (['tank', 'vest', 'wrap'].includes(kind) ? 'none' : 'short');
-  const sleeveRows = { none: 0, short: 3.5, puff: 3, long: 9.5, rolled: 6 }[s.rolled ? 'rolled' : sl] ?? 3.5;
+  const sleeveRows = { none: 0, short: 3.5, puff: 3, long: 9.5, rolled: 6, wide: 9.5 }[s.rolled ? 'rolled' : sl] ?? 3.5;
   if (sleeveRows > 0 && kind !== 'vest' && kind !== 'wrap') {
     const scp = clothPainter(inst, { spanX: 14, spanY: 18, hem: sleeveRows * U, mail: kind === 'mail', pat: kind === 'sweater' && inst.pat === 'solid' ? 'knit' : undefined });
     for (const arm of ['rarm', 'larm']) {
@@ -681,21 +762,113 @@ function outerTop(ctx, inst) {
         let col = scp(c); if (!col) return;
         if (s.rolled && c.sy >= sleeveRows * U - 2) col = lighten(col, 0.08);
         if (kind === 'sweater' && sl === 'long' && c.sy >= sleeveRows * U - 2) col = shade(col, 0.85);      // ribbed cuffs
+        if (trim && c.sy >= sleeveRows * U - 2) col = trim;                                                // trimmed cuffs
+        if (s.crest && c.face === 'back' && c.sy >= 3 && c.sy < 5 && c.fx >= 3 && c.fx < 5) col = [236, 232, 222];
         P.set(c.x, c.y, col);
       });
       if (!offShoulder) faceIter(L[arm], 'over', 'top', (c) => { const col = scp(c); if (col) P.set(c.x, c.y, col); });
     }
     if (sl === 'puff') puffSleeves(ctx, inst);
+    if (sl === 'wide') wideSleeves(ctx, inst, trim, 0);
   }
   if (neck === 'hood') hoodDown(ctx, inst, kind);
   if (kind === 'dress' || kind === 'robe' || s.skirt) {
-    skirtPiece(ctx, inst, { len: SKIRT_LEN[s.length] ?? 1.0, fit: s.skirt || (kind === 'robe' ? 'regular' : 'flared'), from: 'waist' });
+    skirtPiece(ctx, inst, { len: SKIRT_LEN[s.length] ?? 1.0, fit: lower ? 'pleated' : s.skirt || (kind === 'robe' ? 'regular' : 'flared'), from: 'waist',
+      col: lower, trim: lower ? null : trim, frontTrim: opening ? trim : null, overlap: neck === 'cross' && !lower, stole: stoleC, sashEnds: sashC });
     // the dress also covers the hips under its skirt
     band(body, 'over', Math.max(r0, 8), 12, paintTorso);
   }
+  if (s.obi && s.obi !== 'band') obiKnot(ctx, s.obi, obi);
   if (s.hood && kind === 'robe') hoodDown(ctx, inst, kind);
   if (neck === 'hood' && /hoodie|crop_hoodie/.test(inst.k)) drawstrings(ctx);
   ctx.info.topLen = lenRows;
+}
+
+// a ribbon bow at the collar: two wings, a knot and two tails (front face texels), or null outside it
+function bowPixel(fx, sy, cp) {
+  if (sy < 2 || sy >= 7) return null;
+  const r = sy - 2, d = Math.abs(fx - 7.5);
+  const bowC = lum(cp.c2) > 0.2 && lum(cp.c2) < 0.85 ? cp.c2 : [204, 56, 78];
+  if ((r <= 2 && d >= 1.5 && d <= 3.5 && !(r === 0 && d < 2.5)) || (r >= 1 && r <= 2 && d < 1)) return d < 1 ? shade(bowC, 0.8) : bowC;
+  if ((r === 3 && Math.abs(d - 1.5) < 0.6) || (r === 4 && Math.abs(d - 2.5) < 0.6)) return shade(bowC, 0.9);
+  return null;
+}
+
+// The crossed collar of wafuku, the left panel over the right - a "y" seen from the front: the edge of the panel on
+// top runs from beside the neck down to the opposite hip, the panel under it shows only by the neck.
+const crossTop = (sy) => 10.5 - sy * 0.45;
+const crossUnder = (sy) => 4.5 + sy * 0.55;
+function crossV(fx, sy) { return sy < 6 && fx > crossUnder(sy) + 0.4 && fx < crossTop(sy) - 0.4; }
+function crossCollar(fx, sy, col, hemT) {
+  const t = crossTop(sy), u = crossUnder(sy);
+  if (fx >= t - 0.4 && fx < t + 1.8 && sy < hemT) return shade(col, fx < t + 0.6 ? 0.6 : 0.78);
+  if (sy < 7 && fx <= u + 0.4 && fx > u - 2.2) return shade(col, 0.74);
+  return col;
+}
+
+// an obi in the garment's second colour - unless that would vanish against the kimono (then deep red or gold)
+function obiColour(cp) {
+  if (Math.abs(lum(cp.base) - lum(cp.c2)) > 0.2) return cp.c2;
+  return lum(cp.base) > 0.5 ? [150, 40, 60] : [214, 176, 72];
+}
+
+// the cords a hakama is tied with: wrapped twice round the waist and crossed at the front
+function himo(c, base, top = 13) {
+  if (c.sy === top || c.sy === top + 2) return shade(base, 0.7);
+  if (c.face === 'front' && c.sy === top + 1 && Math.abs(c.fx - 7.5) < 1.5) return shade(base, 0.7);
+  return null;
+}
+
+// Wide hanging sleeves (kimono, yukata, haori, the Remnant's robes): a loose sleeve round each forearm, open at the
+// wrist so the hand shows, and the deep pocket of cloth (the tamoto) hanging behind it. grow: a layer worn over
+// another pair (a haori over a kimono).
+function wideSleeves(ctx, inst, trim, grow) {
+  const B = ctx.B;
+  const cp = clothPainter(inst, { spanX: 30, spanY: 14, noHoles: true, loose: true });
+  const w = B.armW + 0.8 + grow, d = B.armD + 0.8 + grow, h = B.lowerArm * 0.6 + 1.0;
+  const pw = B.armW + 0.6 + grow, pd = B.armD * 0.75 + 1.0 + grow * 0.5, ph = B.lowerArm * 0.9 + 1.0 + grow;
+  const reg = boxRegion(ctx, w, h, d), preg = boxRegion(ctx, pw, ph, pd);
+  if (!reg || !preg) return;
+  paintRegion(ctx, reg, (f, x, y, fw, fh) => {
+    if (f === 'bottom') return null;
+    const c = cp({ sx: x + (f === 'back' ? 22 : f === 'left' ? 11 : 0), sy: y, fx: x, fw, face: f });
+    if (!c) return null;
+    if (f === 'top') return shade(c, 0.88);
+    if (trim && y >= fh - 2) return trim;
+    return y >= fh - 1 ? shade(c, 0.8) : c;
+  });
+  paintRegion(ctx, preg, (f, x, y, fw, fh) => {
+    const c = cp({ sx: x + 5, sy: y + 8, fx: x, fw, face: f });
+    if (!c) return null;
+    if (f === 'bottom') return shade(c, 0.7);
+    if (trim && y >= fh - 2 && f !== 'top') return trim;
+    return shade(c, f === 'front' ? 0.86 : 0.94);
+  });
+  for (const sd of ['L', 'R']) {
+    addPiece(ctx, { name: 'sleeve' + sd, joint: 'elbow' + sd, kind: 'box', size: [w, h, d], pos: [0, 0.6 - h / 2, 0], reg });
+    addPiece(ctx, { name: 'tamoto' + sd, joint: 'elbow' + sd, kind: 'box', size: [pw, ph, pd], pos: [0, 1.0 - ph / 2, B.armD / 2 - 0.4 + pd / 2], reg: preg });
+  }
+}
+
+// the knot of an obi at the small of the back: a woman's drum (taiko) or butterfly bow, a man's small flat knot
+function obiKnot(ctx, kind, col) {
+  const B = ctx.B;
+  const back = Math.max(B.waistD / 2, B.hipsZ + B.hipsD / 2) + 0.25;
+  const box = (name, size, pos, paint) => {
+    const reg = boxRegion(ctx, size[0], size[1], size[2]);
+    if (!reg) return;
+    paintRegion(ctx, reg, paint);
+    addPiece(ctx, { name, joint: 'spine', kind: 'box', size, pos, reg });
+  };
+  const edge = (f, x, y, fw, fh) => (y === 0 || y === fh - 1 ? shade(col, 0.78) : shade(col, 0.95 + noise(x, y, 4) * 0.08));
+  if (B.sex === 'f' && kind === 'taiko') {
+    box('obi_taiko', [Math.min(5.4, B.waistW * 0.78), 4.2, 1.2], [0, 0.4, back + 0.6], (f, x, y, fw, fh) => (f === 'back' && y === 2 ? [214, 70, 92] : edge(f, x, y, fw, fh)));
+  } else if (B.sex === 'f') {
+    box('obi_bow', [Math.min(7.4, B.waistW + 2.4), 1.8, 0.9], [0, 0.9, back + 0.5], (f, x, y, fw, fh) => (f === 'back' && (x === 2 || x === fw - 3) ? shade(col, 0.82) : edge(f, x, y, fw, fh)));
+    box('obi_knot', [1.6, 2.6, 1.2], [0, 0.8, back + 0.7], () => shade(col, 0.86));
+  } else {
+    box('obi_knot', [2.4, 1.1, 0.8], [0.8, 1.0, back + 0.4], edge);
+  }
 }
 
 function skinOrUnder(ctx, c) { const p = ctx.P.get(c.x - (ctx.L.body.over[0] - ctx.L.body.base[0]) * U, c.y - (ctx.L.body.over[1] - ctx.L.body.base[1]) * U); return [p[0], p[1], p[2]]; }
@@ -721,7 +894,32 @@ function jacket(ctx, inst) {
   const kind = s.kind || 'jacket';
   const body = L.body;
   const cp = clothPainter(inst, { spanX: 24, spanY: 22, leather: s.style === 'biker' || s.mat === 'leather', denim: s.style === 'denim', fur: s.fur, loose: kind === 'coat',
-    pat: s.style === 'cardigan' && inst.pat === 'solid' ? 'knit' : undefined });
+    pat: s.style === 'cardigan' && inst.pat === 'solid' ? 'knit' : s.quilted ? 'quilt' : undefined });
+  if (kind === 'sash') {
+    // a sash of office from the right shoulder to the left hip, front and back alike, a jewel where it is fastened
+    const gem = s.gem === 'jade' ? JADE : s.gem === 'rune' ? RUNE : TRIM.gold;
+    band(body, 'over', 0, 12, (c) => {
+      if (c.face !== 'front' && c.face !== 'back') return;
+      const x = c.face === 'front' ? c.fx : c.fw - 1 - c.fx;
+      const off = Math.abs(x - (2.5 + c.sy * 0.5));
+      if (off > 1.6) return;
+      let col = cp(c); if (!col) return;
+      if (off > 1.1) col = shade(col, 0.78);
+      if (c.face === 'front' && c.sy >= 17 && c.sy < 20 && off < 1.1) col = c.sy === 17 ? lighten(gem, 0.3) : gem;
+      P.set(c.x, c.y, col);
+    });
+    faceIter(body, 'over', 'top', (c) => { if (c.fx >= 2 && c.fx < 6) P.set(c.x, c.y, cp.base); });
+    return;
+  }
+  if (kind === 'apron' && s.waist) {
+    // a maekake: a heavy apron from the waist down past the knees, tied on a band round the waist, a crest on it
+    band(body, 'over', 8, 12, (c) => {
+      if (c.sy < 17) { P.set(c.x, c.y, shade(cp.base, c.sy === 16 ? 0.72 : 0.8)); return; }
+      if (c.face === 'front' && c.fx >= 1 && c.fx < 15) { const col = cp(c); if (col) P.set(c.x, c.y, col); }
+    });
+    skirtPiece(ctx, inst, { len: 1.45, fit: 'tight', from: 'hips', apron: true, crest: !!s.crest });
+    return;
+  }
   if (kind === 'apron') {
     band(body, 'over', 2, 12, (c) => { if (c.face === 'front' && c.fx >= 2 && c.fx < 14) { const col = cp(c); if (col) P.set(c.x, c.y, col); } else if (c.sy >= 14 && c.sy < 15) P.set(c.x, c.y, shade(cp.base, 0.8)); });
     band(body, 'over', 0, 2, (c) => { if ((c.face === 'front' || c.face === 'back') && (c.fx === 3 || c.fx === 12)) P.set(c.x, c.y, shade(cp.base, 0.85)); });
@@ -729,26 +927,38 @@ function jacket(ctx, inst) {
     return;
   }
   if (kind === 'tabard') {
+    const tr = trimCol(s.trim);
     band(body, 'over', 0, 12, (c) => {
       if (!(c.face === 'front' || c.face === 'back') || c.fx < 2 || c.fx > 13) return;
       let col = cp(c); if (!col) return;
       if (s.insignia && c.face === 'front' && c.sy >= 6 && c.sy < 14 && c.fx >= 6 && c.fx < 10) col = cp.c2;
+      // layered: a short upper layer over the chest with a scalloped edge; a trim down both sides; a rune
+      if (s.layered && c.sy < 11) col = c.sy === 10 ? (c.fx % 3 !== 1 ? shade(col, 0.68) : col) : lighten(col, 0.08);
+      if (tr && (c.fx <= 2 || c.fx >= 13 || (s.layered && c.sy === 9))) col = tr;
+      if (s.emblem === 'rune' && c.face === 'front' && glyphAt(c.fx - 6, c.sy - 12)) col = RUNE;
       P.set(c.x, c.y, col);
     });
     faceIter(body, 'over', 'top', (c) => { if (c.fx >= 2 && c.fx < 14) P.set(c.x, c.y, cp.base); });
-    skirtPiece(ctx, inst, { len: 0.75, fit: 'tight', from: 'hips', tabard: true });
+    skirtPiece(ctx, inst, { len: 0.75, fit: 'tight', from: 'hips', tabard: true, trim: tr });
     return;
   }
   if (kind === 'cloak') {
     capePiece(ctx, inst, s);
+    if (s.hood) hoodDown(ctx, inst, kind, 0.9);
     return;
   }
   // jackets and coats: open front shows what is under them; lapels, buttons, zips, fur collars
   const len = kind === 'coat' ? 12 : 10.5;
   const open = !s.zip && s.style !== 'denim';
+  const st = s.style;
+  const bandC = lum(cp.base) < 0.32 ? [222, 218, 206] : [36, 34, 40];         // a collar band against the coat's colour
   band(body, 'over', 0, len, (c) => {
-    const fx = c.fx, sy = c.sy;
-    if (open && c.face === 'front' && Math.abs(fx - 7.5) < (sy < 10 ? 2.2 - sy * 0.12 : 1.2) && sy < 20) return;
+    const fx = c.fx, sy = c.sy, mid = Math.abs(fx - 7.5), front = c.face === 'front';
+    const cut = sy < 10 ? 2.2 - sy * 0.12 : 1.2;
+    if (open && front && mid < cut && sy < 20) {
+      if (s.ties && sy >= 9 && sy < 11) P.set(c.x, c.y, sy === 9 ? [236, 230, 214] : [214, 206, 186]);   // a haori's tie across the gap
+      return;
+    }
     let col = cp(c); if (!col) return;
     if (s.lapels && c.face === 'front' && sy < 10 && Math.abs(fx - 7.5) >= 1.5 && Math.abs(fx - 7.5) < 3.5 - sy * 0.15) col = shade(col, 0.78);
     if (s.zip && c.face === 'front' && fx === 7) col = [180, 180, 186];
@@ -756,13 +966,37 @@ function jacket(ctx, inst) {
     if (s.fur && sy < 2) col = shade([216, 204, 184], 0.88 + noise(c.sx, sy, 6) * 0.2);
     if (s.belt && sy >= 15 && sy < 17) col = shade(col, 0.7);
     if (sy >= len * U - 1) col = shade(col, 0.85);
+    // --- generation 2
+    if (s.collar_band && front && open && mid >= cut && mid < cut + 2 && sy < 20) col = bandC;          // hanten, happi
+    if (s.collar_band && c.face === 'back' && sy < 2) col = bandC;
+    if (s.crest === 'back' && c.face === 'back') {
+      const r = Math.hypot(fx - 7.5, sy - 9.5);
+      if ((r > 2.2 && r < 3.5) || (r < 1.3)) col = [238, 234, 222];                                       // a happi's big crest
+    }
+    if (st === 'bomber' && (sy >= len * U - 3 || sy < 2)) col = fx % 2 ? shade(col, 0.7) : shade(col, 0.8);  // ribbed hem and collar
+    if (st === 'puffer') col = sy % 5 === 0 ? shade(col, 0.74) : (sy % 5 === 2 || sy % 5 === 3) ? lighten(col, 0.07) : col;
+    if (s.emblem && front && fx >= 10 && fx < 13 && sy >= 6 && sy < 9) col = fx === 11 && sy === 7 ? cp.c2 : TRIM.gold;
+    if (s.pockets && front && ((sy >= 6 && sy < 10) || (sy >= 13 && sy < 18)) && ((fx >= 2 && fx < 6) || (fx >= 10 && fx < 14))) {
+      col = sy === 6 || sy === 13 ? shade(col, 0.7) : shade(col, 0.92);
+    }
+    if (s.badge && front && (fx === 10 || fx === 11) && sy >= 5 && sy < 7) col = sy === 5 ? [240, 214, 120] : TRIM.gold;
+    if (st === 'patrol' && c.face === 'back' && sy >= 6 && sy < 8) col = [214, 218, 224];                  // a reflective band
     P.set(c.x, c.y, col);
   });
   faceIter(body, 'over', 'top', (c) => { const col = cp(c); if (col) P.set(c.x, c.y, s.fur ? [214, 202, 182] : col); });
-  const scp = clothPainter(inst, { spanX: 14, spanY: 20, hem: 9.5 * U, leather: s.style === 'biker', denim: s.style === 'denim', pat: s.style === 'cardigan' && inst.pat === 'solid' ? 'knit' : undefined });
-  for (const arm of ['rarm', 'larm']) {
-    band(L[arm], 'over', 0, 9.5, (c) => { let col = scp(c); if (!col) return; if (c.sy >= 17) col = s.fur ? [214, 202, 182] : shade(col, 0.86); P.set(c.x, c.y, col); });
-    faceIter(L[arm], 'over', 'top', (c) => { const col = scp(c); if (col) P.set(c.x, c.y, col); });
+  const scp = clothPainter(inst, { spanX: 14, spanY: 20, hem: 9.5 * U, leather: s.style === 'biker', denim: s.style === 'denim',
+    pat: s.style === 'cardigan' && inst.pat === 'solid' ? 'knit' : s.quilted ? 'quilt' : undefined });
+  if (!s.sleeveless) {
+    for (const arm of ['rarm', 'larm']) {
+      band(L[arm], 'over', 0, 9.5, (c) => {
+        let col = scp(c); if (!col) return;
+        if (c.sy >= 17) col = s.fur ? [214, 202, 182] : st === 'bomber' ? (c.sx % 2 ? shade(col, 0.7) : shade(col, 0.8)) : shade(col, 0.86);
+        if (st === 'puffer' && c.sy < 17 && c.sy % 5 === 0) col = shade(col, 0.74);
+        P.set(c.x, c.y, col);
+      });
+      faceIter(L[arm], 'over', 'top', (c) => { const col = scp(c); if (col) P.set(c.x, c.y, col); });
+    }
+    if (s.sleeve === 'wide') wideSleeves(ctx, inst, null, 0.35);
   }
   if (kind === 'coat' && s.length) skirtPiece(ctx, inst, { len: SKIRT_LEN[s.length] ?? 1.0, fit: 'regular', from: 'hips', coat: true });
   if (s.hood) hoodDown(ctx, inst, kind);
@@ -784,12 +1018,63 @@ function footwear(ctx, inst) {
       P.set(c.x, c.y, col);
     });
   }
+  if (s.style === 'geta' || s.style === 'zori') {
+    // the thong (hanao): from between the big toe and the rest, up over the foot to both sides of it
+    const c2 = hexToRgb(inst.col2 || '#202020');
+    const strap = Math.abs(lum(hexToRgb(inst.col || '#c8a070')) - lum(c2)) > 0.18 ? c2 : [176, 40, 46];
+    for (const leg of ['rleg', 'lleg']) {
+      band(L[leg], 'over', 10.5, 12, (c) => {
+        const toe = leg === 'rleg' ? c.fw - 3 : 2;
+        const on = c.face === 'front' ? Math.abs(c.fx - toe) === (23 - c.sy) * 2
+          : c.sy === 21 && (c.face === 'right' ? c.fx >= c.fw - 3 : c.face === 'left' ? c.fx <= 2 : false);
+        if (on) P.set(c.x, c.y, strap);
+      });
+    }
+    thongSandals(ctx, inst, s);
+    return;
+  }
   shoePiece(ctx, inst, s, cp);
+}
+
+// geta and zori: a sole under the bare (or tabi'd) foot - geta a wooden board on two teeth, zori a flat sole
+function thongSandals(ctx, inst, s) {
+  const B = ctx.B, geta = s.style === 'geta';
+  const w = B.shinW + 0.4, d = B.shinD + 1.0, h = geta ? 1.3 : 0.6;
+  const reg = boxRegion(ctx, w, h, d);
+  if (!reg) return;
+  const base = hexToRgb(inst.col || (geta ? '#c8a070' : '#efe4cc'));
+  paintRegion(ctx, reg, (f, x, y, fw, fh) => {
+    if (f === 'top') return null;                                   // (inside the foot)
+    if (f === 'bottom') return shade(base, 0.6);
+    const c = shade(base, 0.92 + noise(x, y, 5) * 0.12);
+    if (!geta) return y === 0 ? lighten(c, 0.2) : shade(c, 0.9);
+    if (y < fh * 0.45) return y === 0 ? lighten(c, 0.12) : c;      // the board
+    if (f === 'left' || f === 'right') return x < fw * 0.3 || x >= fw * 0.65 ? shade(c, 0.85) : null;   // two teeth, front and back
+    return shade(c, 0.85);
+  });
+  for (const side of ['L', 'R']) addPiece(ctx, { name: 'sole' + side, joint: 'ankle' + side, kind: 'box', size: [w, h, d], pos: [0, h / 2 - (geta ? 0.75 : 0.45), -(d - B.shinD) / 2], reg });
 }
 
 function faceWear(ctx, inst) {
   if (!inst) return;
   const s = shapeOf(inst);
+  if (s.kind === 'mask') {
+    // a cloth mask over nose and mouth on the outer layer, pleated, with loops round the ears (a beard stays under it)
+    const { P, L } = ctx;
+    const col = hexToRgb(inst.col || '#f4f4f2');
+    ctx.masked = true;
+    faceIter(L.head, 'over', 'front', (c) => {
+      if (c.fy < 10 || c.fx < 3 || c.fx > 12) return;
+      if ((c.fx === 3 || c.fx === 12) && (c.fy === 10 || c.fy === 15)) return;          // rounded corners
+      let k = c.fy === 11 || c.fy === 13 ? 0.9 : 1.0;
+      if (c.fx === 3 || c.fx === 12 || c.fy === 15) k *= 0.88;
+      P.set(c.x, c.y, shade(col, k * (0.97 + noise(c.fx, c.fy, 3) * 0.05)));
+    });
+    for (const side of ['right', 'left']) {
+      faceIter(L.head, 'over', side, (c) => { if (c.fy === 11 && (side === 'right' ? c.fx >= c.fw - 7 : c.fx <= 6)) P.set(c.x, c.y, shade(col, 0.82)); });
+    }
+    return;
+  }
   if (s.kind === 'scarf') {
     // a face scarf wraps the lower head on the outer layer
     const { P, L } = ctx;
@@ -825,8 +1110,9 @@ function hairPieces(ctx) {
   if (!spec || !spec.pieces.length) return;
   const B = ctx.B;
   const hp = hairPainter(ctx);
-  // a hat hides pieces on top of the head; hoods, helmets and scarves also hide a bun at the back
-  const topHidden = !!ctx.hat;
+  // a hat hides pieces on top of the head (not a circlet, a headband or a hairpin); hoods, helmets and scarves also
+  // hide a bun at the back
+  const topHidden = !!ctx.hat && !HAT_LIGHT.includes(ctx.hatStyle);
   const covered = !!ctx.hat && ['beanie', 'helmet', 'hood', 'animal_hood', 'fur', 'top', 'toque', 'scarf'].includes(ctx.hatStyle);
   const hairBox = (name, joint, size, pos, opts = {}) => {
     const reg = boxRegion(ctx, size[0], size[1], size[2]);
@@ -932,10 +1218,15 @@ function skirtPiece(ctx, inst, o) {
   const sw = (w0 + w1) / 2, sd = (d0 + d1) / 2;
   const o2 = ctx.shelf.alloc(2 * (sw + sd), len);
   if (!o2) return;
-  const cp = clothPainter(inst, { spanX: 2 * (sw + sd) * U, spanY: len * U, hem: Math.round(len * U), loose: fit !== 'tight' });
+  // o.col: another colour for the skirt (the hakama of a montsuki); o.trim, o.frontTrim: a trim round the hem, down
+  // the opening; o.overlap: the edge of a kimono's crossed-over panel; o.stole, o.sashEnds, o.crest: a stole's two
+  // bands, the hanging ends of a sash, an apron's crest
+  const src = o.col ? Object.assign({}, inst, { col: o.col, pat: 'solid' }) : inst;
+  const cp = clothPainter(src, { spanX: 2 * (sw + sd) * U, spanY: len * U, hem: Math.round(len * U), loose: fit !== 'tight' });
   const fw = Math.round(2 * (sw + sd) * U), fh = Math.round(len * U);
   const fdw = Math.round(sd * U), fww = Math.round(sw * U);
   const X = Math.round(o2[0] * U), Y = Math.round(o2[1] * U);
+  const st = Math.round(fww * 0.25), sash = Math.round(fww * 0.66);
   for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
     const face = x < fdw ? 'right' : x < fdw + fww ? 'front' : x < 2 * fdw + fww ? 'left' : 'back';
     const fx = face === 'right' ? x : face === 'front' ? x - fdw : face === 'left' ? x - fdw - fww : x - 2 * fdw - fww;
@@ -952,6 +1243,17 @@ function skirtPiece(ctx, inst, o) {
     if (s.apron && face === 'front' && fx > 2 && fx < fww - 3) col = [234, 230, 218];
     if (fit === 'wrap' && face === 'front' && Math.abs(fx - (fww * 0.7 - y * 0.15)) < 1) col = shade(col, 0.78);
     if (o.tunic && y >= fh - 2) col = shade(col, 0.85);
+    if (face === 'front') {
+      if (o.overlap && fx === Math.round(fww * 0.3)) col = shade(col, 0.68);
+      if (o.frontTrim && Math.abs(fx - fww / 2 + 0.5) < 1) col = o.frontTrim;
+      if (o.stole && (fx === st || fx === st + 1 || fx === fww - 2 - st || fx === fww - 1 - st)) col = o.stole;
+      if (o.sashEnds && y < Math.min(fh - 3, 11) && (fx === sash || fx === sash + 2)) col = shade(o.sashEnds, y % 4 === 3 ? 0.84 : 1);
+      if (o.crest) {
+        const r = Math.hypot(fx - fww / 2 + 0.5, (y - fh * 0.42) * 1.2);
+        if ((r > 1.7 && r < 2.9) || r < 0.9) col = [238, 234, 222];
+      }
+    }
+    if (o.trim && (y >= fh - 2 || (o.tabard && (fx === 2 || fx === fww - 3)))) col = o.trim;
     ctx.P.set(X + x, Y + y, col);
   }
   addPiece(ctx, { name: o.coat ? 'coat' : o.apron ? 'apron' : 'skirt', joint: 'hips', kind: 'skirt', topY, len, w0, d0, w1, d1, z: B.hipsZ, o: o2, sw, sd, tight: fit === 'tight' });
@@ -968,14 +1270,15 @@ function puffSleeves(ctx, inst) {
   for (const side of ['L', 'R']) addPiece(ctx, { name: 'puff' + side, joint: 'shoulder' + side, kind: 'box', size: [w, h, d], pos: [0, 1.5 - h / 2 + 0.3, 0], reg });
 }
 
-function hoodDown(ctx, inst, kind) {
+// a hood lying down on the back; dz: further back (a cloak's hood lies on the cape)
+function hoodDown(ctx, inst, kind, dz = 0) {
   const B = ctx.B;
   const cp = clothPainter(inst, { spanX: 30, spanY: 8, noHoles: true });
   const w = B.chestW * 0.72, h = 2.6, d = 2.2;
   const reg = boxRegion(ctx, w, h, d);
   if (!reg) return;
   paintRegion(ctx, reg, (f, x, y, fw, fh) => { let c = cp({ sx: x, sy: y, fx: x, fw, face: f }); if (!c) return null; if (f === 'top') c = shade(c, 0.75); return c; });
-  addPiece(ctx, { name: 'hood_down', joint: 'chest', kind: 'box', size: [w, h, d], pos: [0, B.chestH - h / 2 + 0.6, B.chestD / 2 + d / 2 - 0.2], reg });
+  addPiece(ctx, { name: 'hood_down', joint: 'chest', kind: 'box', size: [w, h, d], pos: [0, B.chestH - h / 2 + 0.6, B.chestD / 2 + d / 2 - 0.2 + dz], reg });
 }
 
 function drawstrings(ctx) {
@@ -993,7 +1296,14 @@ function capePiece(ctx, inst, s) {
   const w = B.chestW + 1.6;
   const reg = boxRegion(ctx, w, len, 0.6);
   if (!reg) return;
-  paintRegion(ctx, reg, (f, x, y, fw, fh) => { let c = cp({ sx: x, sy: y, fx: x, fw, face: f }); if (!c) return null; if ((s.fur || s.trim) && y < 3) c = s.trim ? [216, 184, 80] : shade([214, 202, 182], 0.9 + noise(x, y, 4) * 0.2); return c; });
+  // a named trim (the Remnant's cloaks) also runs down both edges and round the hem
+  const edged = typeof s.trim === 'string' ? trimCol(s.trim) : null;
+  paintRegion(ctx, reg, (f, x, y, fw, fh) => {
+    let c = cp({ sx: x, sy: y, fx: x, fw, face: f }); if (!c) return null;
+    if ((s.fur || s.trim) && y < 3) c = s.trim ? (edged || [216, 184, 80]) : shade([214, 202, 182], 0.9 + noise(x, y, 4) * 0.2);
+    if (edged && (f === 'front' || f === 'back') && (y >= fh - 2 || x === 0 || x === fw - 1)) c = edged;
+    return c;
+  });
   addPiece(ctx, { name: 'cape', joint: 'chest', kind: 'box', size: [w, len, 0.6], pos: [0, B.chestH + 0.3 - len / 2, B.chestD / 2 + 1.0], reg, hinge: [0, B.chestH + 0.3, B.chestD / 2 + 0.9], sway: 0.9, cape: true });
   // collar over the shoulders
   const creg = boxRegion(ctx, w, 1.2, B.chestD + 1.2);
@@ -1004,7 +1314,8 @@ function shoePiece(ctx, inst, s, cp) {
   const B = ctx.B;
   const kind = s.kind || 'shoes', style = s.style || (kind === 'boots' ? 'boot' : 'plain');
   const sandal = kind === 'sandals';
-  const h = sandal ? 0.9 : style === 'heel' ? 1.4 : style === 'flat' || style === 'loafer' ? 1.3 : style === 'sneaker' ? (s.high ? 3.2 : 2.2) : 2.0;
+  const tr = trimCol(s.trim);
+  const h = (sandal ? 0.9 : style === 'heel' ? 1.4 : style === 'flat' || style === 'loafer' ? 1.3 : style === 'sneaker' ? (s.high ? 3.2 : 2.2) : 2.0) + (s.chunky ? 0.9 : 0);
   const w = B.shinW + 0.5, d = B.shinD + 1.1;
   const reg = boxRegion(ctx, w, h, d);
   if (!reg) return;
@@ -1019,7 +1330,9 @@ function shoePiece(ctx, inst, s, cp) {
       if (y < fh - 1) return (x % 3 === 0 ? c : null);
       return shade(sole, 0.95);
     }
-    if (f !== 'top' && y >= fh - (style === 'sneaker' ? 2 : 1)) return sole;
+    if (f !== 'top' && y >= fh - (style === 'sneaker' ? (s.chunky ? 3 : 2) : 1)) return sole;
+    if (tr && f !== 'top' && y === 0) return tr;                                                   // a gilt band round the top
+    if (s.tabi && f === 'front' && x === Math.floor(fw / 2) - 1) return shade(c, 0.62);            // jika-tabi: the split toe
     if (style === 'sneaker' && f === 'top' && x > 1 && x < fw - 2 && y % 2 === 0 && y < fh * 0.6) return [246, 244, 238];   // laces
     if (style === 'sneaker' && (f === 'right' || f === 'left') && y === Math.floor(fh / 2) && x > 2) return [246, 244, 238];
     if (style === 'oxford' && f === 'top' && (x + y) % 5 === 0) return lighten(c, 0.25);
@@ -1039,7 +1352,7 @@ function glassesPiece(ctx, inst, s) {
   const fc = hexToRgb(inst.col || '#222222');
   const reg = boxRegion(ctx, 8.8, 3, 0.5);
   if (!reg) return;
-  const lens = frame === 'shades' ? [22, 22, 30] : kind === 'goggles' ? [120, 160, 130] : null;
+  const lens = frame === 'shades' ? [22, 22, 30] : kind === 'goggles' ? [120, 160, 130] : s.tint === 'rune' ? [150, 214, 240] : null;
   paintRegion(ctx, reg, (f, x, y, fw, fh) => {
     if (f !== 'front' && f !== 'back') return f === 'top' && (x < 3 || x > fw - 4) ? fc : null;
     // two rims (x 1..7 and 10..16 of 18 texels), a bridge in the middle
@@ -1105,9 +1418,63 @@ function hatPiece(ctx, inst) {
       break;
     }
     case 'top': box('brim', [11, 0.45, 11], [0, 7.6, 0]); box('crown', [7.6, 6.4, 7.6], [0, 10.9, 0], ribbon(Math.round(6.4 * U) - 3, Math.round(6.4 * U) - 1, c2)); break;
-    case 'helmet': box('crown', [9, 4.6, 9], [0, 6.6, 0], metal); box('nose', [1, 2.6, 0.5], [0, 4.4, -4.75], metal); break;
+    case 'helmet': {
+      // a warden's helm is tinted with the garment's colour (jade) and has a gilt crest
+      const tint = s.crest ? hexToRgb(inst.col || '#3a8a6a') : null;
+      const m = tint ? (f, x, y) => mix(metal(f, x, y), tint, 0.5) : metal;
+      box('crown', [9, 4.6, 9], [0, 6.6, 0], m); box('nose', [1, 2.6, 0.5], [0, 4.4, -4.75], m);
+      if (s.crest) box('crest', [1.0, 1.6, 7.0], [0, 9.6, 0.4], (f, x, y) => shade(TRIM.gold, 0.88 + noise(x, y, 5) * 0.18));
+      break;
+    }
     case 'hardhat': box('crown', [9.2, 3.6, 9.2], [0, 7.4, 0], (f, x, y, fw, fh) => { const c = cp({ sx: x, sy: y, fx: x, fw, face: f }); return c && f === 'top' && x === Math.floor(fw / 2) ? lighten(c, 0.2) : c; }); box('brim', [10.4, 0.45, 11], [0, 5.8, -0.6]); break;
-    case 'circlet': box('band', [9.3, 0.7, 9.3], [0, 6.2, 0], (f, x, y, fw) => (f === 'front' && Math.abs(x - fw / 2) < 1.2 ? [140, 40, 180] : shade([222, 184, 70], 0.9 + noise(x, y, 3) * 0.15))); break;
+    case 'circlet': {
+      const gem = s.gem === 'jade' ? JADE : s.gem === 'rune' ? RUNE : [140, 40, 180];
+      box('band', [9.3, 0.7, 9.3], [0, 6.2, 0], (f, x, y, fw) => (f === 'front' && Math.abs(x - fw / 2) < 1.2 ? gem : shade([222, 184, 70], 0.9 + noise(x, y, 3) * 0.15)));
+      break;
+    }
+    case 'diadem': {
+      // a circlet rising to a peak over the brow, a glowing rune stone set in it
+      const gold = (f, x, y) => shade([222, 184, 70], 0.9 + noise(x, y, 3) * 0.15);
+      box('band', [9.3, 0.7, 9.3], [0, 6.2, 0], gold);
+      box('peak', [3.4, 2.0, 0.5], [0, 7.2, -4.75], (f, x, y, fw) => (f === 'front' && Math.abs(x - fw / 2 + 0.5) < 1.2 && y >= 1 && y < 3 ? (s.gem === 'jade' ? JADE : RUNE) : gold(f, x, y)));
+      break;
+    }
+    case 'bucket': {
+      box('crown', [8.9, 2.8, 8.9], [0, 7.5, 0]);
+      box('brim', [11.4, 0.5, 11.4], [0, 6.1, 0], (f, x, y, fw) => { const c = cp({ sx: x, sy: y, fx: x, fw, face: f }); return c && f === 'bottom' ? shade(c, 0.78) : c; });
+      break;
+    }
+    case 'eboshi': {
+      // a Shinto priest's tall cap of black lacquered gauze, tilted back
+      const lac = (f, x, y, fw) => shade([34, 32, 36], 0.9 + (x === Math.floor(fw * 0.3) ? 0.6 : 0) + noise(x, y, 6) * 0.1);
+      box('band', [8.2, 0.8, 8.4], [0, 7.9, 0.3], lac);
+      box('cap', [4.2, 5.0, 7.0], [0, 10.4, 1.4], lac, { rot: [-0.35, 0, 0] });
+      break;
+    }
+    case 'headband': {
+      box('band', [9.3, 1.0, 9.3], [0, 5.9, 0]);
+      box('knot', [1.5, 1.4, 1.2], [0, 6.0, 4.9]);
+      for (const sx of [-1, 1]) box('tail' + sx, [0.5, 2.2, 0.4], [sx * 0.5, 4.6, 5.1]);
+      break;
+    }
+    case 'kanzashi': {
+      // a hairpin: a silk flower over the temple, a gold pin through the hair, dangling strands
+      const petal = hexToRgb(inst.col || '#f2a8c0');
+      box('flower', [1.8, 1.8, 1.0], [4.5, 6.8, -1.6], (f, x, y, fw, fh) => (Math.abs(x - fw / 2 + 0.5) < 1 && Math.abs(y - fh / 2 + 0.5) < 1 ? [250, 226, 120] : (x + y) % 2 ? petal : lighten(petal, 0.25)));
+      box('pin', [0.4, 0.4, 3.4], [3.9, 7.4, 0.4], () => TRIM.gold);
+      box('strands', [0.4, 2.2, 0.4], [4.9, 5.2, -1.6], (f, x, y) => (y % 2 ? TRIM.gold : lighten(TRIM.gold, 0.3)));
+      break;
+    }
+    case 'peaked': {
+      // a patrol cap: a dark band, a badge, a black visor
+      box('crown', [9.2, 2.7, 9.4], [0, 7.6, 0.1], (f, x, y, fw, fh) => {
+        const c = cp({ sx: x, sy: y, fx: x, fw, face: f }); if (!c) return null;
+        if (s.badge && f === 'front' && Math.abs(x - fw / 2 + 0.5) < 1 && y >= 1 && y < 3) return TRIM.gold;
+        return f !== 'top' && f !== 'bottom' && y >= fh - 2 ? shade(c, 0.55) : c;
+      });
+      box('visor', [8.0, 0.45, 3.0], [0, 6.3, -5.5], () => [22, 22, 26]);
+      break;
+    }
     case 'scarf': {
       box('scarf', [8.9, 6.6, 8.9], [0, 4.9, 0.05], (f, x, y, fw, fh) => (f === 'front' || f === 'bottom' ? null : cp({ sx: x + (f === 'back' ? 20 : 0), sy: y, fx: x, fw, face: f })));
       box('knot', [2.2, 2, 1.4], [0, 2, 4.9]);

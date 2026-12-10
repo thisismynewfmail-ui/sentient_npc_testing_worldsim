@@ -25,6 +25,14 @@ ARMOR = {
     "hard_hat": {"head": 0.35},
     "wool_coat": {"chest": 0.08, "back": 0.08, "upper_arms": 0.05},
     "trench_coat": {"chest": 0.06, "back": 0.06},
+    # generation 2: the Elder Remnant's wardens wear scale and a crested helm; the Prefectures' padded and work wear
+    "warden_scale_coat": {"chest": 0.5, "abdomen": 0.45, "back": 0.45, "upper_arms": 0.35, "pelvis": 0.2, "thighs": 0.15},
+    "warden_helm": {"head": 0.55},
+    "warden_tabard": {"chest": 0.08, "abdomen": 0.08},
+    "mountain_boots": {"feet": 0.25, "shins": 0.12},
+    "jika_tabi": {"feet": 0.1},
+    "puffer_jacket": {"chest": 0.08, "back": 0.08, "upper_arms": 0.06},
+    "patrol_jacket": {"chest": 0.06, "back": 0.06},
 }
 PART_REGION = {"head": "head", "neck": "neck", "chest": "chest", "abdomen": "abdomen", "pelvis": "pelvis", "back": "back",
                "l_upper_arm": "upper_arms", "r_upper_arm": "upper_arms", "l_forearm": "forearms", "r_forearm": "forearms",

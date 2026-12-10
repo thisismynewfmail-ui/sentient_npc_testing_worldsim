@@ -2424,7 +2424,7 @@ class NPCManager:
             wd["_day"] = stored
             # into their pyjamas or nightgown (wardrobes from older saves get some the first night)
             if "sleep" not in wd:
-                wd["sleep"] = C.nightwear_set(self.rng, n.sex, n.age, 2)
+                wd["sleep"] = C.nightwear_set(self.rng, n.sex, n.age, 2, n.d.get("culture"))
             night = dict(keep)
             for slot, g in (wd.get("sleep") or {}).items():
                 night[slot] = g
