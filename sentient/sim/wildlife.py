@@ -123,6 +123,9 @@ class WildMind:
             return
         if spec["fight"] == "hostile" and spec["wild"] and self._keep_out_of_towns(h, members, rt):
             return
+        if spec["fight"] == "territorial" and spec["wild"] and not getattr(h, "home_checked", False):
+            h.home_checked = True
+            m._clear_home(h)                                   # an older save's colony or den in a town: a new home out there
         if h.alarm and h.mode not in ("hunt", "eat", "hibernate"):
             h.mode = "flee"
             return
@@ -200,8 +203,9 @@ class WildMind:
                         c.state = "idle"
             return
         if thirst > 0.6 and spec["thirst"] > 0 and spec["move"] != "swim" and rt > h.water_fail:
+            margin = m.keep_margin(spec)
             if not h.water or math.dist(h.water[0], h.home) > h.range + 40 or \
-                    (spec["fight"] == "hostile" and m.town_near(h.water[0][0], h.water[0][2], m.TOWN_MARGIN) is not None):
+                    (margin is not None and m.town_near(h.water[0][0], h.water[0][2], margin) is not None):
                 h.water = self._find_water(leader, h)
             if h.water:
                 h.mode = "drink"
@@ -465,7 +469,8 @@ class WildMind:
                     h.hunt_start = rt
                     return
         if fight == "territorial" and kind in ("person", "animal") and c.state not in ("charge", "warn") \
-                and d < spec["territory"] * 1.8 and h.mode not in ("hibernate",) and rt > c.calm_until:
+                and d < spec["territory"] * 1.8 and h.mode not in ("hibernate",) and rt > c.calm_until \
+                and not (kind == "person" and m.in_town(tpos)):          # (nobody is gone for in a town: only if they strike)
             c.state, c.target = "warn", tid
             c.warn_until = rt + 1.2
             c.charge_until = rt + 8.0
@@ -1636,7 +1641,7 @@ class WildMind:
         best = None
         people = self.people()
         spec = h.spec
-        keep_out = spec["fight"] == "hostile" and spec["wild"]      # hostile packs: never into a town or its margin
+        margin = self.m.keep_margin(spec)        # hostile packs and territorial animals: never into a town or its margin
         for _ in range(7):
             a = rng.random() * math.tau
             r = h.range * math.sqrt(rng.random())
@@ -1646,7 +1651,7 @@ class WildMind:
             dd = math.hypot(x - lx, z - lz)
             if dd > 22.0:
                 x, z = lx + (x - lx) / dd * 22.0, lz + (z - lz) / dd * 22.0
-            if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
+            if margin is not None and self.m.town_near(x, z, margin) is not None:
                 continue
             if spec["move"] == "swim":
                 yy = int(math.floor(leader.pos[1]))
@@ -1673,16 +1678,16 @@ class WildMind:
         """A spot in cover near home for the group to rest in: under leaves, by trunks and bushes; else home."""
         w = self.s.world
         rng = self.rng
-        keep_out = h.spec["fight"] == "hostile" and h.spec["wild"]
+        margin = self.m.keep_margin(h.spec)
         base = c.pos if math.dist(c.pos, h.home) < h.range * 1.2 else h.home
-        if keep_out and self.m.town_near(base[0], base[2], self.m.TOWN_MARGIN) is not None:
+        if margin is not None and self.m.town_near(base[0], base[2], margin) is not None:
             base = h.home                                       # a hostile pack lies up out in the wild, never by a town
         best = None
         for i in range(26):
             a = i * GOLDEN
             r = 1.5 + i * 0.55
             x, z = base[0] + math.cos(a) * r, base[2] + math.sin(a) * r
-            if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
+            if margin is not None and self.m.town_near(x, z, margin) is not None:
                 continue
             f = self._floor_near(x, base[1], z, 4, 6)
             if f is None:
@@ -1710,7 +1715,7 @@ class WildMind:
         """The nearest bank within reach of home where the ground meets open water: [bank feet, water]."""
         w = self.s.world
         bx, bz = int(math.floor(c.pos[0])), int(math.floor(c.pos[2]))
-        keep_out = h.spec["fight"] == "hostile" and h.spec["wild"]      # hostile packs don't drink at a town's water
+        margin = self.m.keep_margin(h.spec)      # hostile packs and territorial animals don't drink at a town's water
         for r in range(2, 44, 2):
             pts = []
             for k in range(-r, r + 1, 2):
@@ -1722,7 +1727,7 @@ class WildMind:
                     continue
                 if w.get(x, y, z) != WATER:
                     continue
-                if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
+                if margin is not None and self.m.town_near(x, z, margin) is not None:
                     continue
                 for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     nx, nz = x + dx, z + dz

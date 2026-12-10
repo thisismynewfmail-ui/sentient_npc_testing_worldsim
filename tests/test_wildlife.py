@@ -615,6 +615,9 @@ def main():
         night_t = cr.night_timer
         cr.night_timer = -1e9                                                 # (no things of the night in the way)
         pack2 = herd(cr, "wolf", (ax + 24.5, y0 + 1, az - 29.5), 3, hunger=0.95, thirst=0.0)
+        # (the hunt begins at once: whether a hungry pack starts one is checked above - here, what happens once it gives up;
+        # left to itself the pack sometimes first shies away from the player and never starts within the trial)
+        pack2.mode, pack2.quarry, pack2.phase, pack2.hunt_start = "hunt", p.id, "chase", cr.rt
         ends, early = [], []
         last = [pack2.mode]
 

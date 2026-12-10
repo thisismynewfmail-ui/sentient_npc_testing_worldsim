@@ -139,6 +139,12 @@ def main():
         inside = [h.id for h in packs if cr.town_near(h.home[0], h.home[2], CR.TOWN_MARGIN + h.range * 0.5 - 0.5) is not None]
         check(len(packs) >= 2 and not inside, "the wasteland about %s is stocked with hostile packs (%d within 260 blocks), none homed in a "
               "town or its margin (%s)" % (town["name"], len(packs), inside or "none"))
+        # ... nor do animals that go for whoever comes near them (bees, a bear, crabs, scorpions): their colonies and dens too
+        terr = [h for h in cr.eco.groups.values() if h.spec["fight"] == "territorial" and h.spec.get("wild")
+                and math.hypot(h.home[0] - tx, h.home[2] - tz) < 260]
+        t_inside = [h.id for h in terr if cr.town_near(h.home[0], h.home[2], CR.TERRITORY_MARGIN + h.range * 0.5 - 0.5) is not None]
+        check(not t_inside, "... nor any colony or den of animals that go for whoever comes near them (%d about: %s), none in a town or "
+              "its margin (%s)" % (len(terr), sorted({h.species for h in terr}), t_inside or "none"))
 
         # the scenes below: the player off in the sky (out of every animal's reach), the town's people about as they are
         def pack_at(species, pos, n):
@@ -236,6 +242,21 @@ def main():
         check(snapped and hp.mode == "retreat", "struck in the town by one person a hound snaps back (%s); set on by a second, the pack "
               "is driven off (%s)" % (snapped, hp.mode))
         remove(hp)
+
+        # ---- an older save's bee colony in the street: it stings nobody there, and moves out of the town ---------------------------
+        set_hour(11.0)
+        p.pos = at_angle(edge - 12.0, ang)
+        p.pos[1] = ground(p.pos[0], p.pos[2])
+        hb = pack_at("bee", [p.pos[0] + 1.5, p.pos[1], p.pos[2] + 0.5], 4)        # (homed right there, as an older save had it)
+        hb.home_checked = False
+        n0 = len(hits)
+        run(25)
+        stung = [h for h in hits[n0:] if h["target"] == p.id and h["c"] in set(hb.members)]
+        out = cr.town_near(hb.home[0], hb.home[2], CR.TERRITORY_MARGIN + hb.range * 0.5 - 0.5) is None
+        check(not stung and out, "an older save's bee colony beside someone in the street stings nobody (%d stings) and its home moves "
+              "out of the town (%s)" % (len(stung), out))
+        remove(hb)
+        set_hour(23.0)
 
         # ---- nothing bites through a closed door ----------------------------------------------------------------------------------
         hx, hz = int(tx + math.cos(ang) * (edge + 60.0)), int(tz + math.sin(ang) * (edge + 60.0))
