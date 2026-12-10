@@ -56,8 +56,10 @@ enough for the local planner.
   `calling: "explorer"` and the `explorer` tag; the guild (`guilds[tid]`) keeps the roster, the lodge, what it knows
   (`known`), leads, how far it has explored in each of eight directions, its reports and history. Worlds without
   `explorers.json` take the calling up from the index on the first step (`_late_genesis`).
-* Planning (`_plan`, every few seconds, a few guilds at a time): when a guild is due (`next_t`, every one to three game
-  days), in the morning, `launch()` forms an expedition: the goal (`goals()`: the town's rumours from history2, leads,
+* Planning (`_plan`, every few seconds, a few guilds at a time): when a guild is due (`next_t`, every two to four and
+  a half game days: explorers are home about half the time), in the morning, and the world-wide pace allows (a few of
+  the guilds' own launches per game hour, so a long jump of the clock does not send every guild out at once),
+  `launch()` forms an expedition: the goal (`goals()`: the town's rumours from history2, leads,
   or the least explored direction with the faintest trail), the leader, recruits (`willing()`: liking and trust for
   the leader, curiosity, adventure, free time, no small children; fellow explorers first), supplies (`plan_supplies`:
   rations, water, bedrolls, torches and bandages from the route's walking time out and back, days and nights).
@@ -75,8 +77,10 @@ enough for the local planner.
   into their pockets (items tagged `xp`), the camp set up if they are camping; they walk the route (`journey.Trek`: the
   leader waypoint to waypoint with the local planner, asking for the chunks ahead - `request_ahead` - and replanning
   when blocked; the others follow), build a cairn every `CAIRN_EVERY` blocks, place a real campfire and bedrolls at
-  dusk (`place_camp`) and sleep there (`CampOut`), pack up at dawn (`break_camp`; blocks in unloaded chunks are cleared
-  when they load). When the leader goes out of the world the expedition goes back to the abstract journey, and what
+  dusk (`place_camp`) and sleep there (`CampOut`: kneeling two steps from the fire, sleeping on the half of the bedroll
+  nearer to it - inside its light, which the things of the night keep away from in `sim/creatures.py`, as
+  `perception.light_at` measures it: lights an even number of steps away), pack up at dawn (`break_camp`; blocks in
+  unloaded chunks are cleared when they load). When the leader goes out of the world the expedition goes back to the abstract journey, and what
   they carried returns to the packs (`_dematerialize`).
 * Discoveries (`survey_from`, `note`, `add_discovery`; active members' own eyes too): ancient sites, other peoples'
   towns, hidden towns, resource regions. Whoever carries a pocket telephone (town tech >= `PHONE_TECH`) calls home at

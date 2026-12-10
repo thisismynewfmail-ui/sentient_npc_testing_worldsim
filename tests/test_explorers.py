@@ -6,14 +6,16 @@
   * supplies planned by distance and days; preparing, departing (the town's background life lets them go);
   * a background expedition moves along its route while nobody is near, lays a trail, camps at night;
   * near the player its people come into the world where they are, walk the route with the local planner (asking for
-    the chunks ahead), make a real camp at dusk (campfire, bedrolls) and sleep there, pack it up at dawn; far away
-    again they go back to the abstract journey with their supplies;
+    the chunks ahead), make a real camp at dusk (campfire, bedrolls) and sleep there in the fire's light, pack it up
+    at dawn; far away again they go back to the abstract journey with their supplies;
   * discovering an ancient site (no telephone: the town knows only when they are back) and a hidden town (a telephone:
     the town knows at once, Session.discover_town);
   * follow-ups: a work order for a resource region, a road plan toward a site (laid as path blocks near the player), a
     newly met people (contact, envoys or trade);
-  * guilds send expeditions out by themselves; terrain perception: landmarks in sight and ore in a cliff;
-  * everything survives a save and reload.
+  * guilds send expeditions out by themselves (a few an hour when every guild is due at once); terrain perception:
+    landmarks in sight and ore in a cliff (dug out by a miner);
+  * the clock turned back (/time to an earlier hour) keeps every span;
+  * everything survives a save and reload; anyone marked as out with an expedition that is gone is home again.
 
     python tests/test_explorers.py [seed]
 """
@@ -98,6 +100,18 @@ def wet_samples(lm, pts, allow_bridges=True):
                     continue
                 bad += 1
     return bad
+
+
+def quiet_night(s, center, r=64.0):
+    """Drive off what hunts at night near a camp (wolves are not kept off by a fire - the creatures' rule spares only
+    lit places from the things of the night): this test is about the camp, not about a wolf attack."""
+    if not center:
+        return 0
+    gone = [cid for cid, c in s.creatures.items.items() if getattr(c, "temper", "") in ("predator", "hostile", "undead")
+            and math.dist(c.pos, center) < r]
+    for cid in gone:
+        s.creatures.items.pop(cid, None)
+    return len(gone)
 
 
 def run_bg(s, X, ex, until=None, step=60.0, limit=400):
@@ -466,11 +480,15 @@ def main():
             requested.add((cx, cz))
             return orig_req(cx, cz)
         w.request = req
-        for k in range(80):
-            ticks(s, 20, 0.01)
+        for k in range(160):
+            # (a little real time for every game second: the chunks they ask for are made by worker processes, which
+            # on a busy machine are slow next to a test that runs the clock many times faster than in play)
+            ticks(s, 20, 0.04)
             lead = s.npcs.active.get(ex3["leader"])
             if lead is not None:
                 p.pos = [lead.pos[0] - 6.0, lead.pos[1], lead.pos[2]]
+                if math.hypot(lead.pos[0] - lp0[0], lead.pos[2] - lp0[2]) > 75 and ex3["ri"] > ri0 + 1:
+                    break
             if ex3["state"] != "travelling":
                 break
         w.request = orig_req
@@ -480,9 +498,10 @@ def main():
         check(walked > 25 and (ex3["ri"] > ri0 or ex3["state"] != "travelling"),
               "the leader walks the route with the local planner: %.0f blocks, waypoint %d -> %d (%s)" % (
                   walked, ri0, ex3["ri"], br_.current.name if br_ and br_.current else None))
-        ahead = (ex3.get("route") or {}).get("pts", [])[ex3["ri"]:ex3["ri"] + 2]
-        check(requested and all(any(abs((int(q[0]) >> 4) - c[0]) <= 1 and abs((int(q[2]) >> 4) - c[1]) <= 1 for c in requested) for q in ahead[:1]),
-              "asking for the chunks ahead of them (%d requests)" % len(requested))
+        # (only chunks not there yet are asked for: some of those along the route beyond where the leader set off)
+        along = (ex3.get("route") or {}).get("pts", [])[ri0:]
+        hit = [c for c in requested if any(abs((int(q[0]) >> 4) - c[0]) <= 1 and abs((int(q[2]) >> 4) - c[1]) <= 1 for q in along)]
+        check(hit, "asking for the chunks ahead of them (%d requests, %d of them along the route ahead)" % (len(requested), len(hit)))
         check(ex3.get("cairns") or ex3.get("walked", 0) < 56, "cairns mark the trail (%s)" % ex3.get("cairns"))
         s.npcs.debug_all = True
         snap = next((x for x in s.npcs.snapshots(p.pos) if x["id"] == ex3["leader"]), None)
@@ -496,6 +515,7 @@ def main():
             set_hour(s, 19.8)
             ex3["state"] = "travelling"
             for _ in range(40):
+                quiet_night(s, ex3["pos"])
                 ticks(s, 10, 0.01)
                 if (ex3.get("camp") or {}).get("placed"):
                     break
@@ -506,6 +526,7 @@ def main():
             check(len(beds) >= 1 and all(w.get(*b_["p"]) == B.BEDROLL for b_ in beds), "and %d bedroll(s) laid out" % len(beds))
             set_hour(s, 22.5)
             for _ in range(120):
+                quiet_night(s, fire)
                 ticks(s, 10, 0.005)
                 if all(s.npcs.active.get(m_) and s.npcs.active[m_].sleeping for m_ in ex3["members"]):
                     break
@@ -521,8 +542,24 @@ def main():
                         n_.name, getattr(a_, "name", None), getattr(a_, "phase", None),
                         "walking" if getattr(a_, "mover", None) else ("searching" if getattr(a_, "search", None) else "still"),
                         math.dist(n_.pos, (bed_["s"][0] + 0.5, bed_["s"][1], bed_["s"][2] + 0.5)) if bed_ else -1, "the bedroll" if bed_ else "the fire"))
+            near_c = sorted("%s %.0fm" % (c_.species, math.dist(c_.pos, fire)) for c_ in s.creatures.items.values()
+                            if fire and math.dist(c_.pos, fire) < 48 and getattr(c_, "temper", "") in ("hostile", "undead", "predator"))
             check(len(asleep) == len(ex3["members"]) and all(a_ == "camp" for a_ in acts), "at night they sleep in camp (%s)%s" % (
-                acts, " - awake: %s" % why_ if why_ else ""))
+                acts, " - awake: %s; danger about: %s" % (why_, near_c[:6]) if why_ else ""))
+            # the things of the night keep away from whoever is in the light (sim/creatures.py): the sleepers lie in
+            # the campfire's light as perception.light_at measures it
+            from sentient.ai import perception as PER_
+            lights = [round(PER_.light_at(w, s.npcs.active[m_].pos, s.clock.daylight()), 2) for m_ in asleep]
+            where_ = []
+            for m_ in asleep:
+                n_ = s.npcs.active[m_]
+                a_ = s.npcs.brains[m_].current if s.npcs.brains.get(m_) else None
+                fl_ = [int(math.floor(v)) for v in n_.pos]
+                where_.append("%s at %s (%s from the fire, %s)" % (n_.name, [round(v, 2) for v in n_.pos],
+                              [fl_[0] - fire[0], int(math.floor(n_.pos[1] + 1)) - fire[1], fl_[2] - fire[2]] if fire else None,
+                              "on a bedroll" if getattr(a_, "bed", None) else "on the ground"))
+            check(lights and all(v >= 0.45 for v in lights), "and they sleep in the campfire's light (%s)%s" % (
+                lights, "" if lights and all(v >= 0.45 for v in lights) else " - %s" % where_))
             blocks = list(camp.get("blocks") or [])
             set_hour(s, 7.5)
             for _ in range(40):
@@ -598,7 +635,10 @@ def main():
                       and not any(e_["town"] == t_["id"] for e_ in X.exps.values())), None)
         if tauto:
             set_hour(s, 9.0)
+            for g in X.guilds.values():
+                g["next_t"] = 1e18
             X.guilds[tauto["id"]]["next_t"] = s.clock.t - 1
+            X.recent_launches = []
             before = {e_["id"] for e_ in X.exps.values()}
             for _ in range(len(X.guilds) + 2):
                 X._plan()
@@ -606,6 +646,18 @@ def main():
                     break
             new = [e_ for e_ in X.exps.values() if e_["id"] not in before and e_["town"] == tauto["id"]]
             check(new, "a guild sends an expedition out by itself when it is time (%s: %s)" % (tauto["name"], new[0]["goal"]["name"] if new else None))
+            # every guild due at once (a long jump of the clock): they go out a few an hour, not all together
+            for g in X.guilds.values():
+                g["next_t"] = s.clock.t - 1
+            X.recent_launches = []
+            before = {e_["id"] for e_ in X.exps.values()}
+            for _ in range(len(X.guilds) + 2):
+                X._plan()
+            burst = [e_ for e_ in X.exps.values() if e_["id"] not in before and e_["kind"] == "expedition"]
+            pace_ = max(3, len(X.guilds) // 12)
+            check(0 < len(burst) <= pace_, "with every guild due at once, %d set out in the first hour (at most %d)" % (len(burst), pace_))
+            for e_ in burst:
+                X._finish(e_, ok=False)                  # (called off: the rest of the test wants the roads quiet)
             for g in X.guilds.values():
                 g["next_t"] = 1e18
 
@@ -690,8 +742,11 @@ def main():
                     w.set(spot[0], spot[1], spot[2], 0, 0, ("test", None))
         check(noticed, "a miner notices ore showing in the rock and means to dig it out (%s)" % (noticed, ) if noticed else
               "a miner notices ore showing in the rock and means to dig it out (%s)" % tries_)
+        near_c = sorted("%s %.0fm" % (c_.species, math.dist(c_.pos, p.pos)) for c_ in s.creatures.items.values()
+                        if math.dist(c_.pos, p.pos) < 64 and getattr(c_, "temper", "") in ("hostile", "undead", "predator"))
         check(dug, "the miner dug it out (%s)%s" % (dug, (" after %d other tries: %s" % (len(tries_), tries_)) if tries_ else "")
-              if dug else "the miner dug it out (%s)" % tries_)
+              if dug else "the miner dug it out (%s; danger about: %s; events: %s)" % (
+                  tries_, near_c[:6], [e_.get("kind") for e_ in s.director.active][-4:]))
 
         # ---------------------------------------------------------------- the clock turned back (/time to an earlier hour)
         if X.exps:
@@ -708,7 +763,16 @@ def main():
                   "when the clock is turned back, expeditions and guild plans keep their spans (moved %.0f s and %.0f s)" % (
                       pt0 - ex_c["phase_t"], nt0 - g_c["next_t"]))
             g_c["next_t"] = 1e18
-            s.clock.t += 300.0
+            # ... also when the clock is turned back and an expedition set out in the same tick (/time, then a launch)
+            s.clock.t -= 200.0
+            t_new = next((t_ for t_ in s.towns if X.guilds.get(t_["id"]) and sum(1 for nid in X.guilds[t_["id"]]["members"] if X._free(nid)) >= 1), None)
+            ex_n = X.launch(t_new["id"]) if t_new else None
+            X.step(0.001)
+            if ex_n is not None:
+                check(abs(ex_n["phase_t"] - s.clock.t) < 5.0, "an expedition setting out in that same tick keeps its own time (%.0f s off)" % (
+                    s.clock.t - ex_n["phase_t"]))
+                X._finish(ex_n, ok=False)
+            s.clock.t += 500.0
             X.step(0.01)
 
         # ---------------------------------------------------------------- 10. save and reload

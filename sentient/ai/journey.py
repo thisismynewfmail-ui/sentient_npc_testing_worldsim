@@ -430,12 +430,12 @@ class CampOut(A.Action):
                     self.bed = bed
                     self.mover = self.search = None
                     if not self.go(npc, ctx, bed["s"], near=0.8, max_nodes=900):
-                        self._lie_down(npc, None)
+                        self._lie_down(npc, None, fire, ctx.world)
                         return "run"
                 r = self.move(npc, ctx, dt)
                 npc.anim = "walk" if self.mover is not None else "idle"
                 if r in ("arrived", "stuck"):
-                    self._lie_down(npc, bed)
+                    self._lie_down(npc, bed, fire, ctx.world)
                 return "run"
             # no bedroll: on the ground by the fire
             if self.spot is None:
@@ -445,7 +445,7 @@ class CampOut(A.Action):
             r = self.move(npc, ctx, dt) if (self.mover or self.search) else "arrived"
             npc.anim = "walk" if self.mover is not None else "idle"
             if r in ("arrived", "stuck"):
-                self._lie_down(npc, None)
+                self._lie_down(npc, None, fire, ctx.world)
             return "run"
         # the evening: by the fire
         if fire is not None:
@@ -460,6 +460,8 @@ class CampOut(A.Action):
                     self.mover = self.search = None
                 return "run"
             npc.vel[0] = npc.vel[2] = 0.0
+            if self.spot is not None and math.hypot(self.spot[0] + 0.5 - npc.pos[0], self.spot[2] + 0.5 - npc.pos[2]) < 1.2:
+                npc.pos[0], npc.pos[2] = self.spot[0] + 0.5, self.spot[2] + 0.5     # (settled on the spot by the fire)
             npc.anim = "kneel"
             npc.pose = "hands_to_fire"
             dx, dz = fire[0] + 0.5 - npc.pos[0], fire[2] + 0.5 - npc.pos[2]
@@ -470,27 +472,48 @@ class CampOut(A.Action):
             npc.anim = "squat"
         return "run"
 
+    RING = ((2, 0), (2, 2), (0, 2), (-2, 2), (-2, 0), (-2, -2), (0, -2), (2, -2))
+
     def _ground_spot(self, npc, ctx, fire):
+        """A place by the fire: two steps out from it, straight or diagonal (well within its light - the things of
+        the night keep away from whoever is in the light; see sim/creatures.py and perception.light_at, which looks
+        for lights an even number of steps away), else anywhere near."""
         w = ctx.world
         base = fire or [int(npc.pos[0]), int(npc.pos[1]), int(npc.pos[2])]
         k = hash(npc.id) % 8
-        for j in range(8):
-            ang = (k + j) * math.pi / 4
-            c = nav.nearest_standable(w, int(base[0] + math.cos(ang) * 2), int(base[1]), int(base[2] + math.sin(ang) * 2), 1)
-            if c and (fire is None or (c[0], c[2]) != (fire[0], fire[2])) and w.get(*c) != B.BEDROLL:
-                return c
+        taken = {tuple(getattr(o, "camp_spot", None) or ()) for o in ctx.active.values() if o is not npc}
+        for radius in (0, 1):
+            for j in range(8):
+                ox, oz = self.RING[(k + j) % 8]
+                c = nav.nearest_standable(w, base[0] + ox, base[1], base[2] + oz, radius)
+                if c and fire is not None and not fire[1] - 2 <= c[1] <= fire[1]:
+                    continue                          # (not up on a bank above the fire, nor down a hollow)
+                if c and (fire is None or (c[0], c[2]) != (fire[0], fire[2])) and w.get(*c) != B.BEDROLL and tuple(c) not in taken:
+                    npc.camp_spot = tuple(c)          # (others look for a spot of their own)
+                    return c
         return None
 
-    def _lie_down(self, npc, bed):
+    def _lie_down(self, npc, bed, fire=None, world=None):
         self.asleep = True
         npc.sleeping = True
         npc.anim = "sleep"
         npc.vel = [0.0, 0.0, 0.0]
         if bed is not None:
             head, foot = bed["p"], bed.get("ft") or bed["p"]
-            npc.pos = [(head[0] + foot[0]) / 2.0 + 0.5, head[1] + 0.36, (head[2] + foot[2]) / 2.0 + 0.5]
+            x, z = (head[0] + foot[0]) / 2.0 + 0.5, (head[2] + foot[2]) / 2.0 + 0.5
+            if fire is not None:
+                # (on the half of the bedroll an even number of steps from the fire: within its light as the
+                # creatures judge it - see _ground_spot)
+                x, z = _even_from(x, fire[0]), _even_from(z, fire[2])
+            npc.pos = [x, head[1] + 0.36, z]
             npc.yaw = {0: 0.0, 1: -math.pi / 2, 2: math.pi, 3: math.pi / 2}.get(bed.get("f", 0), 0.0)
             npc.blanket = True
+        elif fire is not None and world is not None:
+            x, z = _even_from(npc.pos[0], fire[0]), _even_from(npc.pos[2], fire[2])
+            c = (int(math.floor(x)), int(math.floor(npc.pos[1] + 0.05)), int(math.floor(z)))
+            ok = nav.node_ok(world, *c)
+            if ok and ok[1] >= nav.STAND_H and (c[0], c[2]) != (fire[0], fire[2]):
+                npc.pos = [x, npc.pos[1], z]
 
     def _wake(self, npc):
         self.asleep = False
@@ -506,6 +529,7 @@ class CampOut(A.Action):
             self._wake(npc)
         npc.near_fire = False
         npc.blanket = False
+        npc.camp_spot = None
         super().stop(npc, ctx)
 
 
@@ -779,6 +803,15 @@ class GatherAt(A.Action):
             self.t = 0.0
             self._next(npc, ctx)
         return "run"
+
+
+def _even_from(v, f):
+    """Nudge a coordinate so that its block is an even number of steps from f: a hair across the boundary it sits
+    on (the middle of a bedroll), else into the next block."""
+    c = math.floor(v)
+    if (c - f) % 2 == 0:
+        return v
+    return c - 0.05 if v - c < 0.5 else c + 1.05
 
 
 # ---------------------------------------------------------------------------

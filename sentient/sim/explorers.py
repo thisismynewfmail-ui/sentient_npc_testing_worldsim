@@ -128,6 +128,7 @@ class Explorers:
         self.next_id = 1
         self.ready = False
         self.t_seen = None           # the clock at the last step (to notice it being turned back)
+        self.recent_launches = []    # clock times of the guilds' own launches in the last game hour (a world-wide pace)
         self.enabled = int(getattr(session.wm, "version", 1) or 1) >= 2
         self.t_fast = 0.0
         self.t_bg = 0.0
@@ -313,6 +314,15 @@ class Explorers:
             self.stats["healed"] = self.stats.get("healed", 0) + healed
         return healed
 
+    def _sync_clock(self):
+        """Notice the clock having been turned back since the last look (called before any new time stamp is written:
+        each step, and a launch or a forced state between steps - the /time command and an admin launch can come in
+        the same tick, and the new expedition's stamps are already in the new time)."""
+        now = self.s.clock.t
+        if self.t_seen is not None and now < self.t_seen - 1.0:
+            self._clock_set_back(self.t_seen - now)
+        self.t_seen = now
+
     def _clock_set_back(self, back):
         """The clock was turned back (the /time command sets an earlier hour of the same day): every time stamp moves
         back with it, so camps, rests, preparations and guild plans keep their spans instead of waiting for the
@@ -332,6 +342,7 @@ class Explorers:
         for r in self.raids:
             if isinstance(r.get("due"), (int, float)):
                 r["due"] -= back
+        self.recent_launches = [t_ - back for t_ in self.recent_launches]
 
     def _install_hooks(self):
         if not self._hooked:
@@ -353,10 +364,7 @@ class Explorers:
             except Exception:
                 traceback.print_exc()
                 self.ready = True
-        now = self.s.clock.t
-        if self.t_seen is not None and now < self.t_seen - 1.0:
-            self._clock_set_back(self.t_seen - now)
-        self.t_seen = now
+        self._sync_clock()
         self.t_fast += dt
         self.t_bg += dt
         self.t_plan += dt
@@ -459,7 +467,10 @@ class Explorers:
         for ex in self.exps.values():
             busy[ex["town"]] = busy.get(ex["town"], 0) + 1
         tids = sorted(self.guilds)
-        if tids:
+        # (a world-wide pace: after a long jump of the clock every guild is due at once - they go out over a few hours)
+        self.recent_launches = [t_ for t_ in self.recent_launches if 0.0 <= now - t_ < GAME_HOUR]
+        pace = max(3, len(tids) // 12)
+        if tids and len(self.recent_launches) < pace:
             for k in range(min(4, len(tids))):
                 self.plan_cursor = (getattr(self, "plan_cursor", -1) + 1) % len(tids)
                 tid = tids[self.plan_cursor]
@@ -472,7 +483,11 @@ class Explorers:
                 if busy.get(tid, 0) >= cap:
                     continue
                 ex = self.launch(tid)
-                g["next_t"] = now + self.rng.uniform(1.0, 2.6) * GAME_DAY if ex else now + 0.3 * GAME_DAY
+                g["next_t"] = now + self.rng.uniform(2.0, 4.5) * GAME_DAY if ex else now + 0.3 * GAME_DAY   # (home half the time)
+                if ex:
+                    self.recent_launches.append(now)
+                    if len(self.recent_launches) >= pace:
+                        break
         self._outings()
         self._work_parties()
         self._build_roads()
@@ -555,6 +570,7 @@ class Explorers:
     def launch(self, tid, goal=None, leader=None, members=None, kind="expedition", state=None):
         """Form an expedition of this town's guild (or an outing / work party): a leader, a goal, recruits.  Returns
         the expedition (preparing) or None."""
+        self._sync_clock()
         t = self.s.town_by_id.get(tid)
         if not t or t.get("hidden"):
             return None
@@ -853,6 +869,7 @@ class Explorers:
     # ================================================================== the state machine
     def force_state(self, ex, state):
         """Move an expedition straight to a state (tests, the admin): what that state needs is set up as it would be."""
+        self._sync_clock()
         if ex["state"] == "preparing" and state != "preparing":
             if not ex.get("prepared"):
                 self._ensure_route(ex)
@@ -1199,7 +1216,7 @@ class Explorers:
             placed.append([fire[0], fire[1], fire[2], fid])
             n_beds = min(len(ex["members"]), int(ex["supplies"].get("bedroll", 0)) + self._carried_count(ex, "bedroll"))
             # bedrolls lie around the fire, heads out, a step away from it
-            spots = ((2, 0, 1), (-2, 0, 3), (0, 2, 2), (0, -2, 0), (2, 2, 1), (-2, -2, 3))
+            spots = ((2, 0, 1), (-2, 0, 3), (0, 2, 2), (0, -2, 0), (2, 2, 1), (-2, -2, 3), (-2, 2, 3), (2, -2, 1))
             for (dx, dz, f) in spots:
                 if len(beds) >= n_beds:
                     break
@@ -1208,7 +1225,9 @@ class Explorers:
                 hx, hz = fx + ddx, fz + ddz
                 c1 = self._camp_cell(fx, fire[1], fz)
                 c2 = self._camp_cell(hx, fire[1], hz)
-                if not c1 or not c2 or c1[1] != c2[1] or self.s.npcs.occupies(*c1) or self.s.npcs.occupies(*c2):
+                # (level with the fire or a step below it: in its light - never up on a bank above it)
+                if not c1 or not c2 or c1[1] != c2[1] or not fire[1] - 1 <= c1[1] <= fire[1] \
+                        or self.s.npcs.occupies(*c1) or self.s.npcs.occupies(*c2):
                     continue
                 bid = B.BEDROLL
                 w.set(c1[0], c1[1], c1[2], bid, f, ("npc", ex["leader"]))
