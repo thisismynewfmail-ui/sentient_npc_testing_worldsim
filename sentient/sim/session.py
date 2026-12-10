@@ -52,9 +52,13 @@ def facing_from_yaw(yaw):
 def create_session(app, save_dir, name, seed, size, options, progress):
     os.makedirs(save_dir, exist_ok=True)
     progress("Shaping the land", 0.02)
-    wm, hist, dt = create_world(seed, size, progress=lambda l, f: progress(l, 0.02 + 0.45 * f))
+    # world options (terrain, era, settlements... sentient/world/options.py) travel in options["world"]
+    from ..world import options as WO
+    wopts = WO.normalize(options.get("world"))
+    wm, hist, dt = create_world(seed, size, progress=lambda l, f: progress(l, 0.02 + 0.45 * f), options=wopts)
+    options = {k: v for k, v in options.items() if k != "world"}
     meta = {"name": name, "seed": seed, "size": size, "created": time.time(), "last_played": time.time(), "version": VERSION,
-            "towns": len(hist.towns), "options": options}
+            "towns": len(hist.towns), "options": options, "world_options": wopts, "world_type": WO.summary(wopts)}
     sess = Session(app, save_dir, meta, wm, hist, fresh=True)
     sess.genesis(options, progress)
     sess.save()
@@ -156,17 +160,29 @@ class Session:
     # ------------------------------------------------------------------ genesis / persistence
     def genesis(self, options, progress):
         rng = random.Random(hash64(self.seed, "genesis"))
+        town = self.townreg.start_town(rng, options.get("start"))
+        # the largest worlds (world options LAZY_SIZE): only the towns around where you start - and the capitals - are
+        # surveyed and peopled now; the rest sleep until someone comes near (TownRegistry.wake)
+        only = None
+        from ..world.options import LAZY_SIZE
+        if self.wm.size >= LAZY_SIZE and town is not None:
+            from .towns import HOME_RADIUS
+            only = {t["id"] for t in self.towns if t.get("capital") or
+                    math.hypot(t["x"] - town["x"], t["z"] - town["z"]) < HOME_RADIUS}
+            only.add(town["id"])
         progress("Planning towns", 0.5)
-        self.townreg.genesis(lambda l, f: progress(l, 0.5 + 0.2 * f))
+        self.townreg.genesis(lambda l, f: progress(l, 0.5 + 0.2 * f), only=only)
         progress("Economy", 0.72)
         self.economy.genesis()
         progress("Raising the people", 0.74)
-        self.npcs.genesis(lambda l, f: progress(l, 0.74 + 0.2 * f))
+        self.npcs.genesis(lambda l, f: progress(l, 0.74 + 0.2 * f), only=only)
         progress("Choosing where you wake", 0.95)
-        town = self.townreg.start_town(rng, options.get("start"))
         self.player = Player(name=options.get("player_name", "Wanderer"))
         self.player.starter_kit(town["culture"] if town else "hearth", rng)
-        if town:
+        wild = self._wild_spawn(town, rng) if (town and options.get("start") == "wilderness") else None
+        if wild is not None:
+            x, y, z = wild                         # (world option: you wake in the wilderness, a walk from the nearest town)
+        elif town:
             x, y, z = self.townreg.spawn_point(town)
         else:
             x, z = self.wm.size // 2, self.wm.size // 2
@@ -181,6 +197,33 @@ class Session:
         _dump(os.path.join(self.dir, "map.json"), self.wm.to_features())
         _dump(os.path.join(self.dir, "history.json"), self.hist.to_json())
         progress("World ready", 1.0)
+
+    def _wild_spawn(self, town, rng):
+        """A spot in the open country 120-260 blocks from a town, on dry, level ground away from every town - by a road
+        when there is one."""
+        wm = self.wm
+        best = None
+        for k in range(160):
+            a = rng.random() * math.tau
+            d = rng.uniform(120, 260)
+            x, z = int(town["x"] + math.cos(a) * d), int(town["z"] + math.sin(a) * d)
+            if not (40 < x < wm.size - 40 and 40 < z < wm.size - 40):
+                continue
+            h, b, info = wm.column(x, z)
+            if info and (info.get("water") is not None or info.get("site") is not None or info.get("lava") is not None
+                         or info.get("ice")):
+                continue
+            if h <= 48 or any(math.hypot(t["x"] - x, t["z"] - z) < t["r"] * 1.4 + 20 for t in self.towns):
+                continue
+            hs = [wm.column(x + dx, z + dz)[0] for dx, dz in ((3, 0), (-3, 0), (0, 3), (0, -3))]
+            if max(hs) - min(hs) > 2:
+                continue
+            score = (2.0 if info and info.get("road") is not None else 0.0) + rng.random()
+            if best is None or score > best[0]:
+                best = (score, x, h + 1, z)
+            if score >= 2.0:
+                break
+        return best[1:] if best else None
 
     def restore(self, progress):
         pdata = _load(os.path.join(self.dir, "player.json"))

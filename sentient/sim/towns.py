@@ -32,6 +32,12 @@ from ..ai import buildmind as BM
 from ..persist import writer
 
 RES = ["food", "wood", "stone", "ore", "cloth", "goods", "luxury", "fuel"]
+# The largest worlds (sentient/world/options.py LAZY_SIZE) keep most towns dormant: planned and on the map from the start,
+# but surveyed (their buildings described) and peopled only the first time someone comes near - the player, or the
+# trickle that wakes the nearest one every little while - so creating and saving a world of thousands of towns stays quick.
+WAKE_RADIUS = 1100.0       # a dormant town this close to the player wakes
+WAKE_TRICKLE = 45.0        # ... and every this many seconds the nearest dormant town wakes anyway (the world fills in)
+HOME_RADIUS = 1500.0       # at creation, the towns this close to where you start are surveyed and peopled at once
 
 # The anchor a piece of furniture makes when someone puts it inside a building (blocks.py "furniture" kind -> anchor kind)
 FURN_ANCHOR = {"bed": "bed", "seat": "seat", "storage": "storage", "wardrobe": "wardrobe", "bath": "bath", "toilet": "toilet",
@@ -132,15 +138,24 @@ class TownRegistry:
         self.planner = BM.PlannerNet(seed=session.seed)
         self.styles = {}         # tid -> StyleNet (trained from the town's standing buildings, on first need)
         self.build_log = []      # recent decisions, for the debug panel
+        self.dormant = set()     # the largest worlds: towns not surveyed yet (no buildings known, nobody living there yet)
+        self.waking = {}         # tid -> future of the town's survey (a worker process)
+        self.wake_pool = None
+        self.wake_t = 0.0
+        self._dormant_saved = set()
 
     # ------------------------------------------------------------------ genesis
-    def genesis(self, progress):
+    def genesis(self, progress, only=None):
+        """Survey the towns (all of them; in the largest worlds only `only` - the rest stay dormant until woken)."""
         s = self.s
         progress("Teaching the eye for beauty", 0.0)
         self.aest = Aesthetics(seed=s.seed)
         self.aest.train(seed=s.seed, n_per=2, epochs=50)
         aj = self.aest.to_json()
         towns = s.towns
+        if only is not None:
+            self.dormant = {t["id"] for t in towns if t["id"] not in only}
+            towns = [t for t in towns if t["id"] in only]
         results = {}
         done = 0
         try:
@@ -164,7 +179,7 @@ class TownRegistry:
                 done += 1
                 if done % 8 == 0:
                     progress("Surveying towns (%d/%d)" % (done, len(towns)), done / len(towns))
-        for t in towns:
+        for t in s.towns:
             self.buildings[t["id"]] = results.get(t["id"], [])
             self.state[t["id"]] = self._new_state(t)
         self._index()
@@ -197,7 +212,13 @@ class TownRegistry:
                                                                     "styles": {tid: st.to_json() for tid, st in self.styles.items()},
                                                                     "log": self.build_log[-40:]})
         for tid, lst in self.buildings.items():
+            if tid in self.dormant:
+                if tid in self._dormant_saved:
+                    continue                      # (asleep: nothing about it changes until it wakes)
+                self._dormant_saved.add(tid)
             writer.write_json(os.path.join(self.dir, "%s.json" % tid), {"buildings": lst, "state": self.state.get(tid)})
+        if self.dormant or os.path.exists(os.path.join(self.dir, "_dormant.json")):
+            writer.write_json(os.path.join(self.dir, "_dormant.json"), {"dormant": sorted(self.dormant)})
 
     def restore(self):
         writer.flush()                    # read back what was just saved, not an older copy
@@ -214,8 +235,19 @@ class TownRegistry:
             self.build_log = bm.get("log") or []
         except (OSError, ValueError, KeyError):
             pass                                  # an older save: the guild starts with fresh minds
+        try:
+            with open(os.path.join(self.dir, "_dormant.json"), "r", encoding="utf-8") as f:
+                self.dormant = set(json.load(f).get("dormant", []))
+        except (OSError, ValueError, AttributeError):
+            self.dormant = set()                  # (every town awake: all worlds but the largest)
+        self._dormant_saved = set(self.dormant)
         for t in self.s.towns:
             path = os.path.join(self.dir, "%s.json" % t["id"])
+            if t["id"] in self.dormant and not os.path.exists(path):
+                self.buildings[t["id"]] = []
+                self.state[t["id"]] = self._new_state(t)
+                self._dormant_saved.discard(t["id"])
+                continue
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     d = json.load(f)
@@ -282,6 +314,13 @@ class TownRegistry:
                  and t["culture"] != "ashen"]
         if mode == "city":
             towns = [t for t in known if t["type"] in ("city", "metropolis")] or towns
+        elif mode in ("village", "hamlet", "farm", "fishing", "mining", "fortress", "monastery"):
+            # (world option: where you wake) a place of that kind, or the usual choice if the world has none
+            towns = [t for t in known if not t["destroyed"] and t["type"] == mode] or towns
+        elif mode == "capital":
+            towns = [t for t in known if not t["destroyed"] and t.get("capital")] or towns
+        elif mode == "random":
+            towns = [t for t in known if not t["destroyed"]] or towns
         if not towns:
             towns = [t for t in known if not t["destroyed"]] or known
         towns.sort(key=lambda t: t["id"])
@@ -564,13 +603,15 @@ class TownRegistry:
         return gain
 
     def step(self, dt):
+        if self.dormant or self.waking:
+            self._wake_step(dt)
         self.timer += dt
         if self.timer < 5.0:
             return
         gdt = self.timer * self.s.clock.scale
         self.timer = 0.0
         for t in self.s.towns:
-            if t["destroyed"]:
+            if t["destroyed"] or t["id"] in self.dormant:
                 continue
             st = self.state.get(t["id"])
             if not st:
@@ -581,6 +622,99 @@ class TownRegistry:
             self._maybe_start_project(t, st)
             for proj in st.get("projects", []):
                 self._unstick_front(proj)
+
+    # ------------------------------------------------------------------ dormant towns (the largest worlds)
+    def is_dormant(self, tid):
+        return tid in self.dormant
+
+    def wake(self, tid, now=False):
+        """Wake a dormant town: its survey runs in a worker process (now=True: right here, for a town someone is already
+        standing in), then its people are raised (NPCManager.populate_soon).  Returns True if it was dormant."""
+        if tid not in self.dormant:
+            return False
+        t = self.s.town_by_id.get(tid)
+        if t is None:
+            self.dormant.discard(tid)
+            return False
+        if now:
+            fut = self.waking.pop(tid, None)
+            if fut is not None:
+                fut.cancel()
+            _, ent = town_directory(t, self.s.seed, self.aest.to_json() if self.aest else None)
+            self._woken(tid, ent)
+            return True
+        if tid in self.waking:
+            return True
+        if self.wake_pool is None:
+            try:
+                ctx = multiprocessing.get_context("spawn")
+                self.wake_pool = cf.ProcessPoolExecutor(max_workers=1, mp_context=ctx)
+            except Exception:
+                self.wake_pool = cf.ThreadPoolExecutor(max_workers=1)
+        try:
+            self.waking[tid] = self.wake_pool.submit(town_directory, t, self.s.seed, self.aest.to_json() if self.aest else None)
+        except Exception:
+            _, ent = town_directory(t, self.s.seed, None)
+            self._woken(tid, ent)
+        return True
+
+    def _woken(self, tid, ent):
+        self.waking.pop(tid, None)
+        if tid not in self.dormant:
+            return
+        self.dormant.discard(tid)
+        self._dormant_saved.discard(tid)
+        self.buildings[tid] = ent
+        for e in ent:
+            self.by_key[e["key"]] = e
+            for gx in range(e["x0"] // 32, e["x1"] // 32 + 1):
+                for gz in range(e["z0"] // 32, e["z1"] // 32 + 1):
+                    self.grid.setdefault((gx, gz), []).append(e["key"])
+        npcs = getattr(self.s, "npcs", None)
+        if npcs is not None:
+            npcs.populate_soon(tid)
+
+    def _wake_step(self, dt):
+        """Finished surveys come in; towns near the player wake; now and then the nearest dormant town wakes anyway."""
+        for tid, fut in list(self.waking.items()):
+            if fut.done():
+                try:
+                    _, ent = fut.result()
+                except Exception as e:
+                    print("waking %s failed (%s): surveying here" % (tid, e))
+                    t = self.s.town_by_id.get(tid)
+                    ent = town_directory(t, self.s.seed, None)[1] if t else []
+                self._woken(tid, ent)
+        self.wake_t += dt
+        if self.wake_t < 1.0 or not self.dormant:
+            return
+        trickle = getattr(self, "trickle_t", 0.0) + self.wake_t
+        self.wake_t = 0.0
+        p = self.s.player.pos
+        near = []
+        for tid in self.dormant:
+            t = self.s.town_by_id.get(tid)
+            if t is None:
+                continue
+            d = math.hypot(t["x"] - p[0], t["z"] - p[2])
+            near.append((d, tid))
+        near.sort()
+        for d, tid in near:
+            t = self.s.town_by_id[tid]
+            if d < t.get("r", 40) * 1.2 + 24:
+                self.wake(tid, now=True)          # (teleported or walked into a sleeping town: it wakes at once)
+            elif d < WAKE_RADIUS and len(self.waking) < 3:
+                self.wake(tid)
+        if trickle >= WAKE_TRICKLE and near and not self.waking:
+            trickle = 0.0
+            self.wake(near[0][1])
+        self.trickle_t = trickle
+
+    def shutdown(self):
+        pool, self.wake_pool = self.wake_pool, None
+        if pool is not None:
+            from ..core import pools
+            pools.retire(pool)
 
     def style_net(self, t):
         """The town's StyleNet, trained on its standing buildings the first time it is needed."""
@@ -667,6 +801,8 @@ class TownRegistry:
         spec = {"kind": kind, "culture": t["culture"], "tier": tier, "tech": t.get("tech", 0.4), "w": w, "d": dd,
                 "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2,
                 "stations": list(info["stations"]) if info else None, "name": info["label"] if info else None, "gen": 2}
+        if t.get("era") not in (None, "mixed"):
+            spec["era"] = t["era"]                        # (a world set in one age builds in its style)
         if store:
             spec["store_id"] = store
         afford = sum(st["stock"].get(r, 0) for r in ("wood", "stone", "goods", "ore", "cloth")) + st.get("treasury", 0) / 20.0
@@ -796,6 +932,8 @@ class TownRegistry:
         spec = {"kind": bkind, "culture": t["culture"], "tier": max(1, min(4, int(tier) + 1)), "tech": t.get("tech", 0.4), "w": w,
                 "d": dd, "seed": self.rng.randint(0, 10 ** 8), "variant": self.rng.randint(0, 99), "residents": 2, "stations": None,
                 "name": None, "gen": 2}
+        if t.get("era") not in (None, "mixed"):
+            spec["era"] = t["era"]
         if style:
             spec["style"] = style
         if self.aest:

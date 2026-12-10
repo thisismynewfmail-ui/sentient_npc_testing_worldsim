@@ -110,7 +110,8 @@ class App:
             out.append({"dir": name, "name": meta.get("name", name), "seed": meta.get("seed"), "created": meta.get("created"),
                         "last_played": meta.get("last_played"), "day": meta.get("day", 0), "label": meta.get("time_label", ""),
                         "towns": meta.get("towns", 0), "npcs": meta.get("npcs", 0), "size": meta.get("size"),
-                        "player_town": meta.get("player_town"), "version": meta.get("version")})
+                        "player_town": meta.get("player_town"), "version": meta.get("version"),
+                        "type": meta.get("world_type") or "Continents"})
         out.sort(key=lambda s: s.get("last_played") or 0, reverse=True)
         return out
 
@@ -166,10 +167,11 @@ class App:
         except (TypeError, ValueError):
             from .core.rng import str_hash
             seed = str_hash(str(seed)) % (2 ** 31) if seed else int(time.time() * 1000) % (2 ** 31)
-        size = int(params.get("size", 4096))
-        size = 2048 if size < 3000 else (4096 if size < 6000 else 8192)
+        from .world import options as WO
+        size = WO.snap_size(params.get("size", 4096))
+        start = params.get("start", "town")
         options = {"party": bool(params.get("party", True)), "player_name": params.get("player_name") or "Wanderer",
-                   "start": params.get("start", "town")}
+                   "start": start if start in WO.START_KEYS else "town", "world": WO.normalize(params.get("world"))}
 
         def work():
             self.unload()
@@ -251,6 +253,18 @@ class App:
             return 200, self.profile_view(), "json"
         if path == "registry":
             return 200, self.registry(), "json"
+        if path == "world_options":
+            from .world import options as WO
+            return 200, WO.schema(), "json"
+        if path == "preview.png":
+            # a quick low-resolution look at the world a seed and options would make (the New World screen)
+            from .world.preview import preview_png
+            try:
+                png = preview_png(q.get("seed"), q.get("size", 4096), q.get("opts"))
+            except Exception as e:
+                traceback.print_exc()
+                return 400, {"error": str(e)}, "json"
+            return 200, png, "image/png"
         if path == "llm/probe":
             return 200, self.llm.probe(force=q.get("force") == "1"), "json"
         if path == "worldmap.png":

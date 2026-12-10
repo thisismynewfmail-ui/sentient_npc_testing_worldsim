@@ -182,11 +182,17 @@ class Weather:
         self.base_h = [0.0] * (G * G)
         self.elev = [0.0] * (G * G)
         self.ocean = [False] * (G * G)
+        big_grid = wm.grid if (self.size >= 16384 and getattr(wm, "grid", None)) else None
         for gz in range(G):
             for gx in range(G):
                 x, z = gx * CELL + CELL // 2, gz * CELL + CELL // 2
                 t01, h01 = wm.climate_at(x, z)
-                h, biome, info = wm.column(x, z)
+                if big_grid is not None:
+                    gG, gc = big_grid["G"], int(getattr(wm, "grid_cell", 64))
+                    gi = min(gG - 1, z // gc) * gG + min(gG - 1, x // gc)
+                    h, biome = big_grid["h"][gi], big_grid["b"][gi]     # (the largest worlds: the map's own grid)
+                else:
+                    h, biome, info = wm.column(x, z)
                 i = gz * G + gx
                 bname = BIOMES[biome]
                 self.base_t[i] = -14.0 + t01 * 44.0
