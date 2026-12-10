@@ -217,7 +217,9 @@ and fog with distance like the world does, and spread wider in fog and mist.
   touched, as they must (nothing else recomputes what they did).
 * Snow appearing or melting re-meshes only its own chunk (`World.set` skips the neighbours for thin layers);
   anything that changes neighbours' faces or light must still mark them.
-* Keep `env_at` cheap: people call it every tick.
+* Keep `env_at` cheap: people call it every tick. It reads the four values it needs through `_env_sample` (temp, speed,
+  kind, storm, computed exactly as `sample` computes them), not the whole `sample`: a field `env_at` starts using must be
+  added there the same way (tests/test_lag.py checks the two agree).
 * Snow is laid and melted in many blocks at once, sometimes just while the browser streams chunks in (a chunk arrives
   with its snow, but the depth may move on while it is on its way). Chunk data comes over HTTP and block edits over the
   socket, so an edit can overtake the data it belongs to: `World.set` keeps edits for chunks still loading

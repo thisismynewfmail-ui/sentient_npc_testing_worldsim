@@ -1,4 +1,5 @@
 """A running world: creation, loading, the simulation loop and the client protocol."""
+import gc
 import json
 import math
 import os
@@ -286,6 +287,7 @@ class Session:
         self.running = False
         if self.thread and self.thread is not threading.current_thread():
             self.thread.join(timeout=5)
+        gc.unfreeze()                  # what this world kept out of the collector's way can be collected again (see _gc_settle)
         # the map's last view and marker, sent as the map closed just before "Save & quit", go into the save too (the
         # other messages wait in the inbox as they were; never wait long for a wedged game thread's lock)
         if self.lock.acquire(timeout=2.0):
@@ -318,7 +320,23 @@ class Session:
                     errors.report("shutting down " + type(sub).__name__)
         self.world.shutdown()
 
+    @staticmethod
+    def _gc_settle():
+        """Python's full garbage collection walks every object the game holds (the world, its towns, the people:
+        about 170,000 in a big town) and stops the game thread for 50-80 ms - more on a slower machine - at a moment
+        of its own choosing, every 20 s or so: a missed snapshot or two, and everyone on screen freezes and then jumps.
+        Instead, the full collection is run at moments where a pause goes unnoticed (the world just loaded, an
+        autosave), and what is left is frozen out of the collector's way (gc.freeze); the collections in between only
+        walk what was made since, a few ms.  Everything is still freed when nothing refers to it any more."""
+        gc.unfreeze()
+        gc.collect()
+        gc.freeze()
+
     def _loop(self):
+        try:
+            self._gc_settle()
+        except Exception:
+            errors.report("settling the garbage collector")
         nxt = time.perf_counter()
         while self.running:
             now = time.perf_counter()
@@ -408,6 +426,10 @@ class Session:
                 self.notify("system", "World saved")
             except Exception:
                 errors.report("the autosave")
+            try:
+                self._gc_settle()              # the save has stopped the game a moment already: collect in the same pause
+            except Exception:
+                errors.report("settling the garbage collector")
 
     def _on_chunk(self, ch):
         self._chunk_q.put(ch)
