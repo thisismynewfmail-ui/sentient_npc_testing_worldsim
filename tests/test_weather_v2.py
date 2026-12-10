@@ -497,7 +497,7 @@ for (let i = 0; i < 30; i++) em.push(i % 16, 63, (i * 7) % 16, EK.maple, 4);
 const chunks = new Map([['0,0', { cx: 0, cz: 0, emit: new Int16Array(em), ids: true, biomes: new Uint8Array(256).fill(BIOME_ID.meadow) }]]);
 const world = { emitVersion: 1, chunk: (cx, cz) => chunks.get(cx + ',' + cz) || null, get: (x, y, z) => (y <= 60 ? 1 : 0),
   lightAt: () => [15, 0], rainHeight: () => 61 };
-const reg = { blocks: [{ solid: false, shape: 'none', tags: [] }, { solid: true, shape: 'cube', tags: [] }] };
+const reg = { blocks: [{ solid: false, shape: 'none', tags: [] }, { solid: true, shape: 'cube', tags: [], tint: 'grass' }] };
 const P = new Particles({ world, reg, settings: { graphics: { weather_particles: true, ambient_particles: true } } }, { add() {} });
 const cam = { x: 6, y: 63, z: 6 };
 const env = { wind: [1, 0], windSpeed: 1, wind01: 0.3, daylight: 0.2, night: 0.9, season: 'autumn', temp: 15, raining: 0, density: 1 };
@@ -519,6 +519,34 @@ console.log(JSON.stringify({ most, top, landed, drawn: P.soft.geo.instanceCount 
 """
 
 
+WORLD_JS = r"""
+// web/js/world.js: a chunk's data comes over HTTP and block edits over the socket, so snow laid (or melting) while
+// a chunk is on its way must not be lost: the edit is kept and replayed when the chunk arrives
+import fs from 'fs';
+const blocks = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const { setup } = await import('./shapes.mjs');
+setup(blocks);
+const { World, VOL } = await import('./world.mjs');
+const id = Object.fromEntries(blocks.map((b) => [b.name, b.id]));
+const w = new World({});
+const at = (c, x, y, z) => c.ids[((((x & 15) << 4) | (z & 15)) * 128) + y];
+w.loading.set('0,0', {});
+w.set(3, 70, 5, id.snow_layer, 1, null);          // arrives first: the chunk is still loading
+w.set(4, 70, 5, id.snow_layer, 1, null);
+w.set(4, 70, 5, 0, 0, null);                      // and melts again before the chunk is in
+w.set(40, 70, 5, id.snow_layer, 1, null);         // a chunk nobody asked for: nothing kept
+const kept = (w.pendingEdits.get("0,0") || []).length, keys = w.pendingEdits.size;
+const buf = new ArrayBuffer(20 + VOL * 3);
+const dv = new DataView(buf);
+'SWC1'.split('').forEach((ch, i) => dv.setUint8(i, ch.charCodeAt(0)));
+dv.setInt32(4, 0, true); dv.setInt32(8, 0, true); dv.setUint32(12, 1, true); dv.setUint32(16, 0, true);
+w._ingest(0, 0, buf);
+w.loading.delete('0,0');
+const c = w.chunk(0, 0);
+console.log(JSON.stringify({ kept, keys, a: at(c, 3, 70, 5), b: at(c, 4, 70, 5), snow: id.snow_layer, left: w.pendingEdits.size }));
+"""
+
+
 def node_check():
     node = shutil.which("node")
     if not node:
@@ -530,7 +558,8 @@ def node_check():
         import re
         three = os.path.join(ROOT, "web", "lib", "three.module.min.js").replace("\\", "/")
         for name, src in (("shapes.mjs", "shapes.js"), ("biomes.mjs", "biomes.js"), ("emitters.mjs", "emitters.js"), ("mesher.mjs", "mesher_worker.js"),
-                          ("particles.mjs", "particles.js"), ("util.mjs", "util.js")):
+                          ("particles.mjs", "particles.js"), ("util.mjs", "util.js"), ("world.mjs", "world.js"), ("net.mjs", "net.js"),
+                          ("cloudfield.mjs", "cloudfield.js")):
             with open(os.path.join(ROOT, "web", "js", src), "r", encoding="utf-8") as f:
                 txt = re.sub(r"from '\./([a-z_]+)\.js'", r"from './\1.mjs'", f.read())
             txt = txt.replace("from 'three'", "from 'file://%s'" % three)
@@ -552,6 +581,20 @@ def node_check():
             check(top["steam"] > 61.5 and top["smoke"] > 70 and pr["landed"] > 0,
                   "steam curls up from the cups, smoke climbs from the chimney, and falling leaves land (steam to %.1f, smoke to %.1f)"
                   % (top["steam"], top["smoke"]))
+        with open(os.path.join(tmp, "blocks.json"), "w", encoding="utf-8") as f:
+            json.dump(B.client_registry(), f)
+        with open(os.path.join(tmp, "world_run.mjs"), "w", encoding="utf-8") as f:
+            f.write(WORLD_JS)
+        r = subprocess.run([node, os.path.join(tmp, "world_run.mjs"), os.path.join(tmp, "blocks.json")], capture_output=True, text=True, timeout=60, cwd=tmp)
+        try:
+            wr = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            wr = None
+        if wr is None:
+            check(False, "the browser's world ran in Node (%s)" % (r.stderr.strip()[-400:] or r.stdout.strip()[-400:]))
+        else:
+            check(wr["kept"] == 3 and wr["keys"] == 1 and wr["a"] == wr["snow"] and wr["b"] == 0 and wr["left"] == 0,
+                  "snow laid or melted while a chunk streams in is kept and replayed when it arrives (%s)" % json.dumps(wr, sort_keys=True))
         with open(os.path.join(tmp, "run.mjs"), "w", encoding="utf-8") as f:
             f.write(NODE_JS)
         with open(os.path.join(tmp, "blocks.json"), "w", encoding="utf-8") as f:

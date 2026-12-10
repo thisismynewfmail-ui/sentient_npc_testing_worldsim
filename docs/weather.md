@@ -141,10 +141,11 @@ map's edge. Leaves cast dappled shadows through the holes in their texture.
 cups (a thread of steam), stoves and cooking stations (steam), chimney pots (smoke, more when it is cold and in the
 evening), campfires (smoke and embers), braziers (embers), maple / golden / autumn leaves (falling leaves all year),
 blossom (petals, more in spring), other broadleaf trees (falling leaves in autumn). Leaves only fall from blocks
-over open air. Fireflies rise round the camera on warm, dry nights over meadows and swamps (fewer over plains,
-rivers and forest edges). Two pools of instanced camera-facing sprites (soft ones blended, glowing ones added) are
-moved on the CPU without allocating; soft ones take the light where they started (steam in a lit café at night is
-lit by its lamps).
+over open air. Fireflies rise round the camera on warm, dry nights over the grass and still water of meadows and
+swamps (fewer over plains, rivers and forest edges; never over roofs or paving). Two pools of instanced
+camera-facing sprites (soft ones blended, glowing ones added) are moved on the CPU without allocating (about 0.2 ms a
+frame with both pools full); soft ones take the light where they started (steam in a lit café at night is lit by its
+lamps), and steam and smoke also take on the colour of the air they drift in (warm grey at sunset, dark at night).
 
 **Glow (`glow.js`).** Additive halos round the nearest lamps (lanterns, hanging and paper lanterns, rune lamps, neon,
 LED panels, lamps, torches, campfires, braziers), pulled toward the camera so the lamp's own faces don't cut them,
@@ -184,3 +185,7 @@ and fog with distance like the world does, and spread wider in fog and mist.
 * Snow appearing or melting re-meshes only its own chunk (`World.set` skips the neighbours for thin layers);
   anything that changes neighbours' faces or light must still mark them.
 * Keep `env_at` cheap: people call it every tick.
+* Snow is laid and melted in many blocks at once, often right after a world loads - just while the browser streams
+  chunks in. Chunk data comes over HTTP and block edits over the socket, so an edit can overtake the data it belongs
+  to: `World.set` keeps edits for chunks still loading (`pendingEdits`) and `_ingest` replays them in order. Without
+  that, a chunk can keep showing snow that has long melted (or miss snow that fell).

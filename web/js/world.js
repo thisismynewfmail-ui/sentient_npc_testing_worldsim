@@ -364,6 +364,7 @@ export class World {
     this.game = game;
     this.chunks = new Map();
     this.loading = new Map();
+    this.pendingEdits = new Map();     // chunk key -> block edits that arrived while the chunk was loading
     this.viewDist = 7;
     this.center = [0, 0];
     this.workers = [];
@@ -460,7 +461,17 @@ export class World {
     if (y < 0 || y >= H) return;
     const cx = x >> 4, cz = z >> 4;
     const c = this.chunks.get(cx + ',' + cz);
-    if (!c || !c.ids) return;
+    if (!c || !c.ids) {
+      // a chunk still on its way: its data comes over HTTP and edits over the socket, so the data may be older than
+      // this edit (snow laid or melting while the world streams in) - keep the edit and replay it once the chunk is in
+      const k = cx + ',' + cz;
+      if (this.loading.has(k)) {
+        let q = this.pendingEdits.get(k);
+        if (!q) this.pendingEdits.set(k, (q = []));
+        if (q.length < 20000) q.push([x, y, z, id, meta, tile]);
+      }
+      return;
+    }
     const i = ((((x & 15) << 4) | (z & 15)) * H) + y;
     const old = c.ids[i];
     c.ids[i] = id;
@@ -548,6 +559,7 @@ export class World {
       if (e.name !== 'AbortError' && !this.disposed) console.warn('chunk', cx, cz, e.message);
     } finally {
       this.loading.delete(k);
+      this.pendingEdits.delete(k);          // (not loaded after all: a later fetch brings it fresh)
     }
   }
 
@@ -580,6 +592,13 @@ export class World {
       if (!dx && !dz) continue;
       const n = this.chunks.get((rcx + dx) + ',' + (rcz + dz));
       if (n && n.ids) this._markDirty(n, false);
+    }
+    // edits that came in while it was on its way, in order (each sets one block outright, so replaying one the data
+    // already holds changes nothing, and the last word on every block wins)
+    const pend = this.pendingEdits.get(k);
+    if (pend) {
+      this.pendingEdits.delete(k);
+      for (const e of pend) this.set(e[0], e[1], e[2], e[3], e[4], e[5]);
     }
     this.game.emit && this.game.emit('chunk', c);
   }

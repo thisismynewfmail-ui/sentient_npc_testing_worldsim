@@ -39,6 +39,7 @@ in vec3 iRot;
 out vec2 vUv;
 out vec4 vColor;
 out float vDist;
+out float vPuff;
 void main() {
   vec4 mv = viewMatrix * vec4(iPos, 1.0);
   float c = cos(iRot.x), s = sin(iRot.x);
@@ -50,6 +51,7 @@ void main() {
   vUv = vec2((position.x + 0.5 + iRot.z) * 0.25, position.y + 0.5);
   vColor = iColor;
   vDist = length(mv.xyz);
+  vPuff = step(1.5, iRot.z) * step(iRot.z, 2.5);       // steam and smoke
 }`;
 const FRAG = /* glsl */`
 precision highp float;
@@ -62,6 +64,7 @@ uniform float uAdd;
 in vec2 vUv;
 in vec4 vColor;
 in float vDist;
+in float vPuff;
 out vec4 fragColor;
 void main() {
   vec4 t = texture(uTex, vUv);
@@ -69,8 +72,9 @@ void main() {
   if (a < 0.01) discard;
   vec3 rgb = t.rgb * vColor.rgb;
   float fog = max((1.0 - exp(-vDist * uHaze)) * 0.88, smoothstep(uFogNear, uFogFar, vDist));
+  // steam and smoke take on the colour of the air they drift in: warm grey at sunset, pale by day, dark at night
   if (uAdd > 0.5) fragColor = vec4(rgb * (1.0 - fog), a);
-  else fragColor = vec4(mix(rgb, uFogColor, fog), a);
+  else fragColor = vec4(mix(rgb, uFogColor, max(fog, vPuff * 0.3)), a);
 }`;
 
 // a 64 x 16 sheet of four white 16 x 16 sprites (tinted per particle): a maple leaf, a petal, a soft blocky puff, a
@@ -87,10 +91,10 @@ function atlas() {
   // petal: a small rounded heart-like blob
   const pet = ['....##.##.....', '...########...', '..##########..', '..##########..', '...########...', '....######....', '.....####.....', '......##......'];
   pet.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === '#') px(16 + x + 1, y + 4, 1); }));
-  // puff: a square with soft stepped edges
+  // puff: a round blob with soft stepped rings (round, so a turning puff never shows corners)
   for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-    const d = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
-    const a = d < 4.5 ? 0.95 : d < 6 ? 0.6 : d < 7.2 ? 0.22 : 0;
+    const r = Math.hypot(x - 7.5, y - 7.5) / 7.5;
+    const a = r < 0.5 ? 0.92 : r < 0.72 ? 0.62 : r < 0.9 ? 0.3 : r < 1.0 ? 0.1 : 0;
     if (a) px(32 + x, y, a);
   }
   // glow dot: a bright core and a soft halo
@@ -304,8 +308,8 @@ export class Particles {
       p[o + LIFE] = (fire ? 5.0 : 7.0) + r() * 3.0;
       p[o + S0] = fire ? 0.25 : 0.35; p[o + S1] = (fire ? 1.6 : 2.4) + r() * 0.8;
       p[o + ROTV] = (r() - 0.5) * 0.4;
-      const gr = fire ? 0.62 + r() * 0.12 : 0.5 + r() * 0.16;
-      p[o + R] = gr; p[o + G] = gr; p[o + B] = gr * 1.03; p[o + A] = fire ? 0.38 : 0.5;
+      const gr = fire ? 0.68 + r() * 0.12 : 0.62 + r() * 0.16;            // pale wood smoke
+      p[o + R] = gr; p[o + G] = gr; p[o + B] = gr * 1.03; p[o + A] = fire ? 0.38 : 0.44;
       p[o + LIT] = this._light(x, y + 1.5, z, env);
     } else {
       const petal = kind === EK.blossom;
@@ -349,9 +353,11 @@ export class Particles {
     const c = w.chunk(ix >> 4, iz >> 4);
     if (!c || !c.biomes || !c.ids) return;
     if (r() > FB[c.biomes[((ix & 15) << 4) | (iz & 15)]]) return;
+    // over grass or still water only: not on roofs, paving or in the treetops
     const gy = w.rainHeight(ix, iz);
-    const top = w.get(ix, gy - 1, iz);
-    if (gy <= 0 || top <= 0 || this.game.reg.blocks[top].tags.includes('leaves') || Math.abs(gy - cam.y) > 24) return;
+    const top = gy > 0 ? w.get(ix, gy - 1, iz) : 0;
+    const tb = top > 0 ? this.game.reg.blocks[top] : null;
+    if (!tb || !(tb.tint === 'grass' || tb.tint === 'water') || Math.abs(gy - cam.y) > 24) return;
     const pool = this.glow;
     const o = pool.take();
     if (o < 0) return;
@@ -361,7 +367,7 @@ export class Particles {
     p[o + HX] = x; p[o + HZ] = z; p[o + GROUND] = gy;
     p[o + VX] = 0; p[o + VY] = 0; p[o + VZ] = 0;
     p[o + LIFE] = 8 + r() * 8;
-    p[o + S0] = 0.16 + r() * 0.06; p[o + S1] = p[o + S0];
+    p[o + S0] = 0.3 + r() * 0.1; p[o + S1] = p[o + S0];
     p[o + ROT] = 0; p[o + ROTV] = 0; p[o + FLIP] = 1;
     p[o + R] = 0.78; p[o + G] = 1.0; p[o + B] = 0.36; p[o + A] = 1; p[o + LIT] = 1;
   }
@@ -448,7 +454,7 @@ export class Particles {
         s = p[o + S0] + (p[o + S1] - p[o + S0]) * Math.sqrt(k);
       } else if (kind === SMOKE) {
         a *= Math.min(1, k * 5) * (1 - k);
-        lit = p[o + LIT];
+        lit = 0.4 + 0.6 * p[o + LIT];
         s = p[o + S0] + (p[o + S1] - p[o + S0]) * Math.sqrt(k);
       } else if (kind === EMBER) {
         a *= (1 - k) * (0.6 + 0.4 * Math.sin(t * 30 + p[o + SEED]));
