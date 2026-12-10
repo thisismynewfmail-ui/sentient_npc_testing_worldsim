@@ -33,6 +33,16 @@ tools/build_windows.sh: a small C launcher (tools/launcher/launcher.c, MinGW-w64
 carrying the official CPython 3.12.10 runtime for Windows and the game as a
 compressed payload. Both builds run the same game.
 
+To refresh the game inside the included exe from your copy of the source (any OS,
+any Python 3, no compiler or download needed):
+
+    python tools/build_windows.py --reuse buildhere/SentientWorldSim.exe
+
+It keeps the launcher and the Python runtime and packs the current main.py,
+sentient\ and web\ beside them. A rebuilt exe unpacks into a fresh folder under
+%LOCALAPPDATA%\SentientWorldSim\ on its first start; your worlds in
+SentientWorldData\ are not touched.
+
 RUN FROM SOURCE (any OS)
 ------------------------
     python main.py            (Python 3.10+, no extra packages needed)

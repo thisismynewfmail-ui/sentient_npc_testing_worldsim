@@ -13,7 +13,8 @@ The game is a local Python server (simulation, AI, world generation) with an HTM
 **Windows:** run `buildhere/SentientWorldSim.exe`. The console window is the world server; the game
 opens in your browser. Close the console (or use *Quit* in the menu) to save and exit. Saves live in
 `buildhere/SentientWorldData/`. See `buildhere/README.txt`. To rebuild the exe on Windows, run
-`buildhere/build.bat` (PyInstaller).
+`buildhere/build.bat` (PyInstaller). On any OS, `python3 tools/build_windows.py --reuse
+buildhere/SentientWorldSim.exe` packs the current game into the existing exe's launcher and runtime.
 
 **From source (any OS):** Python 3.10+ and a WebGL2 browser.
 

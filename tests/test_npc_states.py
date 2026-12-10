@@ -268,10 +268,19 @@ def main():
                         or (bare2.outfit.get("outer_top") or {}).get("k") == shirt["k"]:
                     got = True
                     break
+            worn = False
+            ex_before = bare2.modesty_exposure()
+            if got:
+                for i in range(900):
+                    s._tick(0.05)
+                    if (bare2.outfit.get(shirt.get("slot") or "outer_top") or {}).get("k") == shirt["k"]:
+                        worn = True
+                        break
             mgr.brains[bare2.id].decide = orig_decide
             check(not errs, "a garment on the ground near them breaks nothing (%s)" % (errs[:2],))
             check(src is not None and src[0] == "ground", "they know it is there to put on (%s)" % (src,))
             check(got, "and they go and pick it up (%s; exposure %.2f)" % (bare2.d.get("activity"), bare2.modesty_exposure()))
+            check(worn, "then put it on (%s; exposure %.2f -> %.2f)" % (bare2.d.get("activity"), ex_before, bare2.modesty_exposure()))
     finally:
         try:
             app.unload()
