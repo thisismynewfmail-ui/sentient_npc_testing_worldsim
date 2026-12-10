@@ -204,7 +204,8 @@ def main():
         ear = next((o for o in sorted(mgr.active.values(), key=lambda o: math.dist(o.pos, p.pos))
                     if o.alive and o is not n and o.age >= 16 and not o.d.get("party")), None)
         if ear is not None:
-            ear.pos = [outside[0] + 3.5, outside[1], outside[2] - 4.5]
+            c1 = nav.nearest_standable(w, outside[0] + 3, outside[1], outside[2] - 4, 3) or (outside[0] + 3, outside[1], outside[2] - 4)
+            ear.pos = [c1[0] + 0.5, c1[1], c1[2] + 0.5]             # on the ground nearby (the land is not flat everywhere)
             mgr.brains[ear.id].finish(mgr, interrupted=True)
             mgr.brains[ear.id].switch(mgr_idle(mgr, 40.0), mgr)
         acts = set()
