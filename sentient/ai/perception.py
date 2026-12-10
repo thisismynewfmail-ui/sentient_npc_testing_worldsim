@@ -10,8 +10,8 @@ Sight
   * crouching, stillness, darkness and the target's stealth skill slow detection;
     awareness builds up over time and decays when the target is out of view
 Hearing
-  * every noise has a loudness and a kind (footsteps, voice, gunshot, scream,
-    thunder, door, breaking block); perceived loudness falls with distance and
+  * every noise has a loudness and a kind (footsteps, voice, gunshot, scream, a
+    call for help, thunder, door, breaking block); perceived loudness falls with distance and
     with walls in between; anxious or stressed listeners (and anyone at night)
     are more sensitive; the brain learns the direction to the source
 """
@@ -155,8 +155,11 @@ def hear(world, ear, noise, sensitivity=1.0):
     dy = noise.pos[1] - ear[1]
     dz = noise.pos[2] - ear[2]
     d = math.sqrt(dx * dx + dy * dy + dz * dz)
-    base = {"footsteps": 10.0, "voice": 22.0, "shout": 45.0, "scream": 60.0, "gunshot": 140.0, "thunder": 220.0, "door": 14.0,
-            "break": 18.0, "fight": 30.0, "music": 30.0, "explosion": 160.0, "animal": 26.0, "bell": 120.0, "callout": 55.0}.get(noise.kind, 20.0)
+    # a call for help ("help": someone shut in or held, shouting for anyone to come) is a voice at its loudest - as far
+    # as a scream; it used to fall through to the default and carried no further than talking
+    base = {"footsteps": 10.0, "voice": 22.0, "shout": 45.0, "scream": 60.0, "help": 60.0, "gunshot": 140.0, "thunder": 220.0,
+            "door": 14.0, "break": 18.0, "fight": 30.0, "music": 30.0, "explosion": 160.0, "animal": 26.0, "bell": 120.0,
+            "callout": 55.0}.get(noise.kind, 20.0)
     rng = base * noise.loud * sensitivity
     if d > rng:
         return 0.0, None, d

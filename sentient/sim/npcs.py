@@ -1301,13 +1301,18 @@ class NPCManager:
                     if br:
                         br.interrupt = "noise"
                 elif nz.kind in ("scream", "help"):
-                    # someone screaming (or calling for help) is in trouble, not the trouble: the fear has no face, only a place
-                    n.mind.feel("fear", 0.18 * lvl * (1.2 - n.stats.get("courage", 0.5)), None,
-                                "someone screamed" if nz.kind == "scream" else "someone was calling for help", nz.pos, now)
+                    # someone screaming (or calling for help) is in trouble, not the trouble: the fear has no face, only a
+                    # place.  A call for help is one call: it frightens - and turns heads - once, not on every look round
+                    # for the seconds it hangs in the air; calls come again every few seconds for as long as someone is
+                    # shut in, and heard eight times over each they left a whole neighbourhood too frightened to move
+                    fresh = nz.kind != "help" or self._fresh_call(n, nz)
+                    if fresh:
+                        n.mind.feel("fear", 0.18 * lvl * (1.2 - n.stats.get("courage", 0.5)), None,
+                                    "someone screamed" if nz.kind == "scream" else "someone was calling for help", nz.pos, now)
                     if nz.kind == "help" and nz.src:
                         n.d.setdefault("help_heard", {})[nz.src] = [round(nz.pos[0], 1), round(nz.pos[1], 1), round(nz.pos[2], 1), now]
                     br = self.brains.get(n.id)
-                    if br and lvl > 0.25:
+                    if fresh and br and lvl > 0.25:
                         br.interrupt = "noise"
                 elif nz.kind in ("lock", "rattle") and nz.src != n.id and lvl > 0.1:
                     SIT.mark(n)                    # a key turning, a handle tried: can I still get out?
@@ -1345,6 +1350,21 @@ class NPCManager:
                 n.mind.approach("anxiety", expo * 0.9 * (0.6 + mod * 0.8), 0.12, None, "someone might see me like this", priv, now)
                 n.mind.approach("embarrassment", expo * 0.35 * (0.5 + mod), 0.08, None, "anyone could come by", priv, now)
         n.debug["light"] = round(light, 2)
+
+    @staticmethod
+    def _fresh_call(n, nz):
+        """Is this the first time this listener hears this particular call?  (A noise lasts a few seconds and is heard
+        on every look round while it does.)"""
+        last = getattr(n, "calls_heard", None)
+        if last is None:
+            last = n.calls_heard = {}
+        if last.get(nz.src, -1e9) >= nz.t:
+            return False
+        last[nz.src] = nz.t
+        if len(last) > 32:
+            for k in sorted(last, key=last.get)[:16]:
+                last.pop(k, None)
+        return True
 
     def _saw_collared(self, n, pc, holder, now):
         """Someone in view is wearing a collar on a chain: shock, fear or anger, and - once - it is a crime they saw
@@ -3185,8 +3205,8 @@ class NPCManager:
             n.vel[0] = (p.pos[0] - n.pos[0]) * k / max(dt, 1e-3)
             n.vel[2] = (p.pos[2] - n.pos[2]) * k / max(dt, 1e-3)
             np_, nv, og, hit = nav.move_entity(self.s.world, n.pos, n.vel, dt)
-            if hit and og:
-                nv[1] = 6.5
+            if hit and og and nav.ledge_ahead(self.s.world, np_, n.vel[0], n.vel[2]):
+                nv[1] = nav.HOP_V                     # up a step of up to a block (as the Leashed action does)
             n.pos, n.vel, n.on_ground = np_, [0.0, nv[1], 0.0], og
 
     # -- captivity: what the escape actions ask of the world -------------------------------------------------
@@ -3313,26 +3333,34 @@ class NPCManager:
 
     def escape_leader(self, n):
         """A fellow captive taking the lead: (id, breach) if they're breaking through somewhere (lend a hand), or
-        (id, None) if they're making their escape (keep with them).  None if nobody is."""
+        (id, None) if they're making their escape (keep with them).  Shut in, someone outside who can be heard breaking
+        in to get them out counts too - they push from their side of the same door or wall.  None if nobody is."""
         st = SIT.state(n)
         reg = st.get("encl")
         ids = None if reg is not None else {f[0] for f in st.get("fellows") or ()}
         best = None
+        outside = None
         for o in self.active.values():
             if o is n or not o.alive:
                 continue
+            br = self.brains.get(o.id)
+            cur = br.current if br else None
             if reg is not None:
                 if A.feet_cell(o) not in reg.cells:
+                    # breaking in from outside to get someone in here out - and heard at it (the shout, the blows)
+                    if outside is None and isinstance(cur, A.BreakOut) and cur.rescue and cur.phase == "break" \
+                            and any(h[3] == o.id for h in (getattr(n, "heard", None) or ())):
+                        b_ = cur.kw.get("breach") or {}
+                        if b_.get("from") is not None and tuple(b_["from"]) in reg.cells:
+                            outside = (o.id, b_)
                     continue
             elif o.id not in ids:
                 continue
-            br = self.brains.get(o.id)
-            cur = br.current if br else None
             if isinstance(cur, A.BreakOut) and cur.phase == "break" and not cur.rescue:
                 return (o.id, cur.kw.get("breach"))
             if isinstance(cur, A.Escape) and best is None:
                 best = (o.id, None)
-        return best
+        return outside or best
 
     def rescue_target(self, n):
         """Someone shut in whom this person has heard calling for help, or can see, with a way through to them from

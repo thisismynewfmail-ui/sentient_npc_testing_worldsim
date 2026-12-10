@@ -22,6 +22,7 @@ STAND_H = 1.8
 DUCK_H = 1.45
 STEP = 0.6
 GRAV = 26.0
+HOP_V = 8.1        # take-off speed of a hop onto a ledge of up to a block (apex ~1.25 blocks: a little margin)
 
 _BOXCACHE = {}
 _FULL = ((0.0, 0.0, 0.0, 1.0, 1.0, 1.0),)
@@ -198,6 +199,96 @@ def embedded(world, pos, w=W_HALF, h=STAND_H):
     """True if a standing body at pos overlaps solid blocks (stuck inside a fence, wall or furniture)."""
     return _overlaps(world, pos[0] - w + 0.02, pos[1] + 0.05, pos[2] - w + 0.02, pos[0] + w - 0.02, pos[1] + min(h, DUCK_H) - 0.05,
                      pos[2] + w - 0.02)
+
+
+def _seg_hits_box(x0, y0, z0, dx, dy, dz, bx):
+    """Does the segment p0 + t*d, t in (0.02, 0.98), pass through the box (x0, y0, z0, x1, y1, z1)?"""
+    t0, t1 = 0.02, 0.98
+    for p, d, lo, hi in ((x0, dx, bx[0], bx[3]), (y0, dy, bx[1], bx[4]), (z0, dz, bx[2], bx[5])):
+        if abs(d) < 1e-9:
+            if p <= lo or p >= hi:
+                return False
+            continue
+        a, b = (lo - p) / d, (hi - p) / d
+        if a > b:
+            a, b = b, a
+        t0, t1 = max(t0, a), min(t1, b)
+        if t0 >= t1:
+            return False
+    return True
+
+
+def segment_clear(world, a, b):
+    """True if nothing a body would bump into lies on the straight line from a to b - a chain or a rope pulled taut
+    between them runs straight, not round a corner, a door jamb, a fence or a tree.  (Unloaded chunks count as in
+    the way.)  Walks the voxels the line passes through and tests their collision boxes exactly."""
+    x0, y0, z0 = a
+    dx, dy, dz = b[0] - x0, b[1] - y0, b[2] - z0
+    ix, iy, iz = int(math.floor(x0)), int(math.floor(y0)), int(math.floor(z0))
+    ex, ey, ez = int(math.floor(b[0])), int(math.floor(b[1])), int(math.floor(b[2]))
+    sx, sy, sz = (1 if dx > 0 else -1), (1 if dy > 0 else -1), (1 if dz > 0 else -1)
+    tdx = abs(1.0 / dx) if dx else 1e30
+    tdy = abs(1.0 / dy) if dy else 1e30
+    tdz = abs(1.0 / dz) if dz else 1e30
+    tx = ((ix + (1 if dx > 0 else 0)) - x0) / dx if dx else 1e30
+    ty = ((iy + (1 if dy > 0 else 0)) - y0) / dy if dy else 1e30
+    tz = ((iz + (1 if dz > 0 else 0)) - z0) / dz if dz else 1e30
+    seen = set()
+    for _ in range(abs(ex - ix) + abs(ey - iy) + abs(ez - iz) + 1):
+        # the voxel itself, and the one below it: fences, walls and gates stand 1.5 high, into the voxel above theirs
+        for vy in (iy, iy - 1):
+            if (ix, vy, iz) in seen:
+                continue
+            seen.add((ix, vy, iz))
+            bid = world.get(ix, vy, iz)
+            if bid is None:
+                if vy == iy:
+                    return False
+                continue
+            if bid:
+                for bx in block_boxes(world, ix, vy, iz, bid):
+                    if _seg_hits_box(x0, y0, z0, dx, dy, dz, (ix + bx[0], vy + bx[1], iz + bx[2], ix + bx[3], vy + bx[4], iz + bx[5])):
+                        return False
+        if (ix, iy, iz) == (ex, ey, ez):
+            break
+        if tx < ty and tx < tz:
+            ix += sx
+            tx += tdx
+        elif ty < tz:
+            iy += sy
+            ty += tdy
+        else:
+            iz += sz
+            tz += tdz
+    return True
+
+
+def ledge_ahead(world, pos, dx, dz):
+    """Is there a step up just ahead in direction (dx, dz) - higher than STEP (the body doesn't simply step onto it) but
+    no more than a block, with room to stand on top and headroom for the hop - that a body pulled or pushed that way
+    should hop onto?  The same ledges the path planner hops ('jump'); never the top of a fence or a wall."""
+    x, y, z = pos
+    cx0, cz0 = int(math.floor(x)), int(math.floor(z))
+    yc = int(math.floor(y + 0.05))
+    cells = []
+    if abs(dx) > 1e-3:
+        cells.append((int(math.floor(x + (W_HALF + 0.2) * (1 if dx > 0 else -1))), cz0))
+    if abs(dz) > 1e-3:
+        cells.append((cx0, int(math.floor(z + (W_HALF + 0.2) * (1 if dz > 0 else -1)))))
+    for cx, cz in cells:
+        if (cx, cz) == (cx0, cz0):
+            continue
+        for yy in (yc + 1, yc):
+            ok = node_ok(world, cx, yy, cz)
+            if ok:
+                rise = ok[0] - y
+                sb = world.get(cx, yy - 1, cz)
+                # onto plain ground or a plain block only, as PathSearch hops - never onto furniture, a bed, a chest
+                plain = bool(sb) and B.SHAPE[sb] in ("cube", "farmland") and not (B.FURNITURE[sb] or B.CONTAINER[sb] or B.IS_STATION[sb])
+                if plain and STEP < rise <= 1.0 + 1e-6 and ok[1] >= STAND_H and headroom(world, cx0, yc, cz0, y) >= rise + STAND_H - 0.05:
+                    return True
+                break
+    return False
 
 
 # set by the NPC manager: door_occupied(x, y, z, who) -> True while someone (else) stands in or right by a doorway
@@ -598,7 +689,7 @@ class Mover:
             np_, nv, og, hit = move_entity(world, ent.pos, ent.vel, dt, h=DUCK_H if ent.crouch else STAND_H)
         ent.pos, ent.vel, ent.on_ground = np_, nv, og
         if hit and og and (ts - ent.pos[1]) > 0.6:
-            ent.vel[1] = 8.1  # hop onto a ledge: apex ~1.25 blocks, a little margin over one block
+            ent.vel[1] = HOP_V  # hop onto a ledge: apex ~1.25 blocks, a little margin over one block
         # waypoint reached?
         if dist < 0.35 and abs(ent.pos[1] - ts) < 0.7:
             self.i += 1

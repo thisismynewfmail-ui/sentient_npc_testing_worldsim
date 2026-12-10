@@ -208,11 +208,17 @@ Every active person's situation is read with each look around (`situation.update
   (kick a door in, smash a window, pound through a thin wall; several people at one spot add up;
   `block_damage`), `CallForHelp` (heard far off as `help`), `Plead` (beg, demand, bargain or reason, by
   persona: `plead_style`), `Cower` (into the corner farthest from the threat; hugging themselves when there is
-  none), despair (`Emote`), and following a fellow who leads (`escape_leader`). What was just tried counts for
-  less for a while, so they vary it. Cornered (`st["cornered"]`: danger close and nowhere to run, or a `Flee`
-  that failed) the brave fight and the rest cower. Others who hear calls for help (`help_heard`) or see someone
-  shut in come and break them out when duty, kindness or courage is enough (`Brain._rescue`,
-  `rescue_target`).
+  none), despair (`Emote`), and following a fellow who leads (`escape_leader`). Nobody kicks a door in before
+  trying it: `BreakOut` is offered once a try has failed (`cap["tries"]`) - after one for the bold, after a
+  couple for anyone - and at once only in a panic (frantic above 0.45). What was just tried counts for less for
+  a while, so they vary it. Shut in and believing it, they don't hide (the generic fear `Hide` is left out: it
+  can't be broken off, and kept them crouched in the cell after a way had opened) - they cower instead. Cornered
+  (`st["cornered"]`: danger close and nowhere to run, or a `Flee` that failed) the brave fight and the rest
+  cower. Others who hear calls for help (`help_heard`) or see someone shut in come and break them out when duty,
+  kindness or courage is enough (`Brain._rescue`, `rescue_target`); whoever is inside and hears them at it pushes
+  from their side of the same door or wall (`escape_leader` counts a rescuer outside). A call for help carries as
+  far as a scream (`perception.hear`) and each call is felt once (`_fresh_call`: a noise is heard on every look
+  round for the seconds it lasts, and calls come every few seconds).
 
 The F10 overlay shows `HELD nn% FRANTIC nn% HOPE nn%`, the size of the space and `LOCKED`, `ALIKE n`,
 `CORNERED`; the F6 panel shows the same in a line.
@@ -224,10 +230,17 @@ takes it off (or picks a dropped chain up again). On: `n.d["collar"] = {by, t, p
 doing), a memory, fear and anger by temperament, a crime witnessed (`witness`, kidnapping), and the
 non-interruptible `Leashed` action. In it their mood (`leash_mood`) - comply, plead, resist, panic, fight -
 changes as they tire, as time goes on and with how they feel; past `COLLAR_LEN` the chain drags them along it
-(harder for those who come, softer for those who fight it), round corners and back through doorways by a path
-when they are caught on something (`route`, never a detour the chain couldn't take); a yank (`collar_tug`)
-jerks them a step or two toward the player. Lines by mode (`leash_line`), humiliation when watched, and
-onlookers who see someone on a chain take it as a kidnapping (`_saw_collared`; guards act). `_leash_step`
+(harder for those who come, softer for those who fight it). It runs straight unless something stands in the line
+from collar to hand (`nav.segment_clear`: a door jamb, a corner, a fence, a tree - bending over the lip of a terrace
+or a drop doesn't count: `Leashed._straight` also tries the line level at the higher end); then, as it tightens, it
+pulls them round it by a path (`route`, never a detour the chain couldn't take) - at once, not after they have slid
+along the inside of a wall away from the doorway it runs through - and again whenever they are caught on something.
+Pulled into a step of up to a block they hop up it as a walker does (`nav.ledge_ahead`, `nav.HOP_V`). A yank
+(`collar_tug`) jerks them a step or two toward the player, stumbling - the way the chain runs if it is caught round a
+corner, and up a step if one is in the way. Lines by mode (`leash_line`), humiliation when watched, and
+onlookers who see someone on a chain take it as a kidnapping (`_saw_collared`; guards act, and family and friends
+who come to dislike the holder enough may go for them - a grudge only turns into blows from 14 up: `grudge_target`
+in `Brain.candidates`; a younger child's anger comes out as a tantrum instead). `_leash_step`
 drops the chain if the two end up far apart (the collar stays on; the chain trails behind them). Off
 (`collar_off`): a memory, relief, an intention to report it, and a reaction of their own (`flee`, `rage`,
 `relief`, `cold`); the calm ones go back to what they were doing (`_restore_activity`). Everything is saved

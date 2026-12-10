@@ -37,8 +37,16 @@ the partial path to the closest reachable cell. If the person stands in a cell s
 `Mover.step(entity, world, dt, on_door)` walks waypoint to waypoint with `move_entity` physics: it opens
 doors ahead (and the one it stands in), closes them behind (never on someone in the doorway -
 `nav.door_occupied` is set by the NPC manager), walks through the free side of an open doorway, ducks under
-low ceilings, climbs ladders, swims, and hops (8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
+low ceilings, climbs ladders, swims, and hops (`HOP_V` 8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
 means `stuck`; actions then re-plan a few times before giving up.
+
+Bodies moved by something other than a path (a person dragged on the collar's chain, `actions.Leashed`) use two
+helpers: `ledge_ahead(world, pos, dx, dz)` - a step up just ahead of more than `STEP` and at most a block, with room
+to stand on it and headroom for the hop (the same ledges the planner hops: plain blocks, never furniture or a fence
+or wall top) - and
+`segment_clear(world, a, b)`, which walks the voxels on a straight line (and the ones below them, for the 1.5-high
+fences and walls) and tests their collision boxes exactly: a chain pulled taut runs straight only if it is true.
+A hop of less than `HOP_V` falls short of a full block (`move_entity` only steps up 0.6 on the ground).
 
 ## Locked doors
 
