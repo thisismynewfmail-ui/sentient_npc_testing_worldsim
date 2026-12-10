@@ -121,9 +121,15 @@ export class SettingsWindow {
     el.appendChild(this.row('View distance', this.range('graphics.view_distance', 3, 14, 1, (v) => v + ' chunks'), 'Higher needs a faster PC and CPU for world generation'));
     el.appendChild(this.row('Render scale', this.range('graphics.pixel_ratio', 0.5, 1.5, 0.05, (v) => Math.round(v * 100) + '%')));
     el.appendChild(this.row('Frame limit', this.select('graphics.max_fps', [[0, 'Unlimited (vsync)'], [30, '30'], [60, '60'], [90, '90'], [144, '144']])));
-    el.appendChild(this.row('Clouds', this.check('graphics.clouds')));
-    el.appendChild(this.row('Weather particles', this.check('graphics.weather_particles')));
-    el.appendChild(this.row('Fog', this.check('graphics.fog')));
+    el.appendChild(this.row('Clouds', this.check('graphics.clouds'), 'Blocky clouds that follow the weather'));
+    el.appendChild(this.row('Cloud shadows', this.check('graphics.cloud_shadows'), 'Soft shadows of the clouds drifting over the land'));
+    el.appendChild(this.row('Weather particles', this.check('graphics.weather_particles'), 'Rain and snow falling'));
+    el.appendChild(this.row('Ambient particles', this.check('graphics.ambient_particles'), 'Falling leaves and petals, steam, chimney and campfire smoke, embers, fireflies (with weather particles on)'));
+    el.appendChild(this.row('Lamp glow', this.check('graphics.glow'), 'Lanterns, lamps, neon and fires glow at dusk and at night'));
+    el.appendChild(this.row('Biome colours', this.check('graphics.biome_colors'), 'Grass, leaves and water take the colours of their land and season'));
+    el.appendChild(this.row('Snow and wet ground', this.check('graphics.ground_fx'), 'Snow lying on the ground, roofs and leaves; surfaces dark and glistening after rain'));
+    el.appendChild(this.row('Fog', this.check('graphics.fog'), 'Distance haze and weather fog'));
+    el.appendChild(this.row('Sun shadows', this.check('graphics.sun_shadows'), 'Blocks cast shadows in the sun (needs a fast graphics card)'));
     el.appendChild(this.row('NPC detail', this.select('graphics.npc_detail', [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']])));
   }
 

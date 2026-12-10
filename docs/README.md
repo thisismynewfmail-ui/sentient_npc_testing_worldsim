@@ -11,11 +11,13 @@ the architecture page, then read the page for the system you want to change.
 | [society.md](society.md) | Conversations, news and gossip, trade between people, crime reporting and guards, player chat and the LLM |
 | [body.md](body.md) | The body model: heat balance, hunger and thirst, wounds and bleeding, consciousness, death |
 | [navigation.md](navigation.md) | Walkable cells, the incremental path search and its budget, the mover (doors, hops, drops), rules for new block shapes |
+| [worldgen.md](worldgen.md) | World generation: generation versions, the world map (rivers, biomes, sites), the history (lost age, hidden people, peoples, trade, stances, naming), chunks, buildings |
 | [wildlife.md](wildlife.md) | The species catalogue, herds, packs and flocks, senses, hunts, rest, water, safe ground, seasons, regional populations, folding far animals away, saving |
 | [explorers.md](explorers.md) | Routes over the world map, seeing the land (landmarks, ore, caves, water), the explorers' guilds and their expeditions, follow-ups |
 | [content.md](content.md) | Adding blocks, items, recipes, clothing, profession stations and stores, buildings |
 | [building.md](building.md) | How towns decide what to build, choose a design, and how their people raise it: the construction order, reach, scaffolding, materials and substitutes, crews, the debug view |
 | [client.md](client.md) | The browser: entity interpolation, the person model and skin, faces, animations and poses, lighting, debug views |
+| [weather.md](weather.md) | The weather and what it leaves on the ground (snow, wet ground, ice), its save; sky, clouds, haze, biome colours, snow cover, ambient particles and lamp glow |
 | [persistence.md](persistence.md) | Save layout, the background save writer, keeping old saves loading |
 | [testing.md](testing.md) | The test suite, what each test proves, and how to write a new one |
 

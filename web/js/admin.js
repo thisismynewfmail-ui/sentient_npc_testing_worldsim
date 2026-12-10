@@ -89,7 +89,7 @@ export class Admin {
       sel([['', 'Calendar'], ['0', 'Spring'], ['1', 'Summer'], ['2', 'Autumn'], ['3', 'Winter']], (v) => send({ op: 'season', i: v === '' ? null : +v }), ''),
       sel([['', 'Seasons run'], ['0', 'Lock spring'], ['1', 'Lock summer'], ['2', 'Lock autumn'], ['3', 'Lock winter']], (v) => send({ op: 'season_lock', i: v === '' ? null : +v }), ''),
       h('span', { class: 'muted' }, 'WEATHER'),
-      sel([['auto', 'Natural'], ['clear', 'Clear'], ['rain', 'Rain'], ['storm', 'Storm'], ['snow', 'Snow'], ['blizzard', 'Blizzard'], ['fog', 'Fog']], (v) => g.link.send({ t: 'weather_set', kind: v, seconds: 1200 }), 'auto'),
+      sel([['auto', 'Natural'], ['clear', 'Clear'], ['overcast', 'Overcast'], ['rain', 'Rain'], ['storm', 'Storm'], ['snow', 'Snow'], ['blizzard', 'Blizzard'], ['fog', 'Fog']], (v) => g.link.send({ t: 'weather_set', kind: v, seconds: 1200 }), 'auto'),
       h('button', { class: 'btn small', onclick: () => send({ op: 'bright_night', on: !g.env.clock?.bright_night }) }, 'Bright night'),
       h('button', { class: 'btn small', onclick: () => { g.player.fly = !g.player.fly; g.ui.notify('system', 'Fly ' + (g.player.fly ? 'on' : 'off')); } }, 'Fly'),
       h('button', { class: 'btn small', onclick: () => send({ op: 'god', on: !(g.hud && g.hud.god) }) }, 'God'),
