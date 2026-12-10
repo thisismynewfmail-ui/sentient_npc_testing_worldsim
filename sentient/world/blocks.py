@@ -22,6 +22,7 @@ byte whose meaning depends on the block shape:
             both sides; web/js/shapes.js signParts)
   gate/floodgate : bit2 open, bit0 axis for gates
   carpet/wool/neon : colour is in the block id itself
+  plate   : (the NPC Display Stand) no meta; its settings live in its tile (sim/display.py)
 
 Collision shapes are expressed in local block space [0,1]^3 and must match the
 client implementation in web/js/blockshapes.js exactly.
@@ -651,6 +652,13 @@ for _k, _label, _prof, _store, _col, _motif in STATION_DEFS_V2:
     PROFESSION_TO_STATION.setdefault(_prof, _k)
 STATION_DEFS = STATION_DEFS + STATION_DEFS_V2
 
+# The NPC Display Stand: a shallow alien plate that holds a person in a floating stasis field (sim/display.py).
+# Appended: ids above never move.  Never generated in any world.
+DISPLAY_STAND = _add("display_stand", "NPC Display Stand", shape="plate", **{"pass": "opaque"},
+                     tex={"top": "display_top", "side": "display_side", "bottom": "display_side", "front": "display_emit"},
+                     hardness=3.0, tool="pickaxe", mat="metal", light=6, color=(60, 200, 230),
+                     tags=["alien", "device", "display", "metal"], value=20)
+
 NUM_BLOCKS = len(BLOCKS)
 assert NUM_BLOCKS < 65535
 
@@ -736,6 +744,8 @@ def collision_boxes(block_id, meta, neighbor=None):
         return ((0.0, 0.0, 0.0, 1.0, 15.0 / 16.0, 1.0),)
     if shape == "carpet":
         return ((0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0),)
+    if shape == "plate":
+        return ((0.0, 0.0, 0.0, 1.0, 3.0 / 16.0, 1.0),)           # the NPC Display Stand (web/js/shapes.js: the same box)
     if shape == "layer":
         h = (meta & 7) / 8.0
         if h <= 0:
