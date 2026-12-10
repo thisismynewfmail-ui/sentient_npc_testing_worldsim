@@ -85,12 +85,13 @@ export class Menu {
     const name = stop(h('input', { type: 'text', value: 'New World', maxlength: 40 }));
     const seed = stop(h('input', { type: 'text', placeholder: 'random' }));
     const pname = stop(h('input', { type: 'text', value: 'Wanderer', maxlength: 24 }));
-    const size = h('select', {}, h('option', { value: 2048 }, 'Region (2048 × 2048) — quicker'), h('option', { value: 4096, selected: true }, 'Continent (4096 × 4096)'));
+    const size = h('select', {}, h('option', { value: 2048 }, 'Region (2048 × 2048) — quicker'), h('option', { value: 4096, selected: true }, 'Continent (4096 × 4096)'),
+      h('option', { value: 8192 }, 'Vast lands (8192 × 8192) — slow'));
     const start = h('select', {}, h('option', { value: 'town' }, 'A town or village'), h('option', { value: 'city' }, 'A city'));
     const party = h('input', { type: 'checkbox', checked: true });
     p.body.appendChild(field('World name', name));
     p.body.appendChild(field('Seed', seed, 'Same seed, same world'));
-    p.body.appendChild(field('Size', size));
+    p.body.appendChild(field('Size', size, 'Centuries of history are written for every world: peoples, wars, trade, a lost age'));
     p.body.appendChild(field('Your name', pname));
     p.body.appendChild(field('Start in', start));
     p.body.appendChild(field('Adventuring party', party, 'Begin with companions and their animals'));
@@ -147,16 +148,44 @@ export class Menu {
     const b = clear(this.mid);
     const bar = h('div');
     const msg = h('div', { class: 'muted', style: { marginTop: '8px' } }, 'Starting...');
-    const box = panel(label, { noclose: true, style: { marginTop: '22vh', maxWidth: '520px' } });
+    // the chronicle, told as it is written: the lost age, the first peoples, then the centuries year by year
+    const chron = h('div', { class: 'chronicle hidden' });
+    const box = panel(label, { noclose: true, style: { marginTop: '12vh', maxWidth: '640px' } });
     box.body.appendChild(h('div', { class: 'bar', style: { width: '100%' } }, bar));
     box.body.appendChild(msg);
+    box.body.appendChild(chron);
     b.appendChild(box);
+    let told = 0;
+    const tell = (line) => {
+      let el;
+      const m = /^Year (\d+): (.*)$/.exec(line);
+      if (m) el = h('div', { class: 'chr-line' }, h('span', { class: 'chr-year' }, m[1]), h('span', {}, m[2]));
+      else if (line.startsWith('Before memory:')) el = h('div', { class: 'chr-line chr-lost' }, h('span', { class: 'chr-year' }, 'before'), h('span', {}, line.slice(15)));
+      else el = h('div', { class: 'chr-line chr-head' }, line);
+      chron.appendChild(el);
+      while (chron.childNodes.length > 40) chron.removeChild(chron.firstChild);
+      chron.scrollTop = chron.scrollHeight;
+    };
+    // history is written in seconds; it is told at a reading pace while the towns and their people are made
+    const queue = [];
+    const pump = () => {
+      if (this.mode !== 'progress') return;
+      if (queue.length) { tell(queue.shift()); chron.classList.remove('hidden'); }
+      setTimeout(pump, queue.length > 40 ? 140 : queue.length > 15 ? 280 : 560);
+    };
+    pump();
     const poll = async () => {
       try {
         const st = await apiGet('state');
         const j = st.job || {};
         bar.style.width = Math.round((j.progress || 0) * 100) + '%';
-        msg.textContent = j.label || '';
+        msg.textContent = (j.label || '').startsWith('Year ') ? 'Writing history' : (j.label || '');
+        const lines = j.chronicle || [];
+        const total = j.chronicle_n || lines.length;
+        if (total > told) {
+          for (const line of lines.slice(Math.max(0, lines.length - (total - told)))) queue.push(line);
+          told = total;
+        }
         if (j.error) { msg.textContent = 'Failed: ' + j.error; msg.style.color = '#ff7a6a'; this.mode = 'home'; return; }
         if (j.done && st.session) { this.boot.startGame(); return; }
       } catch (e) { msg.textContent = 'Waiting for the server...'; }

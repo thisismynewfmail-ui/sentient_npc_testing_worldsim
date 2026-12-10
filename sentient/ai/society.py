@@ -205,6 +205,21 @@ def landmarks(mgr, tid):
             seat = next((a for a in e.get("anchors", []) if a["k"] == "seat"), None)
             if seat:
                 out.append(("company", seat, e["key"]))
+    # the town's wells stand in the street (plan features, not buildings): everyone knows where to draw water
+    t = mgr.s.town_by_id.get(tid) if hasattr(mgr.s, "town_by_id") else None
+    if t is not None and not t.get("destroyed"):
+        try:
+            from ..build.city_engine import plan_town
+            plan = plan_town(t, mgr.s.seed)
+            y = plan["y"]
+            for f in plan.get("features", []):
+                if f.get("type") in ("well", "fountain"):
+                    x, z = f["x"], f["z"]
+                    side = next(((x + dx, z + dz) for dx, dz in ((0, 1), (0, -1), (1, 0), (-1, 0)) if (x + dx, z + dz) in plan["streets"]),
+                                (x, z + 1))          # stand on the street beside it
+                    out.append(("water", {"k": "water_source", "p": [x, y + 1, z], "s": [side[0], y + 1, side[1]]}, None))
+        except Exception:
+            pass
     cache[tid] = (sig, out)
     return out
 

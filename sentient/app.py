@@ -112,11 +112,21 @@ class App:
         return out
 
     # ------------------------------------------------------------------ progress
+    CHRONICLE_TAGS = ("Year ", "Before memory:", "The chronicle begins")
+
     def progress(self, label, frac):
         with self.lock:
             if self.job:
                 self.job["label"] = label
                 self.job["progress"] = round(float(frac), 3)
+                if label.startswith(self.CHRONICLE_TAGS):
+                    # the history as it is being written: the New World screen shows it line by line
+                    ch = self.job.setdefault("chronicle", [])
+                    if not ch or ch[-1] != label:
+                        ch.append(label)
+                        self.job["chronicle_n"] = self.job.get("chronicle_n", 0) + 1
+                        if len(ch) > 80:
+                            del ch[:len(ch) - 80]
         self.broadcast({"t": "progress", "label": label, "p": round(float(frac), 3)})
 
     def _run_job(self, kind, fn):
@@ -154,7 +164,7 @@ class App:
             from .core.rng import str_hash
             seed = str_hash(str(seed)) % (2 ** 31) if seed else int(time.time() * 1000) % (2 ** 31)
         size = int(params.get("size", 4096))
-        size = 2048 if size < 3000 else 4096
+        size = 2048 if size < 3000 else (4096 if size < 6000 else 8192)
         options = {"party": bool(params.get("party", True)), "player_name": params.get("player_name") or "Wanderer",
                    "start": params.get("start", "town")}
 

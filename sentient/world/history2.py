@@ -16,6 +16,7 @@ fight, suffer plagues and leave ruins, heroes and villains), set in a deeper wor
 """
 import math
 import random
+import re
 
 from ..core.rng import hash64, clamp
 from . import names as N
@@ -113,6 +114,16 @@ def _lower_first(s):
     return s[:1].lower() + s[1:]
 
 
+_CAPS_JOIN = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
+def _tidy(name):
+    """'Smog Hollow', not 'SmogHollow'; 'Gallows Heap', not 'Gallows heap' (every word of a place name is capitalised)."""
+    if not name:
+        return name
+    return " ".join(w[:1].upper() + w[1:] for w in _CAPS_JOIN.sub(" ", name).split(" "))
+
+
 class History2(History):
     def __init__(self, seed, worldmap, years=520, n_civs=None):
         if n_civs is None:
@@ -128,33 +139,52 @@ class History2(History):
         self._used_names = set()
 
     # ------------------------------------------------------------------ names
-    QUALIFIERS = {"neo": ["Kita-%s", "Minami-%s", "Higashi-%s", "Nishi-%s", "Shin-%s", "Oku-%s"],
-                  "elder": ["%s Vael", "%s Aur", "High %s", "Deep %s", "%s Ith"],
-                  "meridian": ["%s Heights", "%s Park", "%s Crossing", "%s Point", "Upper %s"],
-                  "sun": ["%s al-Bahr", "Wadi %s", "%s Oasis", "Little %s"],
-                  "frost": ["%s Fjord", "%s Holt", "%s Strand", "Inner %s"]}
+    def _take(self, nm):
+        if nm and nm not in self._used_names:
+            self._used_names.add(nm)
+            return True
+        return False
 
-    def _unique_name(self, r, culture):
-        """A place name no other town of the world already has."""
-        for _ in range(24):
-            nm = N.place_name(r, culture)
-            if nm not in self._used_names:
-                self._used_names.add(nm)
+    def _name(self, r, culture, founder=None, mother=None):
+        """Every place of a version-2 world is named here, by the chronicle, never by hand: drawn from its people's
+        lexicon (names.py), or taken from the place's own story - the founder's family, the town its settlers came
+        from.  No two places share a name."""
+        roll = r.random()
+        if founder is not None and roll < 0.3:
+            nm = _tidy(N.founder_place(r, culture, founder))
+            if self._take(nm):
                 return nm
-        base = N.place_name(r, culture)
-        forms = self.QUALIFIERS.get(culture, ["Upper %s", "Lower %s", "Little %s", "Old %s", "Great %s", "%s Cross", "%s End"])
-        for k in range(200):
-            nm = r.choice(forms) % base if k < 60 else "%s %d" % (base, k)
-            if nm not in self._used_names:
-                self._used_names.add(nm)
+        if mother is not None and mother.get("culture") == culture and roll < 0.55:
+            nm = _tidy(N.sister_place(r, culture, mother.get("name")))
+            if self._take(nm):
                 return nm
-        return base
+        for _ in range(48):
+            nm = _tidy(N.place_name(r, culture))
+            if self._take(nm):
+                return nm
+        # the lexicon is spent: the story names the place, or two old names are joined as towns that grew together are
+        nm = None
+        for _ in range(96):
+            if founder is not None:
+                nm = _tidy(N.founder_place(r, culture, founder))
+                if self._take(nm):
+                    return nm
+            if mother is not None and mother.get("culture") == culture:
+                nm = _tidy(N.sister_place(r, culture, mother.get("name")))
+                if self._take(nm):
+                    return nm
+            nm = "%s-%s" % (_tidy(N.place_name(r, culture)), _tidy(N.place_name(r, culture)))
+            if self._take(nm):
+                return nm
+        return nm
 
     # ------------------------------------------------------------------ the chronicle, told as it is written
     def log(self, year, etype, text, civs=(), towns=(), persons=(), imp=1):
         eid = super().log(year, etype, text, civs, towns, persons, imp)
         if any(c in self._hidden_civs for c in civs) or any(t in self._hidden_towns for t in towns):
             self.events[eid]["secret"] = True
+        elif getattr(self, "_held", None) is not None and imp >= 2:
+            self._held.append((year, text))           # the first peoples rising: told after the chronicle's opening line
         elif self._progress is not None and imp >= 2 and year >= START_YEAR and year - self._last_told >= 6:
             self._last_told = year
             try:
@@ -180,9 +210,13 @@ class History2(History):
             for pc in self.precursors:
                 progress("Before memory: %s, %d to %d, ended by %s" % (pc["name"], pc["start"], pc["end"], pc["fate"]), 0.0)
         self._found_hidden()
+        self._held = [] if progress else None
         self._found_civs()
+        held, self._held = self._held or [], None
         if progress:
             progress("The chronicle begins: %d peoples in the year %d" % (len([c for c in self.civs if not c.get("hidden")]), START_YEAR), 0.0)
+            for (year, text) in held[:12]:
+                progress("Year %d: %s" % (year, text), 0.0)
         for y in range(START_YEAR, START_YEAR + self.years):
             self._year(y)
             if progress and (y - START_YEAR) % 25 == 0 and y - self._last_told >= 25:
@@ -216,7 +250,7 @@ class History2(History):
         r.shuffle(arts)
         y = first_start
         for k in range(n):
-            nm = self._unique_name(r, "elder")
+            nm = self._name(r, "elder")
             start, end = y, y + lens[k]
             fate, how = last_fate if k == n - 1 else fates[k % len(fates)]
             pc = {"id": "x%d" % k, "name": r.choice(PRECURSOR_FORMS) % nm, "seat_name": nm, "start": start, "end": end, "fate": fate,
@@ -251,7 +285,7 @@ class History2(History):
                "tech": TECH0["elder"], "techs": [], "relations": {}, "wars": {}, "founded": (heirs["end"] if heirs else START_YEAR - 400),
                "fallen": False, "ruler": None, "treasury": 400.0, "dynasty": N.surname(r, "elder"), "towns": [], "hidden": True,
                "heirs_of": heirs["id"] if heirs else None}
-        civ["name"] = "The Hidden Halls of %s" % self._unique_name(r, "elder")
+        civ["name"] = "The Hidden Halls of %s" % self._name(r, "elder")
         self.civs.append(civ)
         self._hidden_civs.add(civ["id"])
         self._hidden_towns.update(t["id"] for t in chosen)
@@ -260,7 +294,8 @@ class History2(History):
         for k, t in enumerate(chosen):
             t["civ"] = civ["id"]
             t["culture"] = "elder"
-            t["name"] = self._unique_name(r, "elder")
+            # the first valley's town is the seat; the others were settled from it and share its root
+            t["name"] = self._name(r, "elder", mother=chosen[0] if k else None)
             t["founded"] = civ["founded"] + r.randint(0, 60)
             t["pop"] = 220.0 + r.random() * 260
             t["wealth"] = 0.55
@@ -318,7 +353,7 @@ class History2(History):
                    "government": r.choice(H1.GOVERNMENTS[cult]), "values": vals, "tech": TECH0[cult] + r.uniform(-0.03, 0.03),
                    "techs": [], "relations": {}, "wars": {}, "founded": START_YEAR - r.randint(20, 300), "fallen": False,
                    "ruler": None, "treasury": 100.0, "dynasty": N.surname(r, cult), "towns": [towns[ti]["id"]]}
-            towns[ti]["name"] = self._unique_name(r, cult)
+            towns[ti]["name"] = self._name(r, cult)
             civ["name"] = self._civ_name(civ, towns[ti])
             self.civs.append(civ)
             t = towns[ti]
@@ -413,9 +448,11 @@ class History2(History):
                 if best and best[1]["destroyed"]:
                     nt = best[1]
                     old_name = nt["name"]
+                    old_culture = nt["culture"]
+                    founder = self.person(civ["culture"], civ["id"], nt["id"], y - r.randint(20, 40), "founder")
+                    founder["died"] = y + r.randint(10, 40)
                     nt["destroyed"] = False
                     nt.pop("destroyed_year", None)
-                    nt.setdefault("old_names", []).append(old_name)
                     nt["rebuilt"] = y
                     nt["capital"] = False
                     nt["civ"] = civ["id"]
@@ -425,14 +462,19 @@ class History2(History):
                     src["pop"] *= 0.93
                     nt["wealth"] = src["wealth"] * 0.7
                     nt["tech"] = src["tech"]
-                    nt["name"] = self._unique_name(r, civ["culture"])
-                    founder = self.person(civ["culture"], civ["id"], nt["id"], y - r.randint(20, 40), "founder")
-                    founder["died"] = y + r.randint(10, 40)
+                    if old_culture == civ["culture"] and r.random() < 0.6:
+                        pass                                  # people of the same tongue raise the old name again
+                    else:
+                        nt.setdefault("old_names", []).append(old_name)
+                        nt["name"] = self._name(r, civ["culture"], founder=founder, mother=src)
                     nt["families"].append(founder["last"])
                     nt["notables"].append(founder["id"])
                     civ["towns"].append(nt["id"])
-                    eid = self.log(y, "rebuilding", "Settlers led by %s raise %s on the ruins of %s." % (self.pname(founder), nt["name"], old_name),
-                                   [civ["id"]], [nt["id"]], [founder["id"]], imp=2)
+                    if nt["name"] == old_name:
+                        text = "Settlers led by %s raise %s again from its ruins." % (self.pname(founder), old_name)
+                    else:
+                        text = "Settlers led by %s raise %s on the ruins of %s." % (self.pname(founder), nt["name"], old_name)
+                    eid = self.log(y, "rebuilding", text, [civ["id"]], [nt["id"]], [founder["id"]], imp=2)
                     founder["deeds"].append(eid)
                     nt["events"].append(eid)
                     best = None
@@ -445,9 +487,10 @@ class History2(History):
                     src["pop"] *= 0.93
                     nt["wealth"] = src["wealth"] * 0.8
                     nt["tech"] = src["tech"]
-                    nt["name"] = self._unique_name(r, civ["culture"])
                     founder = self.person(civ["culture"], civ["id"], nt["id"], y - r.randint(20, 40), "founder")
                     founder["died"] = y + r.randint(10, 40)
+                    nt["name"] = self._name(r, civ["culture"], founder=founder, mother=src)
+                    nt["mother"] = src["id"]
                     nt["families"].append(founder["last"])
                     nt["notables"].append(founder["id"])
                     civ["towns"].append(nt["id"])
@@ -501,10 +544,9 @@ class History2(History):
         r = random.Random(hash64(self.seed, "finalize2"))
         for t in self.towns:
             if t.get("independent") or (t.get("precursor") and not self.precursors):
-                if t["name"] in self._used_names:
-                    t["name"] = self._unique_name(r, t["culture"])
-                else:
-                    self._used_names.add(t["name"])
+                t["name"] = _tidy(t["name"])
+                if not self._take(t["name"]):
+                    t["name"] = self._name(r, t["culture"])
         for t in self.towns:
             if t.get("hidden"):
                 t["r"] = TOWN_RADIUS[t["type"]]
@@ -522,7 +564,7 @@ class History2(History):
                 pc = min(self.precursors, key=lambda q: math.hypot(q["x"] - t["x"], q["z"] - t["z"]))
                 t["culture"] = "elder"
                 t["precursor_of"] = pc["id"]
-                t["name"] = self._unique_name(r, "elder")
+                t["name"] = self._name(r, "elder", mother={"name": pc["seat_name"], "culture": "elder"})
                 t["founded"] = r.randint(pc["start"], pc["start"] + max(1, (pc["end"] - pc["start"]) // 2))
                 t["destroyed_year"] = pc["end"] - r.randint(0, 30)
                 t["age"] = self.present_year - t["founded"]
@@ -606,7 +648,7 @@ class History2(History):
         pcs = self.precursors
         for p in pois:
             pc = min(pcs, key=lambda q: math.hypot(q["x"] - p["x"], q["z"] - p["z"])) if pcs else None
-            nm = self._unique_name(r, "elder")
+            nm = self._name(r, "elder", mother={"name": pc["seat_name"], "culture": "elder"} if pc else None)
             form = r.choice(POI_NAMES.get(p["kind"], ["the Ruin of %s"]))
             p["name"] = form % nm if "%s" in form else form
             p["civ"] = pc["id"] if pc else None

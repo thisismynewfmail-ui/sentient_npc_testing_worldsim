@@ -166,20 +166,23 @@ export class Debug {
     if (g.mapInfo) b.appendChild(h('div', {}, `towns ${g.mapInfo.towns.length} (${g.mapInfo.towns.filter((t) => t.destroyed).length} ruined)  realms ${(g.mapInfo.civs || []).length}  people ${g.mapInfo.towns.reduce((a, t) => a + (t.pop || 0), 0)} in loaded towns`));
     b.appendChild(h('h4', {}, 'neural networks'));
     if (this.nn) {
-      for (const [key, label] of [['habit', 'habit net' + (this.nn.habit_npc ? ' — ' + this.nn.habit_npc : '')], ['aesthetic', 'architecture beauty net'], ['market', 'market analyst net']]) {
+      for (const [key, label] of [['habit', 'habit net' + (this.nn.habit_npc ? ' — ' + this.nn.habit_npc : '')], ['aesthetic', 'architecture beauty net'], ['market', 'market analyst net'],
+        ['planner', "builders' planner net (what the town builds next)"], ['style', "builders' street-style net" + (this.nn.style_town ? ' — ' + this.nn.style_town : '')]]) {
         const net = this.nn[key];
         if (!net) continue;
         const c = h('canvas', { width: 400, height: key === 'market' ? 90 : 130 });
         drawNet(c, net);
         b.appendChild(h('div', { class: 'muted' }, `${label}: [${net.sizes.join('-')}] steps ${net.steps} loss ${net.loss ?? '-'}`));
         b.appendChild(c);
+        if (key === 'planner' && net.out) b.appendChild(h('div', { class: 'muted' }, 'outputs: ' + net.out.join(' · ')));
       }
+      for (const line of this.nn.build_log || []) b.appendChild(h('div', { class: 'muted', style: { fontSize: '11px' } }, '▸ ' + line));
     } else b.appendChild(h('div', { class: 'warn' }, 'networks unavailable'));
     if (this.npcDebug) b.appendChild(h('div', { class: 'warn' }, 'Vision fans, hearing rings, noises, perception lines and paths are drawn for every active NPC.'));
   }
 
   _dispose(it) {
-    for (const o of [it.fan, it.ring, it.path, it.lines, it.noise]) if (o) { this.group.remove(o); o.geometry.dispose(); }
+    for (const o of [it.fan, it.ring, it.path, it.lines, it.noise, it.bld, it.crew]) if (o) { this.group.remove(o); o.geometry.dispose(); }
     if (it.label) it.label.remove();
   }
 
@@ -210,7 +213,10 @@ export class Debug {
         it.path = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: AMBER, dashSize: 0.3, gapSize: 0.2, transparent: true, opacity: 0.9, depthWrite: false }));
         it.lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: GREEN, transparent: true, opacity: 0.7, depthWrite: false }));
         it.noise = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: RED, transparent: true, opacity: 0.8, depthWrite: false }));
-        for (const o of [it.fan, it.ring, it.path, it.lines, it.noise]) this.group.add(o);
+        // building: ghost outlines of the next blocks they mean to lay, their spot, and lines to the crew and the depot
+        it.bld = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x66e0ff, transparent: true, opacity: 0.85, depthWrite: false }));
+        it.crew = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: 0x9dff7a, dashSize: 0.25, gapSize: 0.18, transparent: true, opacity: 0.9, depthWrite: false }));
+        for (const o of [it.fan, it.ring, it.path, it.lines, it.noise, it.bld, it.crew]) this.group.add(o);
         it.label = h('div', { class: 'ss2label' });
         this.labels.appendChild(it.label);
         this.items.set(e.id, it);
@@ -254,6 +260,26 @@ export class Debug {
       }
       it.noise.geometry.dispose();
       it.noise.geometry = new THREE.BufferGeometry().setFromPoints(np);
+      // building plan
+      const bd = d.bld;
+      const bp = [], cp = [];
+      if (bd) {
+        const box = (x, y, z, k, pts) => {
+          const a = 0.5 - k, b2 = 0.5 + k;
+          const c = [[x + a, y + a, z + a], [x + b2, y + a, z + a], [x + b2, y + a, z + b2], [x + a, y + a, z + b2],
+            [x + a, y + b2, z + a], [x + b2, y + b2, z + a], [x + b2, y + b2, z + b2], [x + a, y + b2, z + b2]];
+          for (const [i0, i1] of [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]]) pts.push(new THREE.Vector3(...c[i0]), new THREE.Vector3(...c[i1]));
+        };
+        (bd.next || []).forEach((n, i) => box(n[0], n[1], n[2], i === 0 ? 0.52 + Math.sin(this.t * 6) * 0.03 : 0.47, bp));
+        if (bd.spot) { const [x, y, z] = bd.spot; bp.push(new THREE.Vector3(x + 0.1, y + 0.05, z + 0.5), new THREE.Vector3(x + 0.9, y + 0.05, z + 0.5), new THREE.Vector3(x + 0.5, y + 0.05, z + 0.1), new THREE.Vector3(x + 0.5, y + 0.05, z + 0.9)); }
+        for (const c of bd.crew || []) cp.push(new THREE.Vector3(e.pos[0], e.pos[1] + 1.2, e.pos[2]), new THREE.Vector3(c[2], c[3] + 1.2, c[4]));
+        if (bd.depot) { const [x, y, z] = bd.depot; cp.push(new THREE.Vector3(e.pos[0], e.pos[1] + 0.6, e.pos[2]), new THREE.Vector3(x + 0.5, y + 0.6, z + 0.5)); box(x, y, z, 0.55, bp); }
+      }
+      it.bld.geometry.dispose();
+      it.bld.geometry = new THREE.BufferGeometry().setFromPoints(bp);
+      it.crew.geometry.dispose();
+      it.crew.geometry = new THREE.BufferGeometry().setFromPoints(cp);
+      it.crew.computeLineDistances();
       // floating readout
       v.set(e.pos[0], e.pos[1] + 2.35, e.pos[2]).project(cam);
       const vis = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
@@ -268,7 +294,8 @@ export class Debug {
         const hv = d.held;
         const held = hv ? `HELD ${Math.round(hv.b * 100)}%  FRANTIC ${Math.round(hv.fr * 100)}%  HOPE ${Math.round(hv.hope * 100)}%` +
           (hv.encl ? `  SHUT IN ${hv.encl}${hv.locked ? ' LOCKED' : ''}` : '') + (hv.fel ? `  ALIKE ${hv.fel}` : '') + (hv.cor ? '  CORNERED' : '') : '';
-        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0, held].join('|');
+        const bdKey = bd ? [bd.state, (bd.done || []).join('/'), (bd.next || []).length, bd.wait, Object.keys(bd.subst || {}).length, (bd.crew || []).length].join(':') : '';
+        const key = [s.name, s.act, Math.round(aw * 20), wb, Math.round((d.sp || 0) * 10), top && top[1], em, lowNeed, d.light, (d.mood || [])[0], d.paused ? 1 : 0, held, bdKey].join('|');
         if (it.key !== key) {
           it.key = key;
           clear(it.label);
@@ -285,6 +312,18 @@ export class Debug {
           // what they make of their situation: held captive (and by how sure), shut in, among others dressed alike
           if (held) it.label.appendChild(h('div', { class: hv.b > 0.35 ? 'aw' : '' }, held));
           if (d.touch) it.label.appendChild(h('div', { class: 'aw' }, `TOUCH ${d.touch.part} ${d.touch.kind} -> ${d.touch.reaction || ''}`));
+          if (bd) {
+            // the builder's plan: progress, what they are doing, the next blocks, why they are here, waits and substitutes
+            const dn = bd.done || [0, 1];
+            it.label.appendChild(h('div', { class: 'bld' }, `BUILD ${(bd.kind || '').toUpperCase()} ${dn[0]}/${dn[1]} (${Math.round(dn[0] / Math.max(1, dn[1]) * 100)}%)  ${bd.state || ''}`));
+            if ((bd.next || []).length) it.label.appendChild(h('div', {}, `NEXT ${bd.next.length}: ${[...new Set(bd.next.map((n) => n[3]))].slice(0, 3).join(', ')}  CARRY ${bd.carry ?? 0}`));
+            if ((bd.crew || []).length) it.label.appendChild(h('div', {}, `CREW ${bd.crew.map((c) => c[1]).join(', ')}`));
+            if (bd.why) it.label.appendChild(h('div', { class: 'muted' }, `WHY ${bd.why}`));
+            if (bd.wait) it.label.appendChild(h('div', { class: 'aw' }, `WAITING FOR ${bd.wait.toUpperCase()}`));
+            const sub = Object.entries(bd.subst || {});
+            if (sub.length) it.label.appendChild(h('div', {}, 'SUBST ' + sub.slice(0, 2).map(([a, b]) => `${a}>${b}`).join(' ')));
+            if (bd.scaffold) it.label.appendChild(h('div', {}, `SCAFFOLD ${bd.scaffold}`));
+          }
         }
         it.label.style.left = (v.x * w2 + w2) + 'px';
         it.label.style.top = (-v.y * h2 + h2) + 'px';

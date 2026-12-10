@@ -293,6 +293,8 @@ class PathSearch:
         self.failed = False
         sx, sy, sz = start
         st = node_ok(world, sx, sy, sz)
+        if st is None and is_ladder(world, sx, sy, sz):
+            st = (float(sy), STAND_H)    # holding on to a ladder or scaffolding: the way starts where they cling
         if st is None:
             # start may be mid-air or slightly off: search a few cells around
             for dy in (0, 1, -1, 2, -2):

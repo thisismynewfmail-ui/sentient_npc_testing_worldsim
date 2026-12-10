@@ -335,9 +335,21 @@ export function clothIcon(inst) {
       p.rect(3, 2, 12, len, a); p.rect(0, 3, 2, 12, a); p.rect(13, 3, 15, 12, a); p.line(7, 2, 7, len, shade(a, 0.6)); p.line(8, 2, 8, len, shade(a, 0.6));
       if (shape.lapels) { p.line(5, 2, 7, 6, shade(a, 0.75)); p.line(10, 2, 8, 6, shade(a, 0.75)); }
       if (shape.kind === 'apron') { p.d.fill(0); p.rect(4, 4, 11, 14, a); p.line(4, 4, 6, 1, b); p.line(11, 4, 9, 1, b); }
+      if (shape.kind === 'apron' && shape.waist) { p.d.fill(0); p.rect(1, 4, 14, 5, shade(a, 0.7)); p.rect(4, 6, 11, 15, a); if (shape.crest) p.circle(8, 10, 2.2, [238, 234, 222], false); }
+      if (shape.kind === 'sash') { p.d.fill(0); p.line(3, 1, 13, 14, a, 2); p.line(4, 1, 14, 14, shade(a, 0.8)); p.rect(11, 11, 12, 12, [62, 150, 112]); }
       break;
     }
-    case 'shoes': { p.rect(2, 9, 13, 12, a); p.rect(2, 12, 14, 13, shade(a, 0.5)); if (shape.kind === 'boots') p.rect(2, 3, 7, 9, a); if (shape.laces) p.line(7, 9, 10, 9, [230, 230, 230]); if (shape.style === 'heel') p.rect(2, 13, 3, 15, shade(a, 0.5)); break; }
+    case 'shoes': {
+      if (shape.style === 'geta' || shape.style === 'zori') {
+        // a sole seen from the side (geta on two teeth) with the thong over it
+        p.rect(2, 10, 13, shape.style === 'geta' ? 11 : 12, a);
+        if (shape.style === 'geta') { p.rect(3, 12, 4, 14, shade(a, 0.75)); p.rect(10, 12, 11, 14, shade(a, 0.75)); }
+        p.line(4, 9, 7, 6, b); p.line(7, 6, 10, 9, b);
+        break;
+      }
+      p.rect(2, 9, 13, 12, a); p.rect(2, 12, 14, 13, shade(a, 0.5)); if (shape.kind === 'boots') p.rect(2, 3, 7, 9, a); if (shape.laces) p.line(7, 9, 10, 9, [230, 230, 230]); if (shape.style === 'heel') p.rect(2, 13, 3, 15, shade(a, 0.5));
+      break;
+    }
     case 'socks': { const top = shape.height === 'thigh' ? 1 : shape.height === 'knee' ? 3 : shape.height === 'calf' ? 6 : 8; p.rect(5, top, 9, 12, a); p.rect(5, 11, 13, 13, a); if (shape.stripe) { p.rect(5, top + 1, 9, top + 1, b); } break; }
     case 'hat': case 'helmet': {
       const st = shape.style;
@@ -346,6 +358,12 @@ export function clothIcon(inst) {
       else if (st === 'beanie' || st === 'toque' || st === 'fur') { p.ellipse(8, 9, 5.5, 5, a); p.rect(3, 11, 12, 12, shade(a, 0.8)); if (st === 'toque') p.circle(8, 3, 1.5, b); }
       else if (st === 'circlet') { p.rect(3, 8, 12, 9, GOLD); p.px(8, 7, [200, 30, 60]); }
       else if (st === 'hood') { p.ellipse(8, 9, 6, 6, a); p.ellipse(8, 10, 3.5, 4, [30, 26, 22]); }
+      else if (st === 'diadem') { p.rect(3, 9, 12, 10, GOLD); p.rect(6, 6, 9, 8, GOLD); p.px(7, 7, [132, 212, 248]); p.px(8, 7, [132, 212, 248]); }
+      else if (st === 'headband') { p.rect(1, 7, 14, 9, a); p.rect(12, 6, 14, 10, shade(a, 0.85)); p.line(13, 11, 14, 14, a); }
+      else if (st === 'kanzashi') { p.line(3, 13, 12, 4, GOLD); p.circle(11, 5, 2.6, a); p.px(11, 5, [250, 226, 120]); p.line(9, 8, 9, 13, GOLD); }
+      else if (st === 'eboshi') { p.rect(3, 11, 12, 12, a); p.rect(5, 3, 10, 11, a); p.px(6, 4, shade(a, 1.8)); }
+      else if (st === 'bucket') { p.ellipse(8, 11, 7, 2, shade(a, 0.85)); p.rect(4, 5, 11, 10, a); }
+      else if (st === 'peaked') { p.rect(3, 6, 12, 10, a); p.rect(3, 9, 12, 10, shade(a, 0.5)); p.rect(5, 11, 13, 12, [22, 22, 26]); p.rect(7, 7, 8, 8, GOLD); }
       else { p.ellipse(8, 9, 5.5, 4, a); p.rect(8, 11, 14, 12, a); }
       break;
     }
@@ -353,6 +371,7 @@ export function clothIcon(inst) {
       if (shape.kind === 'eyepatch') { p.line(1, 6, 15, 8, [30, 30, 30]); p.ellipse(6, 8, 2.5, 2, [30, 30, 30]); }
       else if (shape.kind === 'monocle') { p.circle(8, 8, 3, GOLD, false); p.line(10, 10, 12, 15, GOLD); }
       else if (shape.kind === 'scarf') { p.rect(2, 6, 13, 10, a); p.rect(10, 10, 12, 14, a); }
+      else if (shape.kind === 'mask') { p.rect(3, 5, 12, 11, a); p.line(3, 7, 12, 7, shade(a, 0.85)); p.line(3, 9, 12, 9, shade(a, 0.85)); p.line(0, 4, 3, 6, shade(a, 0.7)); p.line(15, 4, 12, 6, shade(a, 0.7)); }
       else { const lens = shape.frame === 'shades' ? [30, 30, 40] : [190, 220, 240]; p.circle(5, 8, 2.8, lens); p.circle(11, 8, 2.8, lens); p.circle(5, 8, 2.8, a, false); p.circle(11, 8, 2.8, a, false); p.line(7, 7, 9, 7, a); }
       break;
     }

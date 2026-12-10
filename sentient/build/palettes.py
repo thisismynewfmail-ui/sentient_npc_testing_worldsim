@@ -254,11 +254,85 @@ def _tiers_stone():
     ]
 
 
+def _tiers_neo():
+    """The Neon Prefectures: timber machiya with white plaster, paper screens and dark kawara roofs whose corners turn
+    up at the eaves; wealthier streets are facade panel, steel-framed glass and curtain walls lit by LED panels."""
+    return [
+        _base(found=b("cobblestone"), wall=B.PLANKS["pine"], corner=B.LOG["dark"], floor=B.PLANKS["pine"], ceil=B.PLANKS["pine"],
+              roof=R["tin"], roof_st=ST["tin"], roof_kind="gable", window=b("paper_screen"), door=B.DOOR["wood"],
+              bed=BED["white"], chair=b("stool"), storage=b("crate"), stove=b("stove"), win_style="small", floors=(1, 1),
+              wardrobe=b("crate"), light_in=b("paper_lantern"), light_out=b("paper_lantern"), chimney=False,
+              decor=[b("potted_plant")], path=b("gravel"), awning=W["blue"]),
+        _base(found=b("stone_bricks"), wall=P["white"], wall2=B.PLANKS["dark"], corner=B.LOG["dark"], trim=B.PLANKS["dark"],
+              floor=b("tatami"), ceil=B.PLANKS["dark"], roof=R["kawara"], roof_st=ST["kawara"], roof_kind="eave",
+              window=b("paper_screen"), door=B.DOOR["wood"], bed=BED["white"], chair=b("stool"), stove=b("stove"),
+              win_style="pairs", floors=(1, 2), light_in=b("paper_lantern"), light_out=b("paper_lantern"), chimney=False,
+              decor=[b("potted_plant"), b("book_pile")], path=b("gravel"), awning=W["blue"]),
+        _base(found=b("stone_bricks"), wall=P["white"], wall2=B.PLANKS["dark"], corner=B.LOG["dark"], trim=B.PLANKS["dark"],
+              floor=b("parquet"), ceil=B.PLANKS["dark"], roof=R["kawara"], roof_st=ST["kawara"], roof_kind="eave",
+              window=b("steel_window"), door=B.DOOR["wood"], bed=BED["blue"], chair=b("chair"), sofa=b("sofa"),
+              stove=b("stove"), toilet=b("toilet"), bath=b("bathtub"), sink=b("sink"), win_style="pairs", floors=(2, 2),
+              light_in=b("paper_lantern"), light_out=b("street_lamp"), chimney=False, wardrobe=b("wardrobe"),
+              decor=[b("potted_plant"), b("bookshelf"), b("clock")], art=b("painting"), path=b("sidewalk"), awning=W["red"]),
+        _base(found=C["dark"], wall=b("facade_panel"), wall2=C["white"], corner=b("steel_beam"), trim=C["dark"],
+              floor=b("parquet"), ceil=C["white"], roof=C["dark"], roof_st=ST["concrete"], roof_kind="flat", parapet=True,
+              overhang=0, window=b("steel_window"), door=B.DOOR["glass"], bed=BED["white"], table=b("table_fancy"),
+              chair=b("chair_fancy"), sofa=b("sofa"), stove=b("stove"), toilet=b("toilet"), bath=b("bathtub"), sink=b("sink"),
+              win_style="band", floors=(2, 3), light_in=b("led_panel"), light_out=b("street_lamp"), chimney=False,
+              carpet=B.CARPET["gray"], wardrobe=b("wardrobe"), decor=[b("potted_plant"), b("terminal"), b("bookshelf")],
+              art=b("painting"), path=b("sidewalk"), fence=b("iron_bars"), awning=W["white"]),
+        _base(found=b("polished_granite"), wall=b("facade_panel"), wall2=C["white"], corner=b("steel_beam"),
+              trim=b("polished_granite"), floor=b("marble_tiles"), ceil=C["white"], roof=C["white"], roof_st=ST["concrete"],
+              roof_kind="flat", parapet=True, overhang=0, window=b("glass_teal"), door=B.DOOR["glass"], bed=BED["purple"],
+              table=b("table_fancy"), chair=b("chair_fancy"), sofa=b("sofa"), stove=b("stove"), toilet=b("toilet"),
+              bath=b("bathtub"), sink=b("sink"), win_style="band", floors=(3, 4), light_in=b("led_panel"),
+              light_out=b("street_lamp"), chimney=False, carpet=B.CARPET["white"], wardrobe=b("wardrobe"),
+              decor=[b("potted_plant"), b("terminal"), b("statue")], art=b("painting"), path=b("sidewalk"), fence=b("iron_bars")),
+    ]
+
+
+def _tiers_elder():
+    """The Elder Remnant: halls of weathered ancient brick, jade and gilded trim under green-tiled roofs, lit by the blue
+    rune lamps of the lost age; the greatest are marble and jade with gold."""
+    return [
+        _base(found=b("cobblestone"), wall=b("ancient_bricks"), corner=b("ancient_pillar"), floor=b("ancient_tiles"),
+              ceil=B.PLANKS["dark"], roof=R["green"], roof_st=ST["green"], roof_kind="hip", window=b("window_frame"),
+              door=B.DOOR["dark"], bed=BED["white"], chair=b("stool"), storage=b("chest"), stove=b("stove"), win_style="small",
+              floors=(1, 1), wardrobe=b("chest"), light_in=b("rune_lamp"), light_out=b("lantern"), chimney=False,
+              decor=[b("book_pile")], path=b("ancient_tiles")),
+        _base(found=b("ancient_bricks"), wall=b("ancient_bricks"), corner=b("ancient_pillar"), trim=b("ancient_trim"),
+              floor=b("ancient_tiles"), ceil=B.PLANKS["dark"], roof=R["green"], roof_st=ST["green"], roof_kind="hip",
+              window=b("glass_blue"), door=B.DOOR["dark"], bed=BED["blue"], stove=b("stove"), win_style="pairs", floors=(1, 2),
+              light_in=b("rune_lamp"), light_out=b("lantern"), chimney=False, decor=[b("book_pile"), b("potted_plant")],
+              path=b("ancient_tiles")),
+        _base(found=b("ancient_bricks"), wall=b("ancient_bricks"), wall2=b("jade_block"), corner=b("ancient_pillar"),
+              trim=b("ancient_trim"), floor=b("ancient_tiles"), ceil=B.PLANKS["dark"], roof=R["green"], roof_st=ST["green"],
+              roof_kind="eave", window=b("glass_blue"), door=B.DOOR["dark"], bed=BED["blue"], sofa=b("sofa"), stove=b("stove"),
+              floors=(2, 2), carpet=B.CARPET["cyan"], light_in=b("rune_lamp"), light_out=b("lantern"), chimney=False,
+              decor=[b("bookshelf"), b("potted_plant"), b("book_pile")], art=b("banner"), wardrobe=b("wardrobe"),
+              path=b("ancient_tiles")),
+        _base(found=b("ancient_bricks"), wall=b("jade_block"), wall2=b("ancient_bricks"), corner=b("ancient_pillar"),
+              trim=b("ancient_trim"), floor=b("marble_tiles"), ceil=B.PLANKS["dark"], roof=R["green"], roof_st=ST["green"],
+              roof_kind="eave", window=b("stained_glass"), door=B.DOOR["dark"], bed=BED["purple"], table=b("table_fancy"),
+              chair=b("chair_fancy"), sofa=b("sofa"), stove=b("stove"), toilet=b("toilet"), bath=b("bathtub"), floors=(2, 3),
+              carpet=B.CARPET["blue"], light_in=b("rune_lamp"), light_out=b("lantern"), chimney=False,
+              decor=[b("bookshelf"), b("statue"), b("book_pile")], art=b("painting"), wardrobe=b("wardrobe"),
+              path=b("ancient_tiles"), win_style="tall"),
+        _base(found=b("marble"), wall=b("marble"), wall2=b("jade_block"), corner=b("ancient_pillar"), trim=b("gold_block"),
+              floor=b("marble_tiles"), ceil=B.PLANKS["dark"], roof=R["green"], roof_st=ST["green"], roof_kind="dome",
+              window=b("stained_glass"), door=B.DOOR["dark"], bed=BED["purple"], table=b("table_fancy"), chair=b("chair_fancy"),
+              sofa=b("sofa"), stove=b("stove"), toilet=b("toilet"), bath=b("bathtub"), floors=(2, 3), carpet=B.CARPET["purple"],
+              light_in=b("rune_lamp"), light_out=b("lantern"), chimney=False, decor=[b("bookshelf"), b("statue"), b("clock")],
+              art=b("painting"), wardrobe=b("wardrobe"), path=b("ancient_tiles"), win_style="tall"),
+    ]
+
+
 TIERS = {
     "hearth": _tiers_hearth(), "iron": _tiers_iron(), "sun": _tiers_sun(), "frost": _tiers_frost(),
     "verdant": _tiers_verdant(), "aurelian": _tiers_aurelian(), "meridian": _tiers_meridian(), "ashen": _tiers_ashen(),
-    "stone": _tiers_stone(),
+    "stone": _tiers_stone(), "neo": _tiers_neo(), "elder": _tiers_elder(),
 }
+NOREN = [W["blue"], W["red"], W["white"], W["purple"], W["black"], W["blue"]]
 
 ACCENT_PLASTERS = [P["white"], P["cream"], P["ochre"], P["rose"], P["sky"], P["sage"]]
 ACCENT_ROOFS = [R["red"], R["slate"], R["shingle"], R["green"], R["blue"], R["terracotta"]]
@@ -296,7 +370,20 @@ def palette(culture, tier, variant=0, tech=0.5):
         p["wall"] = r.choice([C["gray"], C["white"], C["beige"], b("bricks"), C["blue"], C["red"]])
     if culture == "sun" and tier >= 2:
         p["awning"] = r.choice(AWNINGS)
-    p["awning"] = r.choice(AWNINGS) if r.random() < 0.7 else p["awning"]
+    if culture == "neo":
+        # lanes of white plaster and dark timber, a few blackened-plank houses, slate where kawara ran short
+        if tier in (1, 2):
+            p["wall"] = r.choice([P["white"], P["white"], P["cream"], B.PLANKS["dark"], P["white"]])
+            if r.random() < 0.15:
+                p["roof"], p["roof_st"] = R["slate"], ST["slate"]
+        if tier == 3:
+            p["wall"] = r.choice([b("facade_panel"), b("facade_panel"), C["white"], C["gray"]])
+        p["awning"] = r.choice(NOREN)
+    elif culture == "elder":
+        if tier in (1, 2) and r.random() < 0.35:
+            p["wall2"] = r.choice([b("ancient_glyphs"), b("jade_block"), b("ancient_bricks_mossy")])
+    else:
+        p["awning"] = r.choice(AWNINGS) if r.random() < 0.7 else p["awning"]
     if tier >= 1 and p["bed"] != BED["straw"] and r.random() < 0.5:
         p["bed"] = r.choice(BED_COLORS)
     if tier >= 2 and p.get("carpet") and r.random() < 0.5:

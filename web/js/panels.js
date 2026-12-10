@@ -525,7 +525,7 @@ export class JournalWindow {
   async render() {
     const g = this.game;
     const b = clear(this.el.body);
-    b.appendChild(h('div', { class: 'tabs' }, [['news', 'News & events'], ['town', 'This town'], ['log', 'Your log'], ['help', 'How to play']].map(([k, l]) =>
+    b.appendChild(h('div', { class: 'tabs' }, [['news', 'News & events'], ['town', 'This town'], ['lore', 'Chronicle'], ['log', 'Your log'], ['help', 'How to play']].map(([k, l]) =>
       h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l))));
     const body = h('div', { class: 'scroll', style: { maxHeight: '60vh', paddingTop: '8px' } });
     b.appendChild(body);
@@ -553,6 +553,8 @@ export class JournalWindow {
         if (st.history && st.history.length) { body.appendChild(h('h3', {}, 'Recent')); for (const ev of st.history.slice(-12).reverse()) body.appendChild(h('div', { class: 'muted' }, ev.text || '')); }
         if (r.lore && r.lore.length) { body.appendChild(h('h3', {}, 'Chronicle')); for (const ev of r.lore.slice().reverse()) body.appendChild(h('div', { class: 'muted' }, (ev.y ? ev.y + ': ' : '') + (ev.text || ''))); }
       } catch (e) { body.appendChild(h('div', { class: 'muted' }, String(e.message))); }
+    } else if (this.tab === 'lore') {
+      try { renderLore(body, await apiGet('lore')); } catch (e) { body.appendChild(h('div', { class: 'muted' }, String(e.message))); }
     } else if (this.tab === 'log') {
       for (const n of (g.journal || []).slice(-120).reverse()) body.appendChild(h('div', { class: 'li' }, h('span', { class: 'tag' }, n.kind || ''), h('span', { class: 'grow' }, n.text)));
     } else {
@@ -564,6 +566,49 @@ export class JournalWindow {
         + 'steal, fight or shame them and word spreads. Sell or donate resources to grow closer to a town. Buy land at a realtor and the town builds you a home.'));
     }
   }
+}
+
+// the world's story as its people tell it: peoples and their stances, trade, the lost age, tales, sites found, great events
+const STANCE_COL = { allied: '#79ffa0', friendly: '#56d6e8', neutral: '#8b8577', wary: '#ffb347', hostile: '#ff8a4a', war: '#ff4a3d' };
+function renderLore(body, r) {
+  const sec = (title, sub) => { body.appendChild(h('h3', { class: 'lore-h' }, title, sub ? h('span', { class: 'muted lore-sub' }, sub) : null)); };
+  body.appendChild(h('div', { class: 'lore-intro muted' }, `As it is told in the year ${r.year}. Of peoples and places no one has found, nothing is written here.`));
+  sec('The peoples of the world', `${(r.peoples || []).length} known`);
+  for (const c of r.peoples || []) {
+    const head = h('div', { class: 'lore-civ-head' }, h('span', { class: 'lore-swatch', style: { background: c.color } }), h('b', {}, c.name),
+      h('span', { class: 'muted' }, ` — ${titleCase(c.culture)}${c.government ? ', ' + c.government : ''}${c.founded ? ', since ' + c.founded : ''}`),
+      c.fallen ? h('span', { class: 'tag', style: { color: '#ff7a6a' } }, 'fallen') : null);
+    const facts = [];
+    if (c.capital) facts.push('Seat: ' + c.capital);
+    if (c.ruler) facts.push('Ruled by ' + c.ruler + (c.dynasty ? ' of the house of ' + c.dynasty : ''));
+    if (c.towns) facts.push(c.towns + ' town' + (c.towns > 1 ? 's' : '') + ' known');
+    if (c.values && c.values.length) facts.push('They prize ' + c.values.join(' and '));
+    if (c.heirs_of) facts.push('Heirs of ' + c.heirs_of);
+    const st = h('div', { class: 'lore-stances' }, (c.stances || []).map(([id, v]) => h('span', { class: 'lore-stance', style: { borderColor: STANCE_COL[v] || '#555', color: STANCE_COL[v] || '#aaa' } },
+      `${v} · ${(r.names || {})[id] || id}`)));
+    body.appendChild(h('div', { class: 'lore-civ' }, head, h('div', { class: 'muted' }, facts.join(' · ')), (c.stances || []).length ? st : null));
+  }
+  if ((r.routes || []).length) {
+    sec('Roads of trade', `${r.routes.length}`);
+    for (const t of r.routes) body.appendChild(h('div', { class: 'li' }, h('span', { class: 'tag' }, t.kind === 'foreign' ? 'between realms' : 'home'),
+      h('span', { class: 'grow' }, `${t.a} ⇄ ${t.b}`), h('span', { class: 'muted' }, `${(t.ab || []).join(', ')} / ${(t.ba || []).join(', ')}`)));
+  }
+  if ((r.legends || []).length) {
+    sec('Before memory', 'the peoples of the lost age');
+    for (const l of r.legends) body.appendChild(h('div', { class: 'lore-legend' }, h('div', {}, h('b', {}, l.name), h('span', { class: 'muted' }, `  ${l.start}–${l.end}`)),
+      h('div', { class: 'muted' }, `Remembered for ${l.known_for}. They ended in ${l.fate}${l.how ? ', ' + l.how : ''}.`)));
+  }
+  if ((r.tales || []).length) {
+    sec('Tales told nearby');
+    for (const t of r.tales) body.appendChild(h('div', { class: 'li' }, h('span', { class: 'tag' }, t.town), h('span', { class: 'grow' }, t.text)));
+  }
+  if ((r.sites || []).length) {
+    sec('Sites of the lost age found', `${r.sites.length}`);
+    for (const s of r.sites) body.appendChild(h('div', { class: 'lore-legend' }, h('b', {}, s.name || titleCase(s.kind)), h('span', { class: 'muted' }, s.by ? '  found by ' + s.by : ''),
+      h('div', { class: 'muted' }, s.legend || '')));
+  }
+  sec('The great events', `${(r.events || []).length}`);
+  for (const e of (r.events || []).slice().reverse()) body.appendChild(h('div', { class: 'chr-line' }, h('span', { class: 'chr-year' }, e.y), h('span', {}, e.text)));
 }
 
 // =========================================================================== NPC conversation

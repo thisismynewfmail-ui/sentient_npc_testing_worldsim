@@ -913,7 +913,68 @@ class Session:
                          "water": info.get("water"), "site": info.get("site"), "road": info.get("road")}, "json"
         if path == "nn":
             return 200, self.nn_info(q.get("id")), "json"
+        if path == "lore":
+            return 200, self.lore_info(), "json"
         return None
+
+    STANCE_ORDER = {"war": 0, "hostile": 1, "wary": 2, "neutral": 3, "friendly": 4, "allied": 5}
+
+    def lore_info(self):
+        """The world's story as its people tell it (the Journal's Chronicle): the peoples and how they stand with one
+        another, their trade, the legends of the lost age, the tales told in the towns near you, the old sites found,
+        and the great events of the chronicle - never a word about peoples or places nobody has found yet."""
+        h = self.hist
+        towns = h.towns
+        known_t = {t["id"] for t in self.known_towns()}
+        visible = {c["id"] for c in h.civs if not c.get("hidden") or c.get("discovered")}
+        pers = {pp["id"]: pp for pp in h.persons}
+
+        def ruler(c):
+            pp = pers.get(c.get("ruler"))
+            if not pp:
+                return None
+            return ("%s %s %s" % (pp.get("title") or "", pp.get("first", ""), pp.get("last", ""))).strip()
+
+        peoples = []
+        for c in h.civs:
+            if c["id"] not in visible:
+                continue
+            cap = towns[int(c["capital"][1:])] if c.get("capital") else None
+            vals = sorted((c.get("values") or {}).items(), key=lambda kv: -kv[1])[:2]
+            st = [(b, v) for b, v in (c.get("stances") or {}).items() if b in visible and v not in ("unknown", "self")]
+            st.sort(key=lambda bv: self.STANCE_ORDER.get(bv[1], 3))
+            peoples.append({"id": c["id"], "name": c["name"], "culture": c["culture"], "color": c["color"], "fallen": bool(c.get("fallen")),
+                            "founded": c.get("founded"), "government": c.get("government"), "dynasty": c.get("dynasty"),
+                            "ruler": ruler(c) if not c.get("fallen") else None,
+                            "capital": cap["name"] if cap is not None and cap["id"] in known_t else None,
+                            "towns": sum(1 for tid in c.get("towns", []) if tid in known_t), "values": [k for k, v in vals],
+                            "heirs_of": next((pc["name"] for pc in getattr(h, "precursors", []) if pc["id"] == c.get("heirs_of")), None),
+                            "stances": [[b, v] for b, v in st]})
+        names = {c["id"]: c["name"] for c in h.civs if c["id"] in visible}
+        routes = []
+        for rt in getattr(h, "trade_routes", []) or []:
+            if rt["a"] in known_t and rt["b"] in known_t:
+                ta, tb = towns[int(rt["a"][1:])], towns[int(rt["b"][1:])]
+                routes.append({"a": ta["name"], "b": tb["name"], "kind": rt["kind"], "ab": rt.get("goods_ab", [])[:3],
+                               "ba": rt.get("goods_ba", [])[:3], "dist": rt.get("dist")})
+        legends = [{"name": pc["name"], "start": pc["start"], "end": pc["end"], "fate": pc["fate"], "how": pc.get("how"),
+                    "known_for": pc.get("known_for")} for pc in getattr(h, "precursors", []) or []]
+        # tales told in the nearest known towns (rumours of ancient sites and of hidden peoples)
+        p = self.player.pos
+        near = sorted((t for t in self.known_towns() if not t["destroyed"]), key=lambda t: math.hypot(t["x"] - p[0], t["z"] - p[2]))[:3]
+        tales = []
+        for t in near:
+            for r in t.get("rumors", []) or []:
+                tales.append({"town": t["name"], "text": r["text"]})
+        found = []
+        for poi in getattr(self.wm, "pois", []) or []:
+            if poi.get("found") or poi.get("discovered"):
+                found.append({"name": poi.get("name"), "kind": poi.get("kind"), "legend": poi.get("legend"), "x": poi["x"], "z": poi["z"],
+                              "by": (poi.get("found") or poi.get("discovered") or {}).get("by") if isinstance(poi.get("found") or poi.get("discovered"), dict) else None})
+        events = [{"y": e["y"], "text": e["text"], "type": e.get("type")} for e in h.events
+                  if e.get("imp", 1) >= 3 and not e.get("secret") and all(cid in visible for cid in e.get("civs", []))][-160:]
+        return {"world": self.meta.get("name"), "year": self.clock.year, "peoples": peoples, "names": names, "routes": routes[:60],
+                "legends": legends, "tales": tales[:14], "sites": found, "events": events}
 
     def nn_info(self, nid=None):
         """Weights of the learning networks for the debug overlay."""
@@ -922,8 +983,18 @@ class Session:
                 return None
             return {"sizes": net.sizes, "W": [[[round(w, 3) for w in row] for row in W] for W in net.W], "steps": net.steps,
                     "loss": None if net.loss_ema is None else round(net.loss_ema, 5), "in": labels_in, "out": labels_out}
-        out = {"aesthetic": view(getattr(self.townreg.aest, "net", None) if self.townreg.aest else None),
-               "market": view(self.economy.predictor), "habit": None}
+        from ..ai import buildmind as BM
+        reg = self.townreg
+        out = {"aesthetic": view(getattr(reg.aest, "net", None) if reg.aest else None),
+               "market": view(self.economy.predictor), "habit": None,
+               "planner": view(reg.planner.net, ["homeless", "people", "wealth", "tech", "happy", "food", "wood", "stone", "missing",
+                                                 "stores", "size", "treasury"], list(BM.KIND_OPTIONS)),
+               "build_log": [e["text"] for e in reg.build_log[-4:]]}
+        here = reg.town_at(self.player.pos[0], self.player.pos[2])
+        sn = reg.styles.get(here["id"]) if here else (next(iter(reg.styles.values())) if reg.styles else None)
+        if sn is not None:
+            out["style"] = view(sn.net)
+            out["style_town"] = here["name"] if here else None
         br = self.npcs.brains.get(nid) if nid else None
         if br is None and self.npcs.brains:
             nid, br = next(iter(self.npcs.brains.items()))

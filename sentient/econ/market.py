@@ -293,9 +293,15 @@ class Economy:
             out.append(inst)
         return out
 
+    def _station_tier(self, st):
+        """The best profession block of the store (owners upgrade them: better blocks, fuller shelves)."""
+        e = self.s.townreg.by_key.get(st["key"]) if hasattr(self.s, "townreg") else None
+        tiers = [int(a.get("tier", 1) or 1) for a in (e or {}).get("anchors", []) if a.get("k") == "station"]
+        return max(tiers) if tiers else 1
+
     def _restock(self, st, full=False):
         rng = random.Random(hash64(self.s.seed, st["key"], int(self.s.clock.t // 600)))
-        target = 10 + st["tier"] * 3
+        target = 10 + st["tier"] * 3 + (self._station_tier(st) - 1) * 4
         have = len(st["inv"])
         if not full and have >= target:
             return

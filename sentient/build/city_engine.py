@@ -80,6 +80,13 @@ STORES = {
     "wool_farm": dict(kind="barn", stations=["shepherd_post"], label="Wool Farm", pref="outskirts"),
     "manor_office": dict(kind="manor", stations=["noble_desk"], label="Manor", pref="noble"),
     "stables": dict(kind="stables", stations=["trainer_post"], label="Stables", pref="outskirts", mega=True),
+    # generation 2
+    "coffee_shop": dict(kind="cafe", stations=["espresso_machine"], label="Coffee Shop", pref="commercial", tech=0.3),
+    "noodle_bar": dict(kind="noodle", stations=["noodle_counter"], label="Noodle Bar", pref="commercial"),
+    "convenience_store": dict(kind="konbini", stations=["konbini_counter"], label="Convenience Store", pref="residential", tech=0.7),
+    "arcade": dict(kind="arcade", stations=["arcade_cabinet"], label="Arcade", pref="commercial", tech=0.75),
+    "museum": dict(kind="museum", stations=["curator_desk"], label="Museum", pref="civic", tech=0.35),
+    "explorers_lodge": dict(kind="lodge", stations=["cartographer_table"], label="Explorers' Lodge", pref="outskirts"),
 }
 
 SIZE = {
@@ -88,6 +95,8 @@ SIZE = {
     "school": ((9, 12), (9, 11)), "clinic": ((9, 12), (9, 11)), "bank": ((9, 12), (9, 11)), "exchange": ((11, 14), (10, 12)),
     "guardhouse": ((9, 11), (9, 11)), "guildhall": ((11, 14), (10, 12)), "manor": ((13, 17), (11, 14)),
     "music_hall": ((11, 15), (13, 17)), "barn": ((9, 13), (11, 14)), "warehouse": ((9, 13), (9, 12)),
+    "cafe": ((8, 12), (8, 11)), "noodle": ((7, 10), (8, 10)), "arcade": ((9, 13), (9, 12)), "konbini": ((8, 11), (8, 10)),
+    "museum": ((11, 15), (11, 14)), "lodge": ((10, 13), (9, 12)),
 }
 HOUSE_SIZE = [((5, 6), (5, 6)), ((6, 8), (6, 8)), ((7, 10), (7, 9)), ((9, 12), (8, 11)), ((11, 15), (10, 13))]
 
@@ -96,6 +105,7 @@ FIELD_CROPS = {
     "sun": ["cotton", "coffee", "grape", "tomato"], "frost": ["barley", "potato", "flax"],
     "verdant": ["tomato", "coffee", "tobacco", "grape"], "aurelian": ["grape", "wheat", "flax", "hops"],
     "meridian": ["wheat", "tomato", "cabbage"], "ashen": ["potato"], "stone": ["potato", "barley", "flax"],
+    "neo": ["cabbage", "tomato", "barley", "cotton"], "elder": ["wheat", "flax", "grape", "cabbage"],
 }
 
 TYPE_PARAMS = {
@@ -145,6 +155,7 @@ class TownPlanner:
         self.features = []
         self.blocks = []
         self.districts = []
+        self._xl = self._zl = None
         self.name_rng = random.Random(hash64(seed, "townnames", town["id"]))
 
     # ------------------------------------------------------------------
@@ -156,6 +167,8 @@ class TownPlanner:
         else:
             self._plan_grid()
         self._lamps()
+        self._water()
+        self._streetscape()
         return self.result()
 
     def result(self):
@@ -227,6 +240,7 @@ class TownPlanner:
         R = self.R
         xl = self._axis_lines(self.cx, R, bmin, bmax, avenue, street, lane_p, grid)
         zl = self._axis_lines(self.cz, R, bmin, bmax, avenue, street, lane_p, grid)
+        self._xl, self._zl = xl, zl
         blocks = []
         for i in range(len(xl) - 1):
             for j in range(len(zl) - 1):
@@ -358,6 +372,30 @@ class TownPlanner:
             want += ["dyeworks", "jeweler", "weavery"]
         if cult == "ashen":
             want = ["pawnshop", "gunsmith", "machine_shop", "tavern", "general_store"]
+        # generation 2: the explorers who go out to find the world (2-4 in a village, about ten in a city), cafés where
+        # people meet, the Prefectures' noodle bars, konbini and arcades, and museums for the relics of the lost age
+        if t not in ("hamlet", "camp", "ruins", "monastery"):
+            want.insert(min(len(want), 6), "explorers_lodge")
+            if size >= 3:
+                want.append("explorers_lodge")
+        if size >= 2 and cult not in ("ashen",):
+            want.insert(min(len(want), 8), "coffee_shop")
+        if size >= 3 and cult not in ("ashen",):
+            want += ["coffee_shop", "museum"]
+        if cult in ("meridian", "neo") and size >= 1:
+            want.insert(min(len(want), 4), "coffee_shop")
+        if cult == "neo":
+            want = [w for w in want if w not in ("bowyer", "armory", "scriptorium", "tannery", "chandlery")]
+            want.insert(min(len(want), 3), "noodle_bar")
+            if size >= 2:
+                want += ["convenience_store", "arcade", "noodle_bar", "florist", "apothecary"]
+            if size >= 3:
+                want += ["convenience_store", "noodle_bar", "arcade"]
+        if cult == "meridian" and size >= 3:
+            want += ["convenience_store", "arcade", "noodle_bar"]
+        if cult == "elder":
+            want = ["temple", "library", "museum", "scriptorium", "jeweler", "apothecary", "general_store", "bakery", "weavery",
+                    "masonry", "clinic", "tavern", "florist", "carpentry", "pottery"][:max(6, 5 + size * 3)]
         out = []
         for s in want:
             info = STORES[s]
@@ -383,9 +421,11 @@ class TownPlanner:
             big.append(("market_hall", "commercial", {}))
         if t == "metropolis" and tech > 0.75:
             big.append(("bank_hq", "commercial", {}))
-        if self.t.get("capital") and cult not in ("meridian", "ashen"):
+        if self.t.get("capital") and cult not in ("meridian", "ashen", "neo"):
             big.append(("longhall" if cult == "frost" else "palace", "civic", {}))
-        if t in ("city", "metropolis") and cult not in ("ashen", "meridian"):
+        if self.t.get("capital") and cult == "neo":
+            big.append(("office", "civic", {}))           # the prefectural government tower
+        if t in ("city", "metropolis") and cult not in ("ashen", "meridian", "neo", "elder"):
             big.append(("cathedral", "civic", {}))
         if t in ("industrial", "metropolis", "city") and tech > 0.45:
             big.append(("factory", "industrial", {}))
@@ -417,8 +457,10 @@ class TownPlanner:
             special.append(("lighthouse", "outskirts", {}))
         if t == "monastery":
             special.append(("garden", "civic", {}))
-        if t in ("town", "city", "metropolis", "farm", "fortress") and cult not in ("ashen", "meridian"):
+        if t in ("town", "city", "metropolis", "farm", "fortress") and cult not in ("ashen", "meridian", "neo"):
             special.append(("stables", "outskirts", {"stations": ["trainer_post"]}))
+        if cult == "neo" and t not in ("hamlet", "camp", "ruins"):
+            special.insert(0, ("pagoda", "civic", {}))
         if self.tier_avg() >= 2.5 and t in ("town", "city", "metropolis"):
             special.append(("garden", "rich", {}))
         return big, special
@@ -577,7 +619,7 @@ class TownPlanner:
         return pl
 
     def _assign_specials(self, plots, special):
-        fixed = {"windmill": (11, 7), "mine": (11, 9), "deep_hall": (11, 9), "lighthouse": (9, 7)}
+        fixed = {"windmill": (11, 7), "mine": (11, 9), "deep_hall": (11, 9), "lighthouse": (9, 7), "pagoda": (11, 11)}
         flex_min = {"graveyard": (9, 9), "garden": (7, 7), "plaza": (9, 9), "stables": (9, 7)}
         for (kind, pref, extra) in special:
             if kind in fixed:
@@ -592,14 +634,14 @@ class TownPlanner:
             pl["special"] = True
             pl["extra"] = dict(extra)
             if kind in fixed:
-                bw = {"windmill": 7, "mine": 9, "deep_hall": 9, "lighthouse": 7}[kind]
+                bw = {"windmill": 7, "mine": 9, "deep_hall": 9, "lighthouse": 7, "pagoda": 9}[kind]
                 pl["bw"], pl["bd"] = bw, bw
             else:
                 pl["bw"] = max(mw, min(pl["front_w"] - 2, 15 if kind != "plaza" else 17))
                 pl["bd"] = max(md, min(pl["front_d"] - 3, 15))
             pl["label"] = {"graveyard": "Graveyard", "windmill": "Mill", "mine": "Mine", "deep_hall": "Deep Hall",
                            "lighthouse": "Lighthouse", "garden": "Gardens", "plaza": "Village Square",
-                           "stables": "Stables"}.get(kind, kind)
+                           "stables": "Stables", "pagoda": "Pagoda of %s" % (self.t.get("name") or "the Town")}.get(kind, kind)
             if kind == "stables":
                 pl["store"] = "stables"
                 pl["stations"] = ["trainer_post"]
@@ -613,7 +655,8 @@ class TownPlanner:
     def _assign_stores(self, plots, demand):
         MIN = {"shop": (7, 6), "workshop": (7, 6), "tavern": (9, 8), "temple": (7, 8), "townhall": (8, 8), "library": (7, 7),
                "school": (7, 7), "clinic": (7, 7), "bank": (7, 7), "exchange": (8, 7), "guardhouse": (7, 7),
-               "guildhall": (8, 7), "manor": (11, 9), "music_hall": (9, 9), "barn": (9, 8), "stables": (9, 7)}
+               "guildhall": (8, 7), "manor": (11, 9), "music_hall": (9, 9), "barn": (9, 8), "stables": (9, 7),
+               "cafe": (8, 7), "noodle": (7, 7), "arcade": (8, 8), "konbini": (7, 7), "museum": (9, 9), "lodge": (8, 8)}
         for store in demand:
             info = STORES[store]
             kind = info["kind"]
@@ -701,13 +744,14 @@ class TownPlanner:
                                 "florist_bench", "bakery_oven", "general_counter"]
         if kind == "graveyard":
             spec["graves"] = self._grave_texts()
-        label = {"cathedral": "Cathedral of " + N.place_name(self.name_rng, self.culture), "palace": "Palace",
-                 "factory": N.surname(self.name_rng, self.culture) + " Works",
-                 "bank_hq": self._bank_name(), "office": N.surname(self.name_rng, self.culture) + " Tower",
-                 "apartment": N.surname(self.name_rng, self.culture) + " Court", "hospital": "General Hospital",
-                 "market_hall": "Market Hall", "longhall": "Jarl's Longhall", "deep_hall": "Deep Hall",
-                 "mine": N.surname(self.name_rng, self.culture) + " Mine", "barracks": "Barracks",
-                 "warehouse_big": "Warehouse", "windmill": "Mill"}.get(kind)
+        town = self.t.get("name") or "the Town"
+        label = {"cathedral": "%s Cathedral" % town, "palace": "Palace of %s" % town,
+                 "factory": self._family() + " Works",
+                 "bank_hq": self._bank_name(), "office": self._family() + " Tower",
+                 "apartment": self._family() + " Court", "hospital": "%s General Hospital" % town,
+                 "market_hall": "%s Market Hall" % town, "longhall": "Jarl's Longhall", "deep_hall": "Deep Hall",
+                 "mine": self._family() + " Mine", "barracks": "Barracks",
+                 "warehouse_big": "Warehouse", "windmill": "Mill", "pagoda": "Pagoda of %s" % town}.get(kind)
         spec["name"] = label
         w_, d_ = spec["w"], spec["d"]
         fw, fd = (w_, d_) if rot in (N_, S_) else (d_, w_)
@@ -856,6 +900,8 @@ class TownPlanner:
         rot = pl["rot"]
         bw, bd = pl["bw"], pl["bd"]
         sb = 2 if kind not in ("field", "plaza", "graveyard", "garden") else 1
+        if kind == "pagoda":
+            sb = 4                  # a forecourt: the torii stands where the path leaves the street
         overrides = None
         if self.culture == "verdant" and kind in STILT_KINDS:
             if pl["front_d"] - 7 >= 5:
@@ -895,12 +941,16 @@ class TownPlanner:
             spec["stations"] = list(pl["stations"])
             spec["name"] = pl.get("name")
             spec["store"] = pl.get("label")
+            if pl.get("store"):
+                spec["store_id"] = pl["store"]
         if overrides:
             spec["overrides"] = overrides
         if pl.get("residents") is not None:
             spec["residents"] = pl["residents"]
-        elif kind in ("shop", "workshop", "tavern", "clinic", "manor"):
+        elif kind in ("shop", "workshop", "tavern", "clinic", "manor", "cafe", "noodle", "konbini", "arcade", "lodge"):
             spec["residents"] = self.rng.randint(1, 3)
+        elif kind == "museum":
+            spec["residents"] = 0
         if self.ruined:
             spec["ruined"] = True
         pl.update({"x0": ox0, "z0": oz0, "x1": ox0 + fw - 1, "z1": oz0 + fd - 1, "spec": spec})
@@ -1034,10 +1084,14 @@ class TownPlanner:
     # ------------------------------------------------------------------
     def _lamps(self):
         """Street lights along the edges of streets, spaced by technology level."""
-        if self.ruined or self.tech < 0.3:
+        if self.ruined or (self.tech < 0.3 and self.culture not in ("elder",)):
             return
         kind = "street_lamp" if self.tech > 0.62 else "lantern_post"
         spacing = 10 if self.tech > 0.62 else 14
+        if self.culture == "neo" and self.tech < 0.9 and self.type not in ("metropolis",):
+            kind, spacing = "paper_post", 9
+        elif self.culture == "elder":
+            kind, spacing = "rune_post", 11
         taken = {}
         def near(c):
             gx, gz = c[0] // spacing, c[1] // spacing
@@ -1072,12 +1126,159 @@ class TownPlanner:
             self.features.append({"type": kind, "x": x, "z": z})
             taken.setdefault((x // spacing, z // spacing), []).append((x, z))
 
+    def _water(self):
+        """Every town draws its water somewhere everyone knows: wells in the street (public fountains in modern towns,
+        among the Prefectures and in the halls of the Remnant) near the centre, one for every forty blocks of radius
+        - a plaza's fountain counts - on the edge of a street, never in a lane or before a door."""
+        if self.ruined or self.type in ("camp",):
+            return
+        kind = "fountain" if (self.tech > 0.8 or self.culture in ("neo", "elder")) else "well"
+        have = [(f["x"], f["z"]) for f in self.features if f.get("type") in ("well", "fountain")]
+        have += [((pl["x0"] + pl["x1"]) // 2, (pl["z0"] + pl["z1"]) // 2) for pl in self.plots
+                 if (pl.get("spec") or {}).get("kind") == "plaza"]
+        want = max(1, int(self.R / 40))
+        if len(have) >= want:
+            return
+        taken = {(f["x"], f["z"]) for f in self.features}
+        spacing = max(20.0, self.R * 0.6)
+        for (x, z, edge, lvl) in sorted(self._street_edges(), key=lambda e: (e[0] - self.cx) ** 2 + (e[1] - self.cz) ** 2):
+            if len(have) >= want:
+                break
+            if any(abs(x - a) + abs(z - c) < 3 for (a, c) in taken):
+                continue
+            if any((x - a) ** 2 + (z - c) ** 2 < spacing ** 2 for (a, c) in have):
+                continue
+            self.features.append({"type": kind, "x": x, "z": z})
+            have.append((x, z))
+            taken.add((x, z))
+
+    # ------------------------------------------------------------------ street furniture (generation 2)
+    def _street_edges(self, min_level=1):
+        """Edge cells of streets at least three wide, where something may stand without narrowing a lane: the street goes
+        on for two more cells on the inside and no door path meets it there.  (x, z, outward (dx, dz), level)."""
+        out = []
+        R2 = (self.R - 2) ** 2
+        for (x, z) in sorted(self.street_level.keys()):
+            lvl = self.street_level[(x, z)]
+            if lvl < min_level:
+                continue
+            edge = None
+            for (dx, dz) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (x + dx, z + dz) not in self.streets:
+                    edge = (dx, dz)
+                    break
+            if edge is None:
+                continue
+            if (x - edge[0], z - edge[1]) not in self.streets or (x - 2 * edge[0], z - 2 * edge[1]) not in self.streets:
+                continue
+            if (x - self.cx) ** 2 + (z - self.cz) ** 2 > R2:
+                continue
+            if any(self.street_level.get((x + ex, z + ez), 0) == -1 for ex, ez in ((edge[0], edge[1]), (edge[1], edge[0]), (-edge[1], -edge[0]))):
+                continue
+            out.append((x, z, edge, lvl))
+        return out
+
+    def _streetscape(self):
+        """Sidewalks and lane lines on asphalt, zebra crossings and traffic lights where avenues meet, benches and trees in
+        planters along the wide streets, vending machines in the Prefectures, a torii before every shrine there, cherry
+        trees on empty lots.  Everything stands on the edge of a street at least three wide, never in front of a door."""
+        if self.ruined or self.type in ("camp",):
+            return
+        rng = random.Random(hash64(self.seed, "streetscape", self.t["id"]))
+        asphalt = b("asphalt")
+        taken = {(f["x"], f["z"]) for f in self.features}
+
+        def clear_of(x, z, d):
+            return all(abs(x - a) + abs(z - c) >= d for (a, c) in taken)
+
+        # 1) asphalt: sidewalks along the edges of wide streets, a centre line down the avenues, zebra crossings
+        if self._xl is not None and self.tech > 0.8:
+            side = b("sidewalk")
+            for (x, z), lvl in list(self.street_level.items()):
+                if lvl >= 1 and self.streets.get((x, z)) == asphalt:
+                    if any((x + dx, z + dz) not in self.streets for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                        self.streets[(x, z)] = side
+            zspans = [(lo, hi) for (lo, hi, lv) in self._zl]
+            xspans = [(lo, hi) for (lo, hi, lv) in self._xl]
+            line = b("asphalt_line_yellow")
+            for (lo, hi, lv) in self._xl:
+                if lv >= 3 and hi - lo + 1 >= 5:
+                    cxl = (lo + hi) // 2
+                    for (x, z) in list(self.streets.keys()):
+                        if x == cxl and self.streets[(x, z)] == asphalt and not any(a - 2 <= z <= c + 2 for (a, c) in zspans):
+                            self.streets[(x, z)] = line
+            for (lo, hi, lv) in self._zl:
+                if lv >= 3 and hi - lo + 1 >= 5:
+                    czl = (lo + hi) // 2
+                    for (x, z) in list(self.streets.keys()):
+                        if z == czl and self.streets[(x, z)] == asphalt and not any(a - 2 <= x <= c + 2 for (a, c) in xspans):
+                            self.streets[(x, z)] = line
+            zebra = b("asphalt_zebra")
+            for (xlo, xhi, xlv) in self._xl:
+                for (zlo, zhi, zlv) in self._zl:
+                    if xlv < 2 or zlv < 2:
+                        continue
+                    if (((xlo + xhi) / 2 - self.cx) ** 2 + ((zlo + zhi) / 2 - self.cz) ** 2) > (self.R * 0.95) ** 2:
+                        continue
+                    for zz in (zlo - 2, zhi + 2):
+                        for x in range(xlo + 1, xhi):
+                            if self.streets.get((x, zz)) in (asphalt, line):
+                                self.streets[(x, zz)] = zebra
+                    for xx in (xlo - 2, xhi + 2):
+                        for z in range(zlo + 1, zhi):
+                            if self.streets.get((xx, z)) in (asphalt, line):
+                                self.streets[(xx, z)] = zebra
+                    # traffic lights on two corners of the crossing
+                    for (tx, tz, face) in ((xlo, zlo - 1, 2), (xhi, zhi + 1, 0)):
+                        if self.street_level.get((tx, tz), 0) >= 1 and (tx, tz) not in taken and clear_of(tx, tz, 2):
+                            self.features.append({"type": "traffic_light", "x": tx, "z": tz, "face": face})
+                            taken.add((tx, tz))
+        # 2) benches and planted trees along the wider streets of towns and cities
+        if self.type in ("town", "city", "metropolis", "industrial", "fortress") or (self.culture == "neo" and self.type != "hamlet"):
+            tree = {"neo": "cherry", "elder": "maple_gold", "sun": "palm", "verdant": "jungle", "frost": "spruce",
+                    "meridian": "birch", "iron": "oak", "aurelian": "oak", "stone": "spruce", "hearth": "maple_red"}.get(self.culture, "oak")
+            k = 0
+            for (x, z, edge, lvl) in self._street_edges(min_level=2 if self.type in ("city", "metropolis") else 1):
+                face = {(1, 0): 3, (-1, 0): 1, (0, 1): 0, (0, -1): 2}[edge]      # facing into the street
+                if not clear_of(x, z, 5):
+                    continue
+                k += 1
+                if k % 3 == 0 and self.tech > 0.35:
+                    self.features.append({"type": "planter_tree", "x": x, "z": z, "tree": tree})
+                elif k % 3 == 1:
+                    self.features.append({"type": "bench", "x": x, "z": z, "face": face})
+                elif self.culture in ("neo", "meridian") and self.tech > 0.6 and rng.random() < 0.6:
+                    self.features.append({"type": "vending", "x": x, "z": z, "face": face})
+                else:
+                    continue
+                taken.add((x, z))
+        # 3) the Prefectures: a torii where the path to each shrine leaves the street
+        if self.culture == "neo":
+            for pl in self.plots:
+                spec = pl.get("spec") or {}
+                if spec.get("kind") not in ("temple", "pagoda") or not pl.get("path"):
+                    continue
+                px, pz = pl["path"][-1]
+                self.features.append({"type": "torii", "x": px, "z": pz, "rot": pl["rot"]})
+                taken.add((px, pz))
+        # 4) trees on empty lots
+        if self.culture in ("neo", "elder", "hearth", "verdant"):
+            kinds = {"neo": ["cherry", "cherry", "maple_red"], "elder": ["maple_gold", "willow"], "hearth": ["oak", "maple_red"],
+                     "verdant": ["jungle"]}[self.culture]
+            for pl in self.plots:
+                if pl.get("kind") == "lot" and not pl.get("spec") and rng.random() < 0.7:
+                    cx, cz = (pl["x0"] + pl["x1"]) // 2, (pl["z0"] + pl["z1"]) // 2
+                    if (cx - self.cx) ** 2 + (cz - self.cz) ** 2 < (self.R * 0.98) ** 2:
+                        self.features.append({"type": "tree", "x": cx, "z": cz, "tree": rng.choice(kinds),
+                                              "seed": int(hash64(self.seed, "lot_tree", cx, cz) % 100000)})
+
     # ------------------------------------------------------------------ names & texts
     def _store_name(self, store, info, family):
         r = self.name_rng
         cult = self.culture
         if store in ("temple",):
-            return "Temple of " + str(self.t.get("faith") or "the Ever-Turning")
+            deity = N.CULTURES.get(cult, {}).get("deity") or "the Ever-Turning"
+            return {"neo": "Shrine of %s", "elder": "Hall of %s", "frost": "Hof of %s"}.get(cult, "Temple of %s") % deity
         if store == "town_hall":
             return (self.t.get("name") or "Town") + " Hall"
         if store == "bank":
@@ -1089,6 +1290,11 @@ class TownPlanner:
         if store == "clinic":
             return family + " Clinic" if cult != "meridian" else (self.t.get("name") or "City") + " Medical Center"
         return N.shop_name(r, info["label"], family, cult)
+
+    def _family(self):
+        """A family of this town (the chronicle's), for the names of its works, towers and courts."""
+        fams = self.t.get("families") or [N.surname(self.name_rng, self.culture)]
+        return self.name_rng.choice(fams)
 
     def _bank_name(self):
         r = random.Random(hash64(self.seed, "bank", self.t.get("civ") or self.t["id"]))

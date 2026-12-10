@@ -114,6 +114,20 @@ async function main() {
     await sleep((s.wait || 3) * 1000);
     await page.evaluate(({ p, yaw, pitch }) => { const g = window.__boot.game; g.player.setPos(p); g.player.yaw = yaw; g.player.pitch = pitch; }, { p, yaw, pitch: s.pitch || 0 });
     await sleep(400);
+    // report (and hide) stray line objects so pictures are clean: the block outline, debug paths, a passing shot ...
+    const lines = await page.evaluate(() => {
+      const g = window.__boot.game, found = [];
+      g.scene.traverse((o) => {
+        if ((o.isLine || o.isLineSegments) && o.visible) {
+          const pos = o.geometry && o.geometry.attributes && o.geometry.attributes.position;
+          found.push({ type: o.type, n: pos ? pos.count : 0, color: o.material && o.material.color ? o.material.color.getHexString() : '', parent: o.parent && o.parent.type });
+          if (!o.userData.keepInShots) o.visible = false;
+        }
+      });
+      if (g.player.outline) g.player.outline.visible = false;
+      return found;
+    });
+    if (lines.length && args.verbose) console.log('  hidden lines: ' + JSON.stringify(lines));
     const file = path.join(out, s.name + '.png');
     await page.screenshot({ path: file });
     console.log(`${file}  at ${p.map((v) => v.toFixed(0)).join(',')}  (${((Date.now() - tw) / 1000).toFixed(1)}s)`);

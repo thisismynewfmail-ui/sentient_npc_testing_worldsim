@@ -166,7 +166,11 @@ export function visualBoxes(id, meta, nb) {
     }
     case 'lantern': return [[5 / 16, 0, 5 / 16, 11 / 16, 8 / 16, 11 / 16], [7 / 16, 8 / 16, 7 / 16, 9 / 16, 1, 9 / 16]];
     // hangs from the ceiling: a chain or cord from the top of the cell down to the lamp
-    case 'hanging': return T.name[id] === 'paper_lantern'
+    // meta bit 4: standing on what is below it (a lantern on a post) instead of hanging from what is above
+    case 'hanging': if (meta & 4) return T.name[id] === 'paper_lantern'
+      ? [[6 / 16, 0, 6 / 16, 10 / 16, 1 / 16, 10 / 16], [4 / 16, 1 / 16, 4 / 16, 12 / 16, 11 / 16, 12 / 16], [6 / 16, 11 / 16, 6 / 16, 10 / 16, 12 / 16, 10 / 16]]
+      : [[6 / 16, 0, 6 / 16, 10 / 16, 1 / 16, 10 / 16], [5 / 16, 1 / 16, 5 / 16, 11 / 16, 9 / 16, 11 / 16], [7.5 / 16, 9 / 16, 7.5 / 16, 8.5 / 16, 12 / 16, 8.5 / 16]];
+      return T.name[id] === 'paper_lantern'
       ? [[7.5 / 16, 13 / 16, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16], [4 / 16, 3 / 16, 4 / 16, 12 / 16, 13 / 16, 12 / 16], [6 / 16, 2 / 16, 6 / 16, 10 / 16, 3 / 16, 10 / 16]]
       : [[7.5 / 16, 10 / 16, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16], [5 / 16, 2 / 16, 5 / 16, 11 / 16, 10 / 16, 11 / 16], [6 / 16, 1 / 16, 6 / 16, 10 / 16, 2 / 16, 10 / 16]];
     case 'cup': return [[6 / 16, 0, 6 / 16, 10 / 16, 5 / 16, 10 / 16], [10 / 16, 1 / 16, 7.5 / 16, 11.5 / 16, 4 / 16, 8.5 / 16]];
