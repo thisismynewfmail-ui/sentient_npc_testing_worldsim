@@ -370,7 +370,6 @@ def make_child(rng, nid, mother, father, town, hist, born_t):
     d["wallet"] = 0.0
     d["backstory"] = "%s was born to %s and %s in %s." % (d["first"], mother["name"], father["name"], town["name"] if town else "the wilds")
     d["inv"] = Inventory(24).to_json()
-    d["outfit"] = {"inner_bottom": C.garment("briefs" if g.sex == "m" else "panties", rng, 1),
-                   "outer_top": C.garment("tunic", rng, 1)}
+    d["outfit"] = C.newborn_outfit(rng, g.sex, culture)
     d["wardrobe"] = {"work": d["outfit"], "casual": d["outfit"], "extra": []}
     return d
