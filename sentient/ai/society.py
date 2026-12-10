@@ -121,6 +121,8 @@ def separate(mgr, dt):
     for n in people:
         if n.sitting or n.sleeping or n.body.unconscious or getattr(n.body, "collapsed", False):
             continue
+        if n.d.get("display"):
+            continue                              # held in a Display Stand's field: the field holds them (sim/display.py)
         if getattr(n, "clinging", False) or (not n.on_ground and nav.holding_on(world, n.pos)):
             continue                              # holding on up a ladder or scaffolding: nobody is shoved off it
         gx, gz = int(n.pos[0] // 2), int(n.pos[2] // 2)

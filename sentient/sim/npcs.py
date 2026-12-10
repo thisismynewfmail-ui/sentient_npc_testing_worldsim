@@ -35,6 +35,8 @@ from ..ai import actions as A
 from ..ai.swarm import Swarm
 from ..ai import society as SOCIETY
 from ..ai import situation as SIT
+from ..ai import display_mind as DM          # the NPC Display Stand: the held person's mind (sim/display.py is the stand)
+from ..ai import display_lines as DL
 from . import background as BG
 from ..persist import writer
 from ..core import pools
@@ -137,6 +139,9 @@ class NPCManager:
         self.debug_all = False
         self.situ = SIT.Situations(session.world)      # enclosed spaces found recently, shared by everyone inside
         self.captives = set()                           # who is shut in and believes they are held (for rescuers)
+        # who is held in an NPC Display Stand's field (active): the very same set object as DisplayStands.held_ids -
+        # only ever changed in place (clear/update/add/discard), never reassigned
+        self.displayed = set()
         self.resume_ids = set()     # in the world when the game was saved: back first, wherever they are, untouched till then
         self.loose = set()          # people (or bodies) somewhere away from their own town - woken wherever they are
         session.world.listeners.append(self._situ_block)
@@ -543,11 +548,16 @@ class NPCManager:
         sm["pos_valid"] = True
         # held (on a chain, or shut in and knowing it): nobody walks them home while the player is away
         st = getattr(n, "situ", None) or {}
-        held = bool(n.d.get("collar")) or ((n.d.get("captive") or {}).get("b", 0) >= 0.3 and st.get("encl") is not None)
+        held = bool(n.d.get("collar")) or bool(n.d.get("display")) or \
+            ((n.d.get("captive") or {}).get("b", 0) >= 0.3 and st.get("encl") is not None)
         if held:
             sm["pinned"] = True
         else:
             sm.pop("pinned", None)
+        if n.d.get("display"):
+            sm["display"] = list(n.d["display"]["at"])      # held in a Display Stand's field: where (sim/display.py)
+        else:
+            sm.pop("display", None)
         self._note_loose(n.id, sm["pos"])
 
     def _note_loose(self, nid, pos):
@@ -587,7 +597,8 @@ class NPCManager:
             if ctx.get("yaw") is not None and not n.sleeping:
                 n.yaw = ctx["yaw"]
             return
-        if ctx.get("act") in ("follow", "work", "vend", "patrol", "hide", "warm_up", "socialize", "travel", "disoriented", "leashed"):
+        if ctx.get("act") in ("follow", "work", "vend", "patrol", "hide", "warm_up", "socialize", "travel", "disoriented", "leashed",
+                              "displayed"):
             br.switch(act, self)
 
 
@@ -820,6 +831,8 @@ class NPCManager:
             return None
         if len(p.capsules) >= self.CAPSULE_MAX:
             return "full"
+        if n.d.get("display") and getattr(self.s, "displays", None) is not None:
+            self.s.displays.release_for_capture(n)      # J on someone held in a Display Stand: out of the field, into the capsule
         now = self.now()
         br = self.brains.pop(nid, None)
         if br:
@@ -843,6 +856,9 @@ class NPCManager:
         sm = self.index.get(nid)
         if sm is not None:
             sm.update(self._summary(n.d))
+            sm["needs"] = {"hunger": n.body.hunger, "thirst": n.body.thirst, "energy": n.body.energy,
+                           "social": n.mind.needs["social"], "fun": n.mind.needs["fun"],
+                           "affection": n.mind.needs["affection"], "purpose": n.mind.needs["purpose"]}  # time stands still for them
             sm["state"] = "capsule"
             sm["party"] = False
         entry = {"id": nid, "name": n.name, "app": n.appearance(), "t": round(now, 1)}
@@ -1101,6 +1117,8 @@ class NPCManager:
                 self._death(n, n.body.cause_of_death or "unknown")
             self._corpse(n, dt, now)
             return
+        if n.d.get("display") and getattr(self.s, "displays", None) is not None:
+            return self.s.displays.update_held(n, dt, gh, now)     # held in a Display Stand's field (sim/display.py)
         env = self.s.weather.env_at(n.pos)
         env["warmth"] = C.outfit_warmth(n.outfit)
         if getattr(n, "near_fire", False):
@@ -1338,8 +1356,13 @@ class NPCManager:
             if dd > far + 6:
                 continue
             tl = P.light_at(w, tpos, daylight, self.light_cache)
+            k_field = 1.0
+            if self.displayed:                    # a Display Stand's field between them (sim/display.py transmit)
+                k_field, lf = self.s.displays.transmit(n.id, tid)
+                tl = max(tl, lf)
             v, dist, ang = P.view_check(w, eye, view_yaw, (tpos[0], tpos[1] + 1.6, tpos[2]), (tpos[0], tpos[1] + 1.1, tpos[2]),
                                         fov, far, max(tl, light * 0.4))
+            v *= k_field
             if kind == "player":
                 stealth = (0.55 if p.crouch else 1.0) * (1.0 - p.skills.get("stealth", 0.15) * 0.4)
                 v *= stealth
@@ -1379,6 +1402,12 @@ class NPCManager:
             holder = pc.get("collared") if pc.get("kind") == "person" else None
             if holder and holder != n.id and pc["id"] != n.id:
                 self._saw_collared(n, pc, holder, now)
+            held = pc.get("displayed") if pc.get("kind") == "person" else None
+            if held and pc["id"] != n.id and not n.d.get("display"):
+                try:
+                    DM.saw_displayed(self, n, pc, held, now)     # someone held in a Display Stand's field (ai/display_mind.py)
+                except Exception:
+                    errors.report("seeing someone in a Display Stand", who=n.id)
         # hearing: directional, louder for the anxious and at night
         sens = 1.0 + n.tags.get("anxious", 0) * 0.4 + n.mind.stress * 0.5 + (0.35 if self.s.clock.is_night() else 0.0) + keen
         heard = []
@@ -1521,6 +1550,8 @@ class NPCManager:
             tl = P.light_at(self.s.world, n.pos, daylight, self.light_cache)
             v, _, _ = P.view_check(self.s.world, peye, pl.yaw, (n.pos[0], n.pos[1] + 1.6, n.pos[2]), (n.pos[0], n.pos[1] + 1.1, n.pos[2]),
                                    100.0, 40.0, max(tl, 0.35))
+            if v > 0 and self.displayed:
+                v *= self.s.displays.transmit(pl.id, n.id)[0]       # the field's veil and glare (sim/display.py)
             if v > 0:
                 hd = math.hypot(n.pos[0] - pl.pos[0], n.pos[2] - pl.pos[2])
                 elev = math.atan2(n.pos[1] + 1.2 - peye[1], max(0.1, hd))
@@ -1609,7 +1640,7 @@ class NPCManager:
                     "loved": r.get("romance", 0) > 0.4 or r.get("like", 0) > 0.6}
         return {"kind": "person", "id": tid, "name": o.d["first"], "pos": tpos, "dist": dist, "immodest": o.modesty_exposure(),
                 "public": self.privacy_of(o) in ("outdoors", "public"), "armed": bool(o.combat), "hostile_rep": False, "age": o.age,
-                "collared": (o.d.get("collar") or {}).get("by")}
+                "collared": (o.d.get("collar") or {}).get("by"), "displayed": (o.d.get("display") or {}).get("by")}
 
     def _feel(self, n, ev, now):
         src = ev.get("source")
@@ -2238,6 +2269,20 @@ class NPCManager:
         o = self.active.get(tid)
         if o is None:
             return
+        if o.d.get("display"):
+            # held in a Display Stand's field: a captive, not a suspect - nobody arrests or fights someone hanging in the
+            # cuffs; what the guard sees is a kidnapping (sim/display.py)
+            for x in list(guard.mind.intents.of("pursue")):
+                if x.get("target") == tid:
+                    guard.mind.intents.drop(x)
+            guard.mind.intents.drop(it)
+            self.say(guard, "What in the...? Who did this to you?")
+            try:
+                DM.saw_displayed(self, guard, self._percept(guard, tid, o.pos, "npc", math.dist(o.pos, guard.pos)),
+                                 o.d["display"].get("by"), self.now())
+            except Exception:
+                errors.report("a guard finding someone in a Display Stand", who=guard.id)
+            return
         self.say(guard, "%s! You're under arrest for %s!" % (o.d["first"], crime))
         o.mind.feel("fear", 0.4, guard.id, "a guard came for me", None, self.now())
         br = self.brains.get(guard.id)
@@ -2286,6 +2331,9 @@ class NPCManager:
     def grudge_target(self, n):
         for pc in n.percepts:
             if pc["kind"] == "person" and pc["dist"] < 10:
+                o = self.active.get(pc["id"])
+                if o is not None and o.d.get("display"):
+                    continue                      # held in a Display Stand's field: nobody picks a fight with them
                 r = n.mind.rel.get(pc["id"])
                 if r and r["like"] < -0.45:
                     return pc["id"]
@@ -3096,8 +3144,8 @@ class NPCManager:
                         pass
             return g
         o = self.active.get(tid)
-        if o is None or not o.alive:
-            return None
+        if o is None or not o.alive or o.d.get("display"):
+            return None                           # (held in a Display Stand's field: the light covers them, hands cuffed)
         g = self.spare_garment(giver, o, take=True)
         if g is None:
             return None
@@ -3127,6 +3175,9 @@ class NPCManager:
 
     def report_indecency(self, n, tid):
         """A stickler for decency saw someone practically naked in public: it becomes something to report."""
+        o = self.active.get(tid)
+        if o is not None and o.d.get("display"):
+            return                                # held in a Display Stand's field: a captive, covered by its light
         pos = self.entity_pos(tid) or n.pos
         SOCIETY.witnessed(self, n, "public indecency", tid, None, pos, self.now())
 
@@ -3246,6 +3297,8 @@ class NPCManager:
     def wont_stop_for_player(self, n):
         """Why this person won't stop to talk to the player right now, or None.  Running, hiding, fighting, a threat,
         fear, pain or shame always come first: the player can be ignored."""
+        if n.d.get("display"):
+            return None                           # held in a Display Stand's field: they can't go anywhere, they answer
         br = self.brains.get(n.id)
         cur = br.current if br else None
         if cur is not None and cur.group in ("safety", "combat"):
@@ -3333,6 +3386,8 @@ class NPCManager:
         n = self.active.get(nid)
         if n is None:
             return self.s.send(conn, {"t": "notify", "kind": "info", "text": "There's nobody there."})
+        if n.d.get("display"):
+            return self.s.send(conn, {"t": "notify", "kind": "info", "text": "The field won't let the collar through."})
         if math.dist(n.pos, p.pos) > 3.6:
             return self.s.send(conn, {"t": "notify", "kind": "info", "text": "Get closer."})
         col = n.d.get("collar")
@@ -3478,7 +3533,7 @@ class NPCManager:
         br = self.brains.get(n.id)
         cls = A.GROUP.get((prev or {}).get("act") or "")
         if br is None or cls is None or cls in (A.Leashed, A.Disoriented, A.Flee, A.Fight, A.Escape, A.BreakOut, A.Cower, A.Plead,
-                                                A.CallForHelp):
+                                                A.CallForHelp, A.Displayed):
             return False
         try:
             return br.switch(cls(**(prev.get("kw") or {})), self)
@@ -3697,6 +3752,22 @@ class NPCManager:
             if hit and og and nav.ledge_ahead(self.s.world, np_, n.vel[0], n.vel[2]):
                 nv[1] = nav.HOP_V                     # up a step of up to a block (as the Leashed action does)
             n.pos, n.vel, n.on_ground = np_, [0.0, nv[1], 0.0], og
+
+    # -- the NPC Display Stand: what the field's action and rescuers ask of the world (sim/display.py) ----------
+    def display_step(self, n, act, dt):
+        DM.step(self, n, act, dt)                  # the held person's mode, dynamics, gaze and lines (ai/display_mind.py)
+
+    def field_rescue_target(self, n):
+        return self.s.displays.rescue_target(n)    # (captive id, stand cell, spot beside it) or None
+
+    def field_spot(self, n, cell):
+        return self.s.displays.field_spot(n, cell)
+
+    def field_tamper(self, n, cell):
+        return self.s.displays.tamper(n, cell)
+
+    def field_free(self, n, cell):
+        return self.s.displays.free(n, cell)
 
     # -- captivity: what the escape actions ask of the world -------------------------------------------------
     def situation(self, n):
@@ -3919,11 +3990,16 @@ class NPCManager:
             and getattr(act, "tid", None) is not None and act.proj.get("kind") != "addition" else None
         if shut is not None and shut(int(math.floor(n.pos[0])), here_y, int(math.floor(n.pos[2]))):
             shut = None                            # in there already (pushed, set down): any way out is a good way
+        disp_cols = getattr(getattr(self.s, "displays", None), "_cols", None) or {}     # occupied Display Stand fields
 
         def keys(x, y, z):
             return self.has_key(n, x, y, z)
 
         def cost(x, y, z):
+            if disp_cols:
+                dc = disp_cols.get((x, z))
+                if dc is not None and dc[0] <= y <= dc[1]:
+                    return None                    # nobody walks through someone held in a field (sim/display.py)
             if shut is not None and shut(x, y, z):
                 return None
             if not climbs and y > here_y and (x, z) in scaf:
@@ -4809,6 +4885,8 @@ class NPCManager:
 
     def _chat_act(self, n, act, conn):
         """What was agreed in conversation is really done: following, waiting, leaving, gifts, hugs, dances..."""
+        if n.d.get("display") and getattr(self.s, "displays", None) is not None:
+            return self.s.displays.chat_act(n, act)       # held in a Display Stand's field: they can only try
         p = self.s.player
         br = self.brains.get(n.id)
         done = act
@@ -5084,6 +5162,8 @@ class NPCManager:
     def _death(self, n, cause, killer=None):
         if n.state == "dead":
             return
+        if n.d.get("display") and getattr(self.s, "displays", None) is not None:
+            self.s.displays.release_dead(n)        # died in a Display Stand's field: the body falls onto the plate
         lying = list(n.pos) if n.sleeping else None
         br = self.brains.pop(n.id, None)          # nothing more to decide, ever
         if br is not None:
@@ -5448,6 +5528,13 @@ class NPCManager:
                 out[-1]["cold"] = round(max(n.body.cold_stress, n.body.shiver), 2)
             if n.body.pain > 0.3:
                 out[-1]["pain"] = round(n.body.pain, 2)
+            # held in a Display Stand's field (sim/display.py): where, how they are in it, how fast it turns them
+            if n.alive and n.d.get("display"):
+                dsp = self.s.displays.snap(n)
+                out[-1]["disp"] = dsp
+                out[-1]["pose"] = "display"
+                if dsp["st"] > 0.3:
+                    out[-1]["pain"] = max(out[-1].get("pain", 0.0), dsp["st"])
             if self.debug_all and d < 48:
                 out[-1]["dbg"] = self._debug_view(n, br)
         return out
@@ -5515,12 +5602,17 @@ class NPCManager:
     def _held_view(self, n):
         """F10: what they make of their situation - held? how frantic? shut in how small a space?"""
         st = getattr(n, "situ", None)
-        if not st or (st.get("b", 0) < 0.05 and st.get("encl") is None and not st.get("cornered")):
+        disp = n.d.get("display")
+        if not disp and (not st or (st.get("b", 0) < 0.05 and st.get("encl") is None and not st.get("cornered"))):
             return None
+        st = st or {}
         reg = st.get("encl")
-        return {"b": round(st.get("b", 0), 2), "fr": round(st.get("frantic", 0), 2), "hope": round(st.get("hope", 1), 2),
-                "kind": st.get("kind"), "encl": reg.size if reg is not None else None, "locked": len(reg.locked) if reg is not None else 0,
-                "fel": len(st.get("fellows") or ()), "cor": bool(st.get("cornered"))}
+        out = {"b": round(st.get("b", 0), 2), "fr": round(st.get("frantic", 0), 2), "hope": round(st.get("hope", 1), 2),
+               "kind": st.get("kind"), "encl": reg.size if reg is not None else None, "locked": len(reg.locked) if reg is not None else 0,
+               "fel": len(st.get("fellows") or ()), "cor": bool(st.get("cornered"))}
+        if disp and getattr(self.s, "displays", None) is not None:
+            out["disp"] = self.s.displays.debug(n)          # held in a Display Stand's field (sim/display.py)
+        return out
 
     def rel_view(self, n):
         p = self.s.player
@@ -5551,6 +5643,7 @@ class NPCManager:
                 "alive": n.alive, "paused": bool(n.d.get("paused")), "no_food": bool(n.d.get("no_food")), "watched": round(getattr(n, "watched", 0.0), 2),
                 "preg": round(getattr(n, "preg", 0.0), 3) if n.body.pregnant else None,
                 "collar": bool(n.d.get("collar")), "captive": n.d.get("captive"),
+                "display": self.s.displays.debug(n) if n.d.get("display") and getattr(self.s, "displays", None) is not None else None,
                 "watched_by": [self.name_of(oid) for oid, _ in getattr(n, "watched_by", [])[:4]],
                 "role": n.d.get("role"), "favorite": bool(n.d.get("favorite")), "genome_summary": {"sex": n.genome.sex_chr}}
 
@@ -5598,11 +5691,16 @@ class NPCManager:
             self.engaged[n.id] = self.now() + 15
             n.mind.adjust(p.id, familiarity=0.02)
             first = n.mind.rel_of(p.id)["n"] <= 1
-            self.say(n, self.rng.choice(["Yes?", "Hello there.", "Can I help you?", "Hm?"]) if first else
-                     self.rng.choice(["Oh, hello again!", "What can I do for you?", "Good to see you."]))
-            menu = ["talk", "trade" if (n.d.get("job") or {}).get("store") else None, "give", "compliment", "insult",
-                    "flirt" if n.adult() else None, "ask_follow" if n.id not in p.party else "dismiss", "hug", "touch_arm",
-                    "push", "attack", "thoughts", "inventory", "favorite"]
+            if n.d.get("display"):
+                # held in a Display Stand's field: they answer from it, and only what reaches them through it is offered
+                self.say(n, DL.pick(self, "greet", n))
+                menu = ["talk", "compliment", "insult", "thoughts", "inventory", "favorite", "release", "field", "attack"]
+            else:
+                self.say(n, self.rng.choice(["Yes?", "Hello there.", "Can I help you?", "Hm?"]) if first else
+                         self.rng.choice(["Oh, hello again!", "What can I do for you?", "Good to see you."]))
+                menu = ["talk", "trade" if (n.d.get("job") or {}).get("store") else None, "give", "compliment", "insult",
+                        "flirt" if n.adult() else None, "ask_follow" if n.id not in p.party else "dismiss", "hug", "touch_arm",
+                        "push", "attack", "thoughts", "inventory", "favorite"]
             self.s.send(conn, {"t": "npc_menu", "id": n.id, "name": n.name, "menu": [m for m in menu if m], "rel": self.rel_view(n),
                                "emotions": n.mind.dominant(4), "mood": n.mind.mood(), "activity": n.d.get("activity"),
                                "store": (n.d.get("job") or {}).get("key") if (n.d.get("job") or {}).get("store") else None,
@@ -5635,6 +5733,8 @@ class NPCManager:
             eid = msg.get("id")
             pos = msg.get("pos")
             n = self.active.get(eid)
+            if n and pos and n.d.get("display"):
+                self.s.displays.release(n, "admin")       # dragged out of a Display Stand's field: let go first
             if n and pos:
                 n.pos = [float(pos[0]), float(pos[1]), float(pos[2])]
                 n.vel = [0.0, 0.0, 0.0]
@@ -5660,6 +5760,20 @@ class NPCManager:
             return
         a = msg.get("a")
         now = self.now()
+        if n.d.get("display") and getattr(self.s, "displays", None) is not None:
+            # held in a Display Stand's field (sim/display.py): nothing gets through the field to them but words and
+            # blows - and a crafted message can't get round the held menu
+            if a == "release":
+                self.s.displays.release(n, "menu", by=p.id, conn=conn)
+                return
+            if a == "field":
+                return self.s.displays.open_menu(conn, *n.d["display"]["at"])
+            if a in ("give", "hug", "touch_arm", "touch", "flirt", "ask_follow", "dismiss"):
+                self.s.send(conn, {"t": "notify", "kind": "info", "text": "Their hands are held fast by the cuffs." if a == "give"
+                                   else "The field holds them - that can't reach them."})
+                return
+        elif a in ("release", "field"):
+            return
         if not self.wont_stop_for_player(n):
             self.engaged[n.id] = now + 12
         if a == "compliment":
@@ -5681,7 +5795,8 @@ class NPCManager:
             n.body.sense(msg.get("part", "r_upper_arm"), msg.get("kind", "touch"), float(msg.get("intensity", 0.5)), p.id)
         elif a == "push":
             n.body.sense("chest", "impact", 0.5, p.id)
-            n.vel = [(n.pos[0] - p.pos[0]) * 2.5, 3.0, (n.pos[2] - p.pos[2]) * 2.5]
+            if not n.d.get("display"):            # (the field holds them where they hang; the shove is felt all the same)
+                n.vel = [(n.pos[0] - p.pos[0]) * 2.5, 3.0, (n.pos[2] - p.pos[2]) * 2.5]
             n.mind.feel("anger", 0.25, p.id, "%s shoved me" % p.name, None, now)
             n.mind.adjust(p.id, like=-0.15)
         elif a == "attack":
@@ -5751,6 +5866,8 @@ class NPCManager:
             self.say(n, "What... what happened to me?!" if abs(age - old) > 5 else "Did I just... change?")
             self.index[n.id]["age"] = age
             self.outgrow(n)                       # a baby aged into a child grows out of their newborn's clothes at once
+            if n.d.get("display") and age < 18.0:
+                self.s.displays.release(n, "child")   # the field won't hold a child (sim/display.py)
         elif op == "god":
             n.d["god"] = bool(msg.get("on"))
             n.body.god = False                     # NPCs are hurt like anyone - they just never go down (see Body.immortal)
@@ -5794,6 +5911,11 @@ class NPCManager:
             self.pause_meters(n, bool(msg.get("on")))
         elif op == "toggle_slot":
             slot = msg.get("slot")
+            if n.d.get("display"):
+                # held in a Display Stand's field: nobody's clothes are changed while they are held (sim/display.py)
+                self.s.send(conn, {"t": "notify", "text": "The field holds them as they are.", "kind": "warn"})
+                self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})
+                return
             if n.age < 18:
                 self.s.send(conn, {"t": "notify", "text": "Children's clothing can't be changed.", "kind": "warn"})
                 self.s.send(conn, {"t": "npc_inspect", "data": self.detail(n.id)})
@@ -5838,6 +5960,8 @@ class NPCManager:
             n.wallet = float(msg.get("value", n.wallet))
         elif op == "teleport_player":
             p = self.s.player
+            if n.d.get("display"):
+                self.s.displays.release(n, "admin")       # out of a Display Stand's field first
             n.pos = [p.pos[0] + 1.5, p.pos[1], p.pos[2]]
             n.mind.feel("surprise", 0.8, None, "I was somewhere else a moment ago", None, now)
             n.d["placed"] = {"t": now, "by": p.id, "how": "hand"}

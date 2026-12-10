@@ -210,7 +210,9 @@ class NPC:
         return clamp(1.1 - (sum(qs) / len(qs)) * 0.2 + C.outfit_formality(self.outfit) * 0.2)
 
     def modesty_exposure(self):
-        return C.modesty_state(self.outfit)
+        # held in a Display Stand's field: its light covers them (sim/display.py) - nobody sees a held person undressed
+        # (code that needs the real exposure calls C.modesty_state(n.outfit) itself)
+        return 0.0 if self.d.get("display") else C.modesty_state(self.outfit)
 
     def attraction_view(self):
         return {"age": self.age, "phen": self.phen, "orientation": self.d.get("orientation", "hetero"),
