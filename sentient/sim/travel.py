@@ -50,8 +50,8 @@ where it is headed (the map polls it while open).
 import json
 import math
 import time
-import traceback
 
+from ..core import errors
 from ..world import blocks as B
 from ..world import fauna as FA
 from ..world.chunk import H
@@ -354,7 +354,7 @@ class Travel:
             try:
                 pl = plan_town(t, self.s.seed)
             except Exception:
-                traceback.print_exc()
+                errors.report("fast travel")
                 pl = {"streets": {}, "plots": [], "y": int(t.get("h", 64) or 64), "cx": t["x"], "cz": t["z"]}
             if len(self._plans) > 24:
                 self._plans.clear()
@@ -482,7 +482,7 @@ class Travel:
         try:
             return lm, R.plan_route(lm, (start[0], start[1]), (goal[0], goal[1]), max_nodes=60000)
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
             return lm, None
 
     def _crow(self, start, goal, speed):
@@ -642,7 +642,7 @@ class Travel:
         try:
             self._live(trs, job, job["t0"], job["t1"], dry=True)
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
         tr = trs[0]
         b = tr.body
         return {"hunger": round(b.hunger, 2), "thirst": round(b.thirst, 2), "energy": round(b.energy, 2), "ate": tr.ate,
@@ -780,7 +780,7 @@ class Travel:
                 try:
                     npcs.release(nid)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
         for n in list(comp["come"]) + ([comp["chain"]] if comp["chain"] is not None else []):
             npcs.engaged.pop(n.id, None)
             npcs.convos.pop(n.id, None)
@@ -789,7 +789,7 @@ class Travel:
                 try:
                     br.finish(npcs, interrupted=True)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
             n.sleeping = False
             n.sitting = None
             n.vel = [0.0, 0.0, 0.0]
@@ -801,7 +801,7 @@ class Travel:
                     try:
                         X._dematerialize(ex)
                     except Exception:
-                        traceback.print_exc()
+                        errors.report("fast travel")
         cm = s.creatures
         for gid in list(cm.eco.live):
             h = cm.eco.groups.get(gid)
@@ -809,7 +809,7 @@ class Travel:
                 try:
                     cm._fold(h)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
         p.open = None
         p.sprint = False
         p.noise = 0.0
@@ -857,7 +857,7 @@ class Travel:
         except StopIteration:
             self.job = None
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
             self._abort(job)
 
     def finish_now(self, limit=12.0):
@@ -876,7 +876,7 @@ class Travel:
         except StopIteration:
             self.job = None
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
             self._abort(job)
 
     def _abort(self, job):
@@ -891,7 +891,7 @@ class Travel:
                 s.player.pos = spot
                 s.app.broadcast({"t": "correct", "pos": spot, "respawn": True})
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
         s.app.broadcast({"t": "travel", "phase": "arrive", "pos": s.player.pos, "yaw": s.player.yaw, "summary": "You arrive, somehow."})
 
     def _journey(self, job):
@@ -922,7 +922,7 @@ class Travel:
                 try:
                     s.weather.update(w_acc)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
                 w_acc = 0.0
                 if k == 0:
                     w_every = max(1, int(math.ceil(n * (time.perf_counter() - c0) / WEATHER_BUDGET)))
@@ -1034,7 +1034,7 @@ class Travel:
             try:
                 s.npcs._hold_meters(n)
             except Exception:
-                traceback.print_exc()
+                errors.report("fast travel")
 
     def _mind(self, tr, kind, asleep, env, now):
         """A companion's needs and feelings over the hours behind them."""
@@ -1047,7 +1047,7 @@ class Travel:
             n.mind.intents.tick(now, gh)
             n.mind.decay(gh * GAME_HOUR)
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
 
     # -- 3. the world over the hours behind ------------------------------------------------------------------------
     def _world(self, job):
@@ -1072,7 +1072,7 @@ class Travel:
             try:
                 reg._maybe_start_project(t, st)
             except Exception:
-                traceback.print_exc()
+                errors.report("fast travel")
             if i % 4 == 3:
                 yield
         # the markets: they settle, trade session by session, pay dividends at every midnight, shops restock
@@ -1088,7 +1088,7 @@ class Travel:
         try:
             s.interact._grow_step()
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
         yield
         # the wild: every region breeds, recovers and turns with the seasons over the time behind; the young grow
         cm = s.creatures
@@ -1098,13 +1098,13 @@ class Travel:
             try:
                 eco._region_update(rk, eco.regions[rk], now, season)
             except Exception:
-                traceback.print_exc()
+                errors.report("fast travel")
             if i % 24 == 23:
                 yield
         try:
             cm._grow(now)
         except Exception:
-            traceback.print_exc()
+            errors.report("fast travel")
         yield
         # every expedition out of the world walks its route to the hour of arrival
         X = getattr(s, "explorers", None)
@@ -1114,7 +1114,7 @@ class Travel:
                     try:
                         X._advance_bg(ex, now)
                     except Exception:
-                        traceback.print_exc()
+                        errors.report("fast travel")
                     yield
             X.t_seen = now
 
@@ -1132,7 +1132,7 @@ class Travel:
             try:
                 econ.market_step()
             except Exception:
-                traceback.print_exc()
+                errors.report("fast travel")
                 break
             if i % 6 == 5:
                 yield
@@ -1153,7 +1153,7 @@ class Travel:
                 try:
                     econ._restock(st)
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
             if i % 12 == 11:
                 yield
         yield
@@ -1468,7 +1468,7 @@ class Travel:
                 try:
                     npcs._death(n, n.body.cause_of_death or "the hardships of the road")
                 except Exception:
-                    traceback.print_exc()
+                    errors.report("fast travel")
                 continue
             if s.aging or n.age < 25.0:
                 n.age += gdt / YEAR
