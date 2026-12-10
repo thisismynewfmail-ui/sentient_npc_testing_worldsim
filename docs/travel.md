@@ -75,9 +75,13 @@ second `travel` is refused; positions sent by the browser are ignored). `transit
    woken (at most `PEOPLE_WAIT` real seconds); other towns catch up in the background's usual rotation.
 4. **Arrival** (`_arrive`): once the chunks within `ARRIVE_R` are generated (at most `CHUNK_WAIT`), `_find_spot` finds a
    place to stand - beside the bed (`_beside_bed`), at the waypoint (`Session._waypoint_stand`), or the open street or
-   square cell nearest the centre (`_open_cell`: never inside a building's footprint, `_stand_cell` takes the highest
-   standable cell of a column, `_cell_ok` refuses water, lava, leaves, furniture, fountains, stations and anyone's
-   place). The party, the person on the chain and the pets are set down beside the player (`_place_companions`), and
+   square cell nearest the centre (`_open_cell`). Streets are laid at the town plan's height, so `_stand_cell` looks at
+   street level (feet at `plan["y"] + 1`) and never up on a roof or on the eaves that overhang a street; where the land
+   covers a street (it happens on hillsides in generation-2 towns), the natural ground on top will do, scored
+   `OFF_STREET` worse. Never inside a building's footprint; `_cell_ok` refuses water, lava, leaves, furniture,
+   fountains, stations and anyone's place; and of the best `WALK_CHECKS` candidates the first one someone could walk
+   away from is taken (`_walk_away`: the flood fill of the shut-in check - no pits in front of a door, no closed yards,
+   no roofs). The party, the person on the chain and the pets are set down beside the player (`_place_companions`), and
    the browser gets `correct`, `travel` (`arrive`, with the summary), `hud` (the new clock, sky and season) and `inv`.
 
 A save while on the road (`Session._save_locked`) calls `finish_now`, which runs the rest of the journey at once,
@@ -118,4 +122,6 @@ direction of the next waypoint, days out and finds. The map polls it every 1.5 s
 * Keep the generator phases short between yields; anything that might wait on a worker yields `"wait"` and has a real
   time limit (and honours `job["hurry"]`, set by `finish_now`).
 * A path block is 15/16 high: the feet cell of someone standing on it is `floor(y + 0.1)`, not `floor(y + 0.05)`.
+* The highest standable cell of a column in a town is often a roof: search at street level first, and check that the
+  spot leads somewhere (`_walk_away`).
 * The arrival spot must be searched only after the chunks there are loaded; `_fallback_spot` is a last resort.

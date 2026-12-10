@@ -282,9 +282,22 @@ def main():
         ok, why = standing_ok(s, p.pos)
         e = s.townreg.building_at(p.pos[0], p.pos[2])
         check(ok and (e is None or e.get("kind") in T.OPEN_KINDS), "arrived in the centre on a fair place to stand (%s; %s)" % (s.travel.last.get("where"), why))
+        check(not s.travel.shut_in(), "... out in the open, a place you can walk away from (not a pit, a roof or a closed yard)")
         tg = s.travel.centre(near)
         check(math.hypot(p.pos[0] - tg["x"], p.pos[2] - tg["z"]) < 22, "... close to it (%.1f blocks from %s)" % (
             math.hypot(p.pos[0] - tg["x"], p.pos[2] - tg["z"]), tg["label"]))
+        seats = []
+        for t_ in s.towns:
+            civ = s.hist.civ(t_.get("civ"))
+            if (t_.get("capital") or (civ and civ.get("capital") == t_["id"])) and not t_["destroyed"]:
+                if any(e_["kind"] in T.SEAT_KINDS and (e_.get("outside") or e_.get("door")) and e_.get("status") == "built"
+                       for e_ in s.townreg.buildings.get(t_["id"], [])):
+                    seats.append(t_)
+        if seats:
+            c_ = s.travel.centre(seats[0])
+            check(c_["kind"] == "seat", "in a capital the journey ends before the seat of the realm (%s: %s)" % (seats[0]["name"], c_["label"]))
+        else:
+            print("     (no capital with a palace or longhall in this world to check)")
         cor = after(ws, i0, "correct")
         hud = after(ws, i0, "hud")
         arr = after(ws, i0, "travel", "arrive")
@@ -448,7 +461,7 @@ def main():
         check(bool(hud) and hud[-1]["clock"]["season"] == s.clock.season and abs(hud[-1]["clock"]["t"] - s.clock.t) < 0.5,
               "the browser has the new season and hour at once (%s)" % (hud[-1]["clock"]["label"] if hud else None))
         ok, why = standing_ok(s, p.pos)
-        check(ok, "arrived in %s on a fair place to stand (%s; %s)" % (far["name"], s.travel.last["where"], why))
+        check(ok and not s.travel.shut_in(), "arrived in %s on a fair place to stand, free to walk away (%s; %s)" % (far["name"], s.travel.last["where"], why))
         # the body
         meals1 = sum(sl["n"] for sl in p.inv.slots if sl and T._meal_ok(sl))
         check(s.travel.last["ate"] > 0 and meals1 < meals0, "hungry on the road, you ate from your pack (%d meals, %d left of %d)" % (
@@ -542,6 +555,21 @@ def main():
         code, r2, _ = s.http_get("explorers/away", {})
         moved = [round(math.dist(pos1[e_["id"]], e_["pos"]), 1) for e_ in r2["list"] if e_["id"] in pos1]
         check(any(m_ > 3.0 for m_ in moved), "... and they move between two looks (%s blocks)" % moved)
+
+        # ------------------------------------------------------------------ 6b. a capital: before the seat of the realm
+        if seats:
+            cap = seats[0]
+            if cap["id"] not in p.visited:
+                p.visited.append(cap["id"])
+            n = journey(s, conn, cap["id"])
+            ok, why = standing_ok(s, p.pos)
+            e = s.townreg.building_at(p.pos[0], p.pos[2])
+            tg = s.travel.centre(cap)
+            check(n > 0 and ok and (e is None or e.get("kind") in T.OPEN_KINDS) and not s.travel.shut_in()
+                  and math.hypot(p.pos[0] - tg["x"], p.pos[2] - tg["z"]) < 22,
+                  "in %s you arrive %s: standing in the open (%s), %.1f blocks from its door, free to walk away" % (
+                      cap["name"], s.travel.last["where"] if s.travel.last else None, why, math.hypot(p.pos[0] - tg["x"], p.pos[2] - tg["z"])))
+            clear_danger(s)
 
         # ------------------------------------------------------------------ 7. a save on the road; reload; an older save
         near_t = near

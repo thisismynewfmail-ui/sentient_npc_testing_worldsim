@@ -91,6 +91,8 @@ SEAT_KINDS = ("palace", "longhall")
 CENTRE_KINDS = ("market_hall", "townhall", "temple", "cathedral", "shrine", "pagoda", "guildhall", "tavern")
 OPEN_KINDS = {"plaza": 0.0, "garden": 1.0, "graveyard": 3.0, "field": 3.0, "camp": 1.0}
 GROUND_SHAPES = ("cube", "slab", "farmland", "stairs")      # what a person can arrive standing on
+OFF_STREET = 10.0              # (arrival) standing on the land over a buried street scores this much worse than the street
+WALK_CHECKS = 8                # (arrival) best candidates checked for a way out on foot
 TRANSIT_OK = ("join", "close", "party_view", "travel", "ping")
 LAVA = B.bid("lava")
 DOING = {"walk": "On the road", "rest": "Resting by the wayside", "camp": "Camping for the night", "boat": "On a boat across the water",
@@ -378,15 +380,17 @@ class Travel:
 
         def the(e, default):
             n = e.get("name") or e.get("label") or default
-            return n if n.lower().startswith("the ") or n[:1].islower() else "the " + n
+            return n if n.lower().startswith("the ") else "the " + n
 
         if capital:
-            seats = [e for e in ents if e["kind"] in SEAT_KINDS] or \
-                    [e for e in ents if e["kind"] == "office" and e.get("district") == "civic"]
+            seats = [e for e in ents if e["kind"] in SEAT_KINDS]
+            if not seats and t.get("culture") == "neo":            # (the Prefectures govern from an office tower)
+                seats = sorted((e for e in ents if e["kind"] == "office"), key=lambda e: 0 if e.get("district") == "civic" else 1)
             for e in seats:
                 d = door(e)
                 if d:
-                    return dict(d, kind="seat", label="before %s" % the(e, "seat of the realm"), building=e["key"])
+                    word = {"palace": "palace", "longhall": "longhall", "office": "prefectural tower"}.get(e["kind"], "great hall")
+                    return dict(d, kind="seat", label="before %s, the seat of the realm" % the(e, word), building=e["key"])
         for e in ents:
             if e["kind"] == "plaza":
                 x, z = (e["x0"] + e["x1"]) / 2.0 + 0.5, (e["z0"] + e["z1"]) / 2.0 + 0.5
@@ -703,12 +707,7 @@ class Travel:
         cell = (int(math.floor(p.pos[0])), int(math.floor(p.pos[1] + 0.1)), int(math.floor(p.pos[2])))
         if nav.node_ok(s.world, *cell) is None:
             return False
-        ps = s.npcs.situ.start(cell, keys=lambda x, y, z: True)
-        if ps is None:
-            return False
-        ps.step(SIT.CAP + 10)
-        res = s.npcs.situ.finish(ps, s.clock.t)
-        return res is not None and res is not SIT.OPEN
+        return not self._walk_away(p.pos)
 
     def refusal(self, t, pub, here, fc):
         s = self.s
@@ -1330,9 +1329,17 @@ class Travel:
             return None
         return pos
 
-    def _stand_cell(self, x, z):
-        """The highest safe place to stand in column (x, z) - out in the open (nothing to stand on above it) - or None."""
+    def _stand_cell(self, x, z, y_ref=None):
+        """A safe place to stand in column (x, z), or None.  In a town (y_ref: the feet height of its streets, which
+        are all laid at the plan's height) only at street level - never up on a roof or the eaves over the street;
+        elsewhere the highest place to stand, out in the open."""
         w = self.s.world
+        if y_ref is not None:
+            for dy in (0, 1, -1, 2, -2):
+                pos = self._cell_ok(x, y_ref + dy, z)
+                if pos is not None:
+                    return pos
+            return None
         hm = w.surface_y(x, z)
         if hm is None or hm == 255:
             return None
@@ -1346,14 +1353,18 @@ class Travel:
         return None
 
     def _open_cell(self, tg, t):
-        """The nearest open street or square cell to the target point (never inside a building)."""
+        """The nearest open street or square cell to the target point that one can walk away from: never inside a
+        building, never on a roof or the eaves over a street, never a hole one can't climb out of.  Streets are laid at
+        the plan's height; where the land has covered one, the ground on top will do (it scores worse)."""
         s = self.s
         reg = s.townreg
         plan = self._plan_of(t)
         streets = plan.get("streets") or {}
+        y_ref = int(plan["y"]) + 1 if plan.get("y") is not None else None      # (feet on the street, laid at the plan's height)
         cx, cz = int(math.floor(tg["x"])), int(math.floor(tg["z"]))
-        best = None
-        for r in range(0, 20):
+        cands = []
+        first = None
+        for r in range(0, 24):
             for dx in range(-r, r + 1):
                 for dz in range(-r, r + 1):
                     if max(abs(dx), abs(dz)) != r:
@@ -1367,28 +1378,64 @@ class Travel:
                         pen = OPEN_KINDS[e["kind"]]
                     elif (x, z) not in streets:
                         pen = 2.0                             # open ground off the streets: a yard, a verge
-                    pos = self._stand_cell(x, z)
+                    pos = self._stand_cell(x, z, y_ref) if y_ref is not None else None
                     if pos is None:
-                        continue
-                    sc = math.hypot(dx, dz) + pen
-                    if best is None or sc < best[0]:
-                        best = (sc, pos)
-            if best is not None and best[0] <= r:
+                        pos = self._stand_cell(x, z)          # the ground on top (the land over a buried street)
+                        if pos is None or not self._natural_ground(pos) or (y_ref is not None and abs(pos[1] - y_ref) > 8):
+                            continue
+                        pen += OFF_STREET
+                    cands.append((math.hypot(dx, dz) + pen, pos))
+                    if first is None:
+                        first = r
+            if first is not None and r >= first + 6 and len(cands) >= 12:
                 break
-        return best[1] if best else None
+        cands.sort(key=lambda c: c[0])
+        for sc, pos in cands[:WALK_CHECKS]:
+            if self._walk_away(pos):
+                return pos
+        return cands[0][1] if cands else None
+
+    def _natural_ground(self, pos):
+        """Standing on the land itself (or a street), not on something built: a roof, a slab, a stair, a plank."""
+        w = self.s.world
+        x, z = int(math.floor(pos[0])), int(math.floor(pos[2]))
+        y = int(math.floor(pos[1] + 0.1))
+        b = w.get(x, y - 1, z)
+        if b is None or not b:
+            b = w.get(x, y, z)
+        return bool(b) and (b in XP.NATURAL_GROUND or "road" in B.BLOCKS[b]["tags"] or "natural" in B.BLOCKS[b]["tags"])
+
+    def _walk_away(self, pos):
+        """Can someone standing here walk away - out into the world, not just round a closed room or a pit?  (The bounded
+        flood fill people use to find they are shut in; every door opens.)"""
+        s = self.s
+        cell = (int(math.floor(pos[0])), int(math.floor(pos[1] + 0.1)), int(math.floor(pos[2])))
+        try:
+            ps = s.npcs.situ.start(cell, keys=lambda x, y, z: True)
+            if ps is None:
+                return False
+            ps.step(SIT.CAP + 10)
+            return s.npcs.situ.finish(ps, s.clock.t) is SIT.OPEN
+        except Exception:
+            errors.report("fast travel")
+            return True
 
     def _fallback_spot(self, job):
-        """When nothing better can be found: the target column's highest place to stand, else its surface from the map."""
+        """When nothing better can be found: a place to stand about the target at street level, else the highest one,
+        else the ground there by the map."""
         tg = job["target"]
         x, z = int(math.floor(tg["x"])), int(math.floor(tg["z"]))
-        for r in range(0, 6):
-            for dx in range(-r, r + 1):
-                for dz in range(-r, r + 1):
-                    if max(abs(dx), abs(dz)) != r:
-                        continue
-                    pos = self._stand_cell(x + dx, z + dz)
-                    if pos is not None:
-                        return pos
+        t = self.s.town_by_id.get(job.get("to"))
+        y_ref = int(self._plan_of(t)["y"]) + 1 if t is not None and self._plan_of(t).get("y") is not None else None
+        for ref in ((y_ref, None) if y_ref is not None else (None,)):
+            for r in range(0, 6):
+                for dx in range(-r, r + 1):
+                    for dz in range(-r, r + 1):
+                        if max(abs(dx), abs(dz)) != r:
+                            continue
+                        pos = self._stand_cell(x + dx, z + dz, ref)
+                        if pos is not None:
+                            return pos
         try:
             h = self.s.wm.column(x, z)[0]
         except Exception:
