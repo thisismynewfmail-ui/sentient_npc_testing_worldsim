@@ -36,6 +36,7 @@ export class Player {
     this.dead = false;
     this.noclip = false;
     this.fly = false;
+    this.flying = false;          // creative mode: flying (a double-press of Space), colliding with the world
     this.ready = false;
     this.lastJump = 0;
     this.useCool = 0;
@@ -113,6 +114,9 @@ export class Player {
       if (wheel) g.selectHotbar((g.inv.hotbar + wheel + 9) % 9);
       for (let i = 1; i <= 9; i++) if (input.wasPressed('hotbar' + i)) g.selectHotbar(i - 1);
     } else input.consumeWheel();
+    // creative mode: a double-press of Space takes off and lands again; nobody flies out of creative mode
+    if (this.flying && (!g.creative || this.dead || this.sleeping || this.sitting)) this.setFlying(false);
+    if (playing && g.creative && !this.sitting && input.doublePressed('jump')) this.setFlying(!this.flying);
     if (this.sitting) {
       if (playing && (input.wasPressed('jump') || input.wasPressed('crouch') || input.isDown('forward'))) g.link.send({ t: 'stand' });
       this._camera(dt);
@@ -155,6 +159,8 @@ export class Player {
       this.pos[0] += mvx * vs * dt; this.pos[2] += mvz * vs * dt; this.pos[1] += up * vs * dt;
       this.vel = [0, 0, 0];
       this.onGround = false;
+    } else if (this.flying) {
+      this._flyStep(dt, mvx, mvz, playing);
     } else if (world.loadedAt(Math.floor(this.pos[0]), Math.floor(this.pos[2])) && world.readyAround(this.pos[0], this.pos[2], 0)) {
       const accel = this.onGround ? 14 : liquid ? 5 : 3;
       const k = 1 - Math.exp(-accel * dt);
@@ -231,7 +237,7 @@ export class Player {
       this.sendT = 0.05;
       g.link.send({ t: 'input', p: this.pos.map((v) => Math.round(v * 1000) / 1000), yaw: Math.round(this.yaw * 1000) / 1000,
         pitch: Math.round(this.pitch * 1000) / 1000, crouch: this.crouch, sprint: this.sprint, ground: this.onGround, moving: len > 0,
-        fall: this.fallReport || 0, submerged: !!eyeLiquid, noclip: this.noclip || this.fly || undefined });
+        fall: this.fallReport || 0, submerged: !!eyeLiquid, noclip: this.noclip || this.fly || undefined, fly: this.flying || undefined });
       this.fallReport = 0;
     }
   }
@@ -241,6 +247,46 @@ export class Player {
     const id = w.get(Math.floor(this.pos[0]), Math.floor(this.pos[1] - 0.05), Math.floor(this.pos[2]));
     const b = id > 0 ? this.game.reg.blocks[id] : null;
     return b ? b.mat : 'stone';
+  }
+
+  // creative mode: take off or land (a double-press of Space; leaving creative mode, sitting down, a respawn or a
+  // journey's end land you too). A fall is counted from where a flight ends - and in creative mode it never hurts.
+  setFlying(on) {
+    on = !!on;
+    if (on === this.flying) return;
+    this.flying = on;
+    this.fallStart = null;
+    if (on) { this.vel[1] = Math.max(this.vel[1], 2.5); this.onGround = false; } else this.vel[1] = Math.min(this.vel[1], 0);
+    const badge = this.game.ui && this.game.ui.creativeEl;
+    if (badge) badge.textContent = on ? 'CREATIVE · FLYING' : 'CREATIVE';
+  }
+
+  // creative flight: Space rises, crouch sinks, sprint flies faster - colliding with the world as walking does; coming
+  // down onto the ground lands (the flight ends there)
+  _flyStep(dt, mvx, mvz, playing) {
+    const g = this.game, input = g.input, world = g.world;
+    this.crouch = false;                          // (crouch is "down" in the air, not sneaking)
+    this.height = STAND_H;
+    const fast = playing && input.isDown('sprint');
+    const sp = fast ? 21.6 : 10.9;
+    const up = (playing && input.isDown('jump') ? 1 : 0) - (playing && input.isDown('crouch') ? 1 : 0);
+    const k = 1 - Math.exp(-9 * dt);
+    this.vel[0] = lerp(this.vel[0], mvx * sp, k);
+    this.vel[2] = lerp(this.vel[2], mvz * sp, k);
+    this.vel[1] = lerp(this.vel[1], up * (fast ? 12 : 7.5), k);
+    if (!world.loadedAt(Math.floor(this.pos[0]), Math.floor(this.pos[2]))) this.vel = [0, 0, 0];   // (wait for the land to load)
+    const steps = Math.max(1, Math.ceil(Math.hypot(this.vel[0], this.vel[1], this.vel[2]) * dt / 0.3));
+    let pos = this.pos, vel = [this.vel[0], this.vel[1], this.vel[2]], res = null, landed = false;
+    for (let i = 0; i < steps; i++) {
+      res = moveEntity(world, pos, vel, dt / steps, W_HALF, STAND_H, 0.6, false, 0);
+      pos = res.pos; vel = res.vel;
+      if (res.onGround) landed = true;
+    }
+    this.pos = res.pos;
+    this.vel = res.vel;
+    this.onGround = false;
+    this.fallStart = null;
+    if (landed && up <= 0) { this.setFlying(false); this.onGround = true; }
   }
 
   _target(playing) {

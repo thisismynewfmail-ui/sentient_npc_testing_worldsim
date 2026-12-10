@@ -12,7 +12,8 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
-| `map.js`, `travel.js` | the world map (visited towns, the travel panel, explorers away from home, live) and the screen while on the road |
+| `map.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker) and the screen while on the road |
+| `beacon.js` | the map marker in the world: a beacon over the spot, and its diamond on the compass strip |
 
 ## Smooth movement (`entities.js`)
 
@@ -112,6 +113,31 @@ move the choice (`Game.capSel`); J (shared with the journal; in creative mode it
 person under the crosshair (`{t: 'capsule', op: 'capture', id}`) or, if nobody is targeted, sets the chosen one
 down at the block face you look at (`op: 'release'` with their `id`, like placing a block). `capsule_in` / `capsule_out` effects draw a glowing sphere streaking into you or bursting open.
 
+**Flying** (creative only): a double-press of Space - two presses within 320 ms, timed by the keys themselves
+(`Input.doublePressed`, so it works at any frame rate) - takes off; another double-press lands. `Player._flyStep` moves
+with the same collision as walking (`moveEntity` without gravity): Space rises, crouch sinks, sprint flies faster
+(10.9 / 21.6 blocks a second). Coming down onto the ground lands; so do leaving creative mode, sitting, sleeping, dying,
+a respawn and a journey's end (`correct` with `respawn`). The creative badge reads CREATIVE · FLYING meanwhile. The
+'input' message carries `fly: true`; the server accepts it only in creative mode (`player.flying`) and never counts a
+fall against you in creative mode, so a flight ended in mid-air never hurts. In survival a double-press does nothing.
+
+## Escape: one press, one thing
+
+Escape closes the window on top (the map, the inventory, a conversation, a shop, the journal, the travel screen's map
+panel...), or leaves the admin view, or pauses - one of them, never two. The cause of the pause menu popping up after a
+single press closed the map: closing a window took the pointer lock back at once, inside the Escape key-down; the
+browser then let the lock go again as the key came up (Escape releases the pointer), and the game read the lost lock
+as a request to pause. Now:
+
+* `Input` sees Escape first (capture listeners on `window`, so text fields and the chat box count too): `escDown`,
+  `escAt`, `escUpAt`, and `escUsed` - whether this press has done its one thing yet.
+* `Game.onUIClosed` calls `Input.lockSoon`: with Escape still held, the pointer is taken back only once the key is up
+  (or after 4 s if the key-up is never seen).
+* The `pause` action (when bound to Escape), the `escape` event (Escape in a text field) and the lost-lock handler each do
+  nothing if the press is already used; a lock lost as an echo of a press that closed a window (`Input.escapeEcho`) just
+  takes the pointer back. A press that pauses by losing the lock marks itself used, so a key-down that arrives after
+  the lock change (some browsers) doesn't close the pause menu again.
+
 ## The world map and fast travel (`map.js`, `travel.js`)
 
 `MapWindow` (M) draws the server's map image, rivers, roads and towns on a base canvas (redrawn when you pan, zoom or
@@ -132,6 +158,34 @@ returning green, camping orange with a little fire, resting grey, exploring viol
 their next waypoint and the leader's name with the party size. Hovering one shows a tooltip (leader, home town, people,
 days out, what they are doing and where they are headed) and a dashed line to their goal (unless it is a hidden town no
 one has found). `dispose()` (the window closing) stops the polling and the animation and removes the window listeners.
+
+**The view** (zoom and centre) is kept: in memory (`game.mapView`) the moment the map closes, and on the server with the
+player (`{t: 'map_view'}` on closing and a moment after panning or zooming stops; `map_state` brings it back on joining),
+so the map opens where you left it - after closing, after a reload, after Save & quit. "Map" on a house or a lot for sale
+(`Game.mapMark`) opens it on that place with a red pin (`game.mapPin`, not your marker).
+
+**The marker**: a right-click on the map sets it there (`{t: 'map_marker', x, z}`); a right-click again, anywhere, takes it
+away (`{t: 'map_marker', clear: true}`) - the legend line says which. The server answers every client with `marker`. On
+the map it is a brass compass-star on a pin with an ember ring breathing round it (`_drawMarker`, in the live layer).
+In the world `MarkerBeacon` (`beacon.js`, updated every frame from `Game._frame`) draws a pillar of ember light from the
+ground with sparks drifting up it (soft camera-facing quads occluded by the land: an amber haze that reads against a
+bright sky, an additive core that glows at night), a brass compass ring turning slowly on the ground (near enough to make
+out), and a floating brass compass-star drawn through everything with the distance under it (an HTML label on a small
+dark plate edged in brass: metres, then km). The star keeps a readable size at any distance:
+`clamp(64 - 9.5 * log10(d), 34, 60)` pixels, turned into a world size from the camera's field of view; the beam widens
+with distance, and from afar is never thinner than 9 pixels on screen or shorter than 300 (and a little stronger), so
+the pillar still stands out against a bright sky; beyond `FAR` (900 m) it is all drawn that far along the line of sight,
+scaled to match, inside the camera's far plane. It stands on the ground once the chunk there is loaded (the top solid block, looking down through
+leaves and logs; `_groundY`), before that at the height the world map gives (`marker.y`), easing between the two; it
+fades as you come within a few metres; and a brass diamond shows its bearing on the compass strip (at the strip's end,
+pointing, when it is behind you). The waypoint block's marker (O) stays blue: the two never look alike.
+
+**Creative mode** (F4): `GET /api/travel` adds `places` - every site of the lost age and the hidden peoples' towns (a
+dashed teal ring, the name in italics) - and every place on the map is clickable for the travel panel: a town (visited or
+not), a site (a brass emblem by kind: `siteIcon`), a party of explorers (their icon), your marker. The legend says so in
+amber, the panel shows a CREATIVE line and an "Arrive at once" checkbox (off by default; the plan is asked for with
+`instant=1` and the journey sent with `instant: true`). Survival shows the sites someone has found (`places`), clickable for
+what they are, but travel goes only to visited towns.
 
 `TravelOverlay` (`travel.js`) handles `travel` messages: `depart` opens a full-screen modal (a UI window, so you can't
 walk about and the mouse is free; Esc can't close it while on the road) with the route on a small map, the journey's

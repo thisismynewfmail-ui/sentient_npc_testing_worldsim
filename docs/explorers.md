@@ -73,8 +73,10 @@ enough for the local planner.
 * Nobody near (`_advance_bg`): along the route at the speed the land allows (`WALK` x `LandMap.speed_at`, the slowest
   member's pace), camping at night, eating and drinking from the packs (needs in the index), filling flasks at
   streams, turning back when supplies run out, looking over the land from the map every `SURVEY_EVERY` blocks.
-* Near the player (`materialize`, within `MAT_R`): the members are activated where the expedition is, the packs shared
-  into their pockets (items tagged `xp`), the camp set up if they are camping; they walk the route (`journey.Trek`: the
+* Near the player (`materialize`, within `MAT_R`; also when fast travel in creative mode takes the player to them): the
+  members are activated where the expedition is, on the ground itself (`_ground`: looking down through a tree's crown,
+  never onto leaves, a log or under water), the packs shared into their pockets (items tagged `xp`), the camp set up if
+  they are camping (never on leaves or a log, the fire never where someone stands); they walk the route (`journey.Trek`: the
   leader waypoint to waypoint with the local planner, asking for the chunks ahead - `request_ahead` - and replanning
   when blocked; the others follow), build a cairn every `CAIRN_EVERY` blocks, place a real campfire and bedrolls at
   dusk (`place_camp`) and sleep there (`CampOut`: kneeling two steps from the fire, sleeping on the half of the bedroll

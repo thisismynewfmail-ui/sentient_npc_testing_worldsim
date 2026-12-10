@@ -242,6 +242,28 @@ class Session:
         self.running = False
         if self.thread and self.thread is not threading.current_thread():
             self.thread.join(timeout=5)
+        # the map's last view and marker, sent as the map closed just before "Save & quit", go into the save too (the
+        # other messages wait in the inbox as they were; never wait long for a wedged game thread's lock)
+        if self.lock.acquire(timeout=2.0):
+            try:
+                keep = []
+                while True:
+                    try:
+                        item = self.inbox.get_nowait()
+                    except queue.Empty:
+                        break
+                    msg = item[1]
+                    if isinstance(msg, dict) and msg.get("t") in ("map_view", "map_marker"):
+                        try:
+                            self._handle(item[0], msg)
+                        except Exception:
+                            errors.report("handling a %r message" % msg.get("t"))
+                    else:
+                        keep.append(item)
+                for item in keep:
+                    self.inbox.put(item)
+            finally:
+                self.lock.release()
 
     def shutdown(self):
         for sub in self.subsystems:
@@ -436,6 +458,7 @@ class Session:
                                                                          "Look at someone and press J to catch them in a capsule; J again sets them down."})
         elif not on and p.gamemode == "creative":
             p.gamemode = "survival"
+            p.flying = False
             p.body.god = bool(getattr(p, "god_before", False))
             self.send(conn, {"t": "notify", "kind": "system", "text": "Survival mode."})
         self.send(conn, {"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
@@ -507,8 +530,9 @@ class Session:
         p.crouch = bool(msg.get("crouch"))
         p.sprint = bool(msg.get("sprint"))
         p.on_ground = bool(msg.get("ground"))
+        p.flying = bool(msg.get("fly")) and p.gamemode == "creative"      # (creative flight: a double-press of Space)
         p.noise = 0.0 if p.crouch else (1.0 if p.sprint else 0.45) * (1.0 if msg.get("moving") else 0.05)
-        if msg.get("fall", 0) > 3.5 and not admin:
+        if msg.get("fall", 0) > 3.5 and not admin and p.gamemode != "creative":
             self._fall_damage(float(msg["fall"]))
         if msg.get("submerged") is not None:
             p.body.wet = max(p.body.wet, 1.0 if msg.get("submerged") else p.body.wet)
