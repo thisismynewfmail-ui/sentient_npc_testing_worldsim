@@ -408,6 +408,17 @@ then only counted (and kept in `errors.log`), a person whose update keeps failin
 goes on living, and the browser's questions about looks are always answered.
 
 ```bash
+python tests/test_motion_client.py
+```
+
+A few seconds: the browser's own code in Node, on a fake clock, shows people and things moving smoothly when the
+server's game time runs slower than real time (86%) and snapshots come in clumps: the render clock learns the server's
+rate and stays inside the snapshots, a walker is drawn at an even speed with the walk cycle following what is drawn
+(nobody slides with still legs or walks on the spot), a late snapshot is blended in rather than jumped to, a thrown item
+falls without rising, hanging or stepping back, an item dropped with Q leaves the hand at once and is handed over to the
+server's item without a jump, and people's models are built a few per frame, nearest first.
+
+```bash
 python tests/test_browser_play.py
 ```
 
