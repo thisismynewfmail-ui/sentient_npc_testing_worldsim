@@ -19,6 +19,7 @@ from collections import OrderedDict
 from ..core.rng import hash64, hash01, clamp
 from ..core.noise import Perlin
 from . import blocks as B
+from . import fauna as FA
 from . import flora
 from . import terrain as T1          # shared pure helpers (town stamping); version 1 itself is never changed
 from .chunk import Chunk, CS, H
@@ -125,16 +126,33 @@ BUSH_OF = {"taiga": B.LEAVES["spruce"], "snowy_taiga": B.LEAVES["spruce"], "gian
 ROCKS_OF = {"mountains": [STONE, STONE, GRANITE, COBBLE], "alpine_meadow": [STONE, MOSSY_COBBLE, GRANITE],
             "volcanic": [BASALT, BASALT, OBSIDIAN], "tundra": [STONE, COBBLE], "snowy_taiga": [STONE, MOSSY_COBBLE],
             "taiga": [MOSSY_COBBLE, STONE], "giant_taiga": [MOSSY_COBBLE, MOSSY_COBBLE, STONE], "highlands": [STONE, GRANITE, MOSSY_COBBLE]}
+# biome -> [(species, weight)]: who lives where (species and their ways are described in fauna.py)
 FAUNA = {
-    "plains": ["deer", "rabbit", "horse", "boar"], "meadow": ["rabbit", "deer", "bee"], "forest": ["deer", "boar", "wolf", "fox"],
-    "birch_forest": ["deer", "rabbit", "fox"], "dark_forest": ["wolf", "bear", "spider"], "taiga": ["wolf", "fox", "bear", "deer"],
-    "tundra": ["wolf", "polar_bear"], "mountains": ["goat", "wolf"], "desert": ["scorpion", "camel", "vulture"],
-    "savanna": ["boar", "horse", "lion"], "jungle": ["parrot", "jaguar", "frog"], "swamp": ["frog", "crocodile"],
-    "wasteland": ["rad_hound", "scavenger_rat"], "beach": ["crab"], "river": ["fish"], "ocean": ["fish"], "deep_ocean": ["fish"],
-    "snowy_peaks": ["goat"], "autumn_forest": ["deer", "fox", "boar", "rabbit"], "cherry_grove": ["rabbit", "deer", "bee"],
-    "snowy_taiga": ["wolf", "fox", "deer"], "giant_taiga": ["bear", "deer", "wolf"], "alpine_meadow": ["goat", "rabbit"],
-    "badlands": ["scorpion", "vulture"], "highlands": ["horse", "goat", "deer"], "tropical_beach": ["crab", "parrot"],
-    "volcanic": ["scorpion"], "bamboo_forest": ["parrot", "frog", "boar"],
+    "plains": [("deer", 3), ("rabbit", 3), ("horse", 2), ("boar", 1)],
+    "meadow": [("rabbit", 3), ("deer", 2), ("bee", 2), ("pheasant", 1)],
+    "forest": [("deer", 3), ("boar", 2), ("fox", 2), ("wolf", 1)],
+    "birch_forest": [("deer", 3), ("rabbit", 2), ("fox", 1)],
+    "dark_forest": [("wolf", 2), ("bear", 1), ("spider", 1), ("boar", 1)],
+    "taiga": [("elk", 2), ("deer", 2), ("fox", 2), ("wolf", 1), ("bear", 1)],
+    "tundra": [("snow_hare", 3), ("white_fox", 1), ("wolf", 1), ("polar_bear", 1)],
+    "mountains": [("mountain_goat", 2), ("goat", 2), ("marmot", 1), ("wolf", 1)],
+    "desert": [("camel", 2), ("scorpion", 2), ("vulture", 1)],
+    "savanna": [("horse", 2), ("boar", 1), ("lion", 1), ("vulture", 1)],
+    "jungle": [("parrot", 3), ("frog", 2), ("jaguar", 1)],
+    "swamp": [("frog", 3), ("crane", 2), ("crocodile", 1)],
+    "wasteland": [("scavenger_rat", 2), ("rad_hound", 1)],
+    "beach": [("crab", 1)], "river": [("fish", 1)], "ocean": [("fish", 1)], "deep_ocean": [("fish", 1)],
+    "snowy_peaks": [("mountain_goat", 2), ("goat", 1)],
+    "autumn_forest": [("boar", 3), ("deer", 2), ("pheasant", 2), ("fox", 1), ("rabbit", 1)],
+    "cherry_grove": [("crane", 3), ("rabbit", 2), ("deer", 1), ("bee", 1), ("pheasant", 1)],
+    "snowy_taiga": [("snow_hare", 3), ("white_fox", 2), ("elk", 1), ("wolf", 1)],
+    "giant_taiga": [("elk", 3), ("deer", 1), ("bear", 1), ("wolf", 1)],
+    "alpine_meadow": [("mountain_goat", 3), ("marmot", 3), ("yak", 1)],
+    "badlands": [("camel", 2), ("scorpion", 2), ("vulture", 1)],
+    "highlands": [("yak", 2), ("mountain_goat", 2), ("horse", 1), ("deer", 1), ("marmot", 1)],
+    "tropical_beach": [("crab", 3), ("parrot", 1)],
+    "volcanic": [("ember_lizard", 3), ("scorpion", 1)],
+    "bamboo_forest": [("red_panda", 3), ("pheasant", 2), ("frog", 1), ("boar", 1)],
 }
 BI = {name: i for i, name in enumerate(BIOMES)}
 
@@ -925,6 +943,9 @@ def _wild(ctx, ch, x0, z0):
 
 
 def _spawns(ctx, ch, x0, z0, surf_y, water_lv, biome_n, town_col):
+    """Now and then a chunk is home to one group of its biome's animals - a herd, a pack, a flock, a pair or a loner,
+    as many as the species keeps together (fauna.py).  The records carry the group's key; the creature simulation
+    takes them once and keeps the animals from then on (sentient/sim/creatures.py)."""
     rng = random.Random(hash64(ctx.seed, "fauna2", ch.cx, ch.cz))
     if rng.random() > 0.24:
         return
@@ -934,9 +955,9 @@ def _spawns(ctx, ch, x0, z0, surf_y, water_lv, biome_n, town_col):
     fauna = FAUNA.get(biome_n[lx][lz]) or []
     if not fauna:
         return
-    sp = rng.choice(fauna)
+    sp = _choose(rng, fauna)
     wl = water_lv[lx][lz]
-    if sp == "fish":
+    if FA.lives_in_water(sp):
         if wl is None:
             return
         y = wl - 1
@@ -944,7 +965,9 @@ def _spawns(ctx, ch, x0, z0, surf_y, water_lv, biome_n, town_col):
         if wl is not None:
             return
         y = surf_y[lx][lz] + 1
-    n = 1 if sp in ("bear", "polar_bear", "lion", "jaguar", "crocodile", "vulture") else rng.randint(2, 4)
+    lo, hi = FA.group_range(sp)
+    n = rng.randint(lo, hi)
+    spread = 1.5 + n * 0.3
     for i in range(n):
-        ch.spawns.append({"type": "creature", "species": sp, "x": x0 + lx + rng.uniform(-1.5, 1.5) + 0.5, "y": y,
-                          "z": z0 + lz + rng.uniform(-1.5, 1.5) + 0.5})
+        ch.spawns.append({"type": "creature", "species": sp, "x": x0 + lx + rng.uniform(-spread, spread) + 0.5, "y": y,
+                          "z": z0 + lz + rng.uniform(-spread, spread) + 0.5, "group": "%d,%d" % (ch.cx, ch.cz)})
