@@ -579,6 +579,8 @@ class TownRegistry:
             # development from everyday work (scaled by population and happiness)
             st["dev"] += pop * 0.002 * gdt * (0.5 + st["happiness"])
             self._maybe_start_project(t, st)
+            for proj in st.get("projects", []):
+                self._unstick_front(proj)
 
     def style_net(self, t):
         """The town's StyleNet, trained on its standing buildings the first time it is needed."""
@@ -969,6 +971,31 @@ class TownRegistry:
         p = self.s.player.pos
         return abs(p[0] - (x + 0.5)) < 0.8 and abs(p[2] - (z + 0.5)) < 0.8 and p[1] - 0.1 < y + 1 and p[1] + 1.8 > y
 
+    def _unstick_front(self, proj):
+        """The first block not laid yet holds up the whole building (progress is a prefix of the order): if a crew has
+        been at work and it has not moved for a while, the next few blocks may be laid any way at all (a long ladder,
+        a rope and pulley) - so no site ever stalls for good."""
+        now = self.s.clock.t
+        front = proj.get("front")
+        if not front or front[0] != proj["progress"]:
+            proj["front"] = [proj["progress"], now]
+            return
+        if not proj.get("claims"):
+            front[1] = now                         # nobody at work on it: nothing is holding up anyone
+            return
+        if now - front[1] < 150.0:
+            return
+        ahead = set(proj.get("ahead") or ())
+        h = proj.setdefault("hard", {})
+        i, n = proj["progress"], 0
+        order, _ = self.project_order(proj)
+        while i < len(order) and n < 4:
+            if i not in ahead:
+                h[str(i)] = max(int(h.get(str(i), 0)), BM.HARD_ANY)
+                n += 1
+            i += 1
+        front[1] = now
+
     def _sync_progress(self, tid, proj):
         """Construction progress (and the materials substituted) go to the chunk generator, so chunks generated or
         loaded later show the building as far as it has got - with what it was really built from."""
@@ -1085,7 +1112,9 @@ class TownRegistry:
         return d
 
     def project_floors(self, tid, proj):
-        """World cells of the design that are floors to stand on: footings, slabs and stairs (not wall or roof tops)."""
+        """World cells of the design that are floors someone can get to and stand on: the ground floor, the slabs a
+        staircase arrives at, and the stairs themselves - not the tops of walls, a roof, nor a ceiling slab under the
+        roof that no stairs reach (an attic floor nobody can get up to without scaffolding)."""
         from ..build.blueprint import PH_FOUND, PH_FLOOR, PH_UPPER, PH_ROOF
         cache = self.__dict__.setdefault("_floors_cache", {})
         key = (tid, proj.get("key"), proj.get("kind"), proj.get("started"))
@@ -1094,9 +1123,16 @@ class TownRegistry:
             f = set()
             if proj.get("kind") != "addition":
                 order, bp = self.project_order(proj)
+                stair_levels = set()
+                for (x, yy, z), v in bp.blocks.items():
+                    if v[0] and B.SHAPE[v[0]] == "stairs" and v[2] != PH_ROOF:
+                        stair_levels.update((yy, yy + 1))
                 for i, (x, yy, z, bid, meta) in enumerate(order):
                     v = bp.blocks.get((x, yy, z))
-                    if bid and v and (v[2] in (PH_FOUND, PH_FLOOR, PH_UPPER) or (B.SHAPE[bid] in ("stairs", "slab") and v[2] != PH_ROOF)):
+                    if not bid or not v:
+                        continue
+                    if (v[2] in (PH_FOUND, PH_FLOOR, PH_UPPER) and (yy <= 1 or yy in stair_levels)) or \
+                            (B.SHAPE[bid] in ("stairs", "slab") and v[2] != PH_ROOF and (yy <= 1 or yy in stair_levels)):
                         f.add(self.world_cell(tid, proj, i))
             cache[key] = f
             if len(cache) > 32:

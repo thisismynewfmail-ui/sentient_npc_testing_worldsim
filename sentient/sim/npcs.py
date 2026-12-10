@@ -3701,6 +3701,9 @@ class NPCManager:
             return False
         return below in cells and below not in self.s.townreg.project_floors(tid, proj)
 
+    def build_standable(self, cell):
+        return nav.node_ok(self.s.world, int(cell[0]), int(cell[1]), int(cell[2])) is not None
+
     def build_spot_near(self, n, cell):
         return nav.nearest_standable(self.s.world, int(cell[0]), int(cell[1]), int(cell[2]), 3)
 

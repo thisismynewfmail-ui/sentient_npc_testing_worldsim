@@ -77,9 +77,15 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
 
 ## What is simulated
 
-* **World** — erosion-shaped terrain, biomes, rivers, roads, caves and depths, ores; a history
-  simulation from the year 1500 founds, grows, ruins and resettles hundreds of towns across several
-  civilisations, recording events that people remember and talk about.
+* **World** — continents drained by real rivers (waterfalls, lakes, deltas), 28 biomes from cherry groves
+  and bamboo forests to volcanic ground, snowy taiga and badlands, caves and depths, ores; regions,
+  continents or vast lands up to 8192 blocks across. A history simulation from the year 1500 founds,
+  grows, ruins and rebuilds hundreds of towns across a dozen civilisations - wars, alliances, plagues,
+  dynasties, inventions, trade roads between friendly realms - after a lost age of precursor peoples
+  whose vaults, ziggurats, temples, gates and stone circles still stand in the wild, and with a hidden
+  people (the Elder Remnant) off every map until someone finds them. Every place is named by the
+  chronicle (after founders and mother towns). The history is told line by line while a world is made,
+  and the Journal's Chronicle holds the known peoples, their stances, trade roads, legends and tales.
 * **Towns** — a city engine plans districts (noble, market, residential, poor, farm, industrial…),
   streets and plots by culture, wealth and technology; a house engine builds every home and store
   room by room with navigable stairs and 3-block ceilings; megastructures (towers, halls, mines,
@@ -159,13 +165,22 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   culture, wealth, job and weather (children only ever get age-appropriate clothes); work and
   off-duty outfits; any trade or sale lowers quality one step. Each trade has recognisable work wear
   (chef's whites, butcher's and smithing aprons, scrubs, cassocks, uniforms, hi-vis vests...), grown-ups
-  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed.
+  have office and evening fashion, and everyone changes into pyjamas or a nightgown for bed. The Neon
+  Prefectures dress in street fashion and tradition - yukata and kimono with an obi, haori, hakama,
+  hoodies, cargo trousers, tabi and geta, shrine vestments, cafe and arcade uniforms - and the Elder
+  Remnant in long robes of deep blue and teal trimmed with gold, tabards, hooded cloaks and jade circlets.
 * **Economy** — stores with real vendors restock from their own production at profession stations
   (which can be upgraded), dynamic prices from supply and demand, pawnshops full of what people sold
   them, a stock market of town companies traded by NPC strategies, dividends and a director that
   stages festivals, raids, plagues, booms, crashes, storms, caravans, scandals and plots (barons,
   villains, traitors, a bank CEO).
-* **Nature** — wildlife, livestock and pets with genomes and breeding; flowers that cross-pollinate
+* **Nature** — a living ecology: every species is data (diet, herd/pack/flock/pair or solitary, day,
+  night or twilight, habitats, senses); herds graze together round a leader inside a home range, packs
+  stalk, chase and bring down prey, prey see and hear people, NPCs and predators and flee as a group,
+  animals rest in cover, drink at the water, never walk off cliffs or into lava, migrate or hibernate
+  with the seasons, and regional populations recover after hunting (elk, mountain goats, yaks, marmots,
+  red pandas, snow hares, white foxes, cranes, pheasants and ember lizards among them); distant groups
+  are folded into summaries so the world stays cheap. Livestock and pets with genomes and breeding; flowers that cross-pollinate
   and blend colours; crops and saplings that grow; water that flows through floodgates; weather
   from air masses, fronts and cyclones with wind, humidity, rain, storms, snow and blizzards; snow
   settling on the world as it falls; creatures of the night and of the depths.
