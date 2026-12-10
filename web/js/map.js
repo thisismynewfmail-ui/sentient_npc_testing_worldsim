@@ -234,7 +234,7 @@ export class MapWindow {
       const [x, z] = this.hover;
       let best = null;
       if (mi) for (const t of mi.towns) { const d = Math.hypot(t.x - x, t.z - z); if (d < Math.max(t.r, 12 / this.scale) && (!best || d < best[0])) best = [d, t]; }
-      bits.push(`x ${Math.round(x)}  z ${Math.round(z)}` + (best ? `  —  ${best[1].name}: ${titleCase(best[1].type)}, ${titleCase(best[1].culture)}${best[1].destroyed ? ' (ruined)' : ''}, population ${best[1].pop}${this.visited.has(best[1].id) ? ', visited' : ''}` : ''));
+      bits.push(`x ${Math.round(x)}  z ${Math.round(z)}` + (best ? `  —  ${best[1].name}: ${titleCase(best[1].type)}, ${titleCase(best[1].culture)}${best[1].destroyed ? ' (ruined)' : ''}, ${best[1].asleep != null ? `about ${best[1].asleep} people` : `population ${best[1].pop}`}${this.visited.has(best[1].id) ? ', visited' : ''}` : ''));
     }
     const n = this.exps.size;
     bits.push(n ? `${n} part${n === 1 ? 'y' : 'ies'} of explorers away from home` : 'no explorers out just now');

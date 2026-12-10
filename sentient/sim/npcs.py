@@ -192,7 +192,7 @@ class NPCManager:
                 self._pop_gen = None
                 q.pop(0)
             except Exception:
-                traceback.print_exc()
+                errors.report("raising the people of a woken town", who=q[0])
                 self._pop_gen = None
                 q.pop(0)
 
@@ -485,7 +485,7 @@ class NPCManager:
                 for _ in gen:
                     pass
             except Exception:
-                traceback.print_exc()
+                errors.report("raising the people of a woken town")
             self._pop_gen = None
             if getattr(self, "pop_q", None):
                 self.pop_q.pop(0)

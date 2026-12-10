@@ -150,7 +150,7 @@ notice; varying the technology changes everything they do notice.
   modern and future worlds), `TownPlanner._era_megas` (the great temple of an ancient city, lighthouses in the age
   of sail, factories and warehouses in the industrial age, towers in the modern and future ones), `palettes._future` (white
   composite, tinted glass on steel, LED light, flat roofs, neon trim), and hide tents instead of scrap in camps before the
-  machine age (`mega.SpecialBuilder._camp`). Clothing follows the peoples.
+  machine age (`mega.OpenBuilder._camp`). Clothing follows the peoples.
 
 Mixed is the world as before eras: towns without `era` are planned and built exactly as they always were.
 
@@ -203,7 +203,9 @@ What makes the largest worlds possible:
   that fails is asked again, and after three failures the town is left as an empty place. A woken town is peopled a
   household at a time (`NPCManager._populate_iter` / `_populate_step`, at most ~6 ms a tick);
   its people then live in the background like everyone else, its explorers form a guild, and it saves like any other town.
-  Dormant towns sleep: no development, no projects, and their files are written once (`towns/_dormant.json` lists them).
+  Dormant towns sleep: no development, no projects (in `TownRegistry.step` and in the hours a fast-travel journey works
+  through, `Travel._world`), and their files are written once (`towns/_dormant.json` lists them). The map shows a dormant
+  town with "about N people" (`map_info` sends `asleep`: the people it will have) instead of a population of nobody.
 
 ## How to extend it
 

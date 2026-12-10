@@ -280,7 +280,8 @@ generates and is what it says (one landmass, islands, canyons with arches and ho
 craters; each era's peoples, inventions, technology, towns and stores, glass and neon in the future); same seed
 and options, same world; the sliders and site options change what they should; worlds reload with their
 options and regenerate the same chunks. `slow`: a 16384-block world is created with its far towns dormant,
-walking up to one wakes and peoples it, and it survives a reload.
+walking up to one wakes and peoples it (its survey in a worker process, never on the game thread), fast travel
+home leaves the sleeping towns asleep, and it survives a reload.
 
 ```bash
 python tests/test_stores.py

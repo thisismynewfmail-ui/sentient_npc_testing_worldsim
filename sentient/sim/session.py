@@ -1121,11 +1121,16 @@ class Session:
             self._map_png = map_png_bytes(grid, towns) if grid else b""
         return self._map_png
 
+    def _map_town(self, t):
+        d = {"id": t["id"], "name": t["name"], "x": t["x"], "z": t["z"], "type": t["type"], "culture": t["culture"],
+             "civ": t["civ"], "destroyed": t["destroyed"], "r": t["r"],
+             "pop": len(self.npcs.by_town.get(t["id"], [])) if hasattr(self, "npcs") else 0}
+        if t["id"] in self.townreg.dormant:
+            d["asleep"] = int(t.get("sim_npcs", 0))    # (a dormant town of the largest worlds: the people it will have)
+        return d
+
     def map_info(self):
-        return {"size": self.wm.size, "towns": [{"id": t["id"], "name": t["name"], "x": t["x"], "z": t["z"], "type": t["type"],
-                                                 "culture": t["culture"], "civ": t["civ"], "destroyed": t["destroyed"], "r": t["r"],
-                                                 "pop": len(self.npcs.by_town.get(t["id"], [])) if hasattr(self, "npcs") else 0}
-                                                for t in self.known_towns()],
+        return {"size": self.wm.size, "towns": [self._map_town(t) for t in self.known_towns()],
                 "roads": [{"pts": r["pts"], "mat": r["mat"]} for r in self.wm.roads],
                 "rivers": [{"pts": r["pts"], "w": r["w"]} for r in self.wm.rivers],
                 "civs": [{"id": c["id"], "name": c["name"], "color": c["color"], "culture": c["culture"], "fallen": c.get("fallen")}

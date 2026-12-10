@@ -429,6 +429,52 @@ def session_checks():
         shutil.rmtree(data, ignore_errors=True)
 
 
+def travel_checks(s, conn, far):
+    """Fast travel from a town just woken back to where the player started, across a world of dormant towns: they
+    sleep through the journey's hours (no development, nothing started), and the player arrives."""
+    if getattr(s, "travel", None) is None:
+        return
+    reg = s.townreg
+    w = s.world
+    cx, cz = int(s.player.pos[0]) >> 4, int(s.player.pos[2]) >> 4
+    for dx in range(-2, 3):
+        for dz in range(-2, 3):
+            w.request(cx + dx, cz + dz)
+    for dx in range(-2, 3):
+        for dz in range(-2, 3):
+            w.wait_chunk(cx + dx, cz + dz, 60)
+    for _ in range(40):
+        s._tick(0.05)
+    home = next((s.town_by_id[tid] for tid in sorted(s.travel.visited()) if tid != far["id"]), None)
+    if home is None or far["id"] not in s.travel.visited():
+        check(False, "fast travel: the woken town and the start town are visited (%s)" % sorted(s.travel.visited()))
+        return
+    for cid, c in list(s.creatures.items.items()):
+        if c.alive and c.hostile and math.dist(c.pos, s.player.pos) < 40:
+            s.creatures.items.pop(cid, None)
+    s.creatures._grid_tick = -1
+    plan = s.travel.plan(home["id"])
+    dev0 = {tid: reg.state[tid]["dev"] for tid in reg.dormant}
+    proj0 = {tid: len(reg.state[tid].get("projects", [])) for tid in reg.dormant}
+    c0 = s.clock.t
+    s._handle(conn, {"t": "travel", "to": home["id"]})
+    n = 0
+    while s.travel.busy() and n < 30000:
+        s._tick(0.05)
+        n += 1
+        if n % 4 == 0:
+            time.sleep(0.004)
+    from sentient.sim.travel import GAME_HOUR
+    p = s.player.pos
+    there = math.hypot(p[0] - home["x"], p[2] - home["z"]) < home["r"] * 1.5 + 40
+    slept = [tid for tid in dev0 if tid in reg.dormant]
+    same = all(reg.state[tid]["dev"] == dev0[tid] and len(reg.state[tid].get("projects", [])) == proj0[tid] for tid in slept)
+    check(plan.get("ok") and n < 30000 and there and same,
+          "fast travel home across a world of dormant towns (%s, %.1f game hours, %d ticks): arrived %s, %d dormant towns "
+          "slept through it%s" % (plan.get("label"), (s.clock.t - c0) / GAME_HOUR, n, "yes" if there else "NO", len(slept),
+                                  "" if plan.get("ok") else " - refused: %s" % plan.get("reason")))
+
+
 def slow_checks():
     """A 16384-block world: creation time, dormant towns woken by walking up to them, a save and reload."""
     from sentient.app import App
@@ -451,13 +497,19 @@ def slow_checks():
         check(len(s.towns) > 300 and len(reg.dormant) > len(s.towns) // 2,
               "%d towns, %d of them dormant until someone comes near" % (len(s.towns), len(reg.dormant)))
         check(dt < 300, "created in reasonable time (%.0fs)" % dt)
+        mi = {t["id"]: t for t in s.map_info()["towns"]}
+        asleep = [mi[tid] for tid in reg.dormant if tid in mi]
+        check(asleep and all(t.get("asleep") is not None and t["pop"] == 0 for t in asleep)
+              and not any("asleep" in t for tid, t in mi.items() if tid not in reg.dormant),
+              "the map tells the people a dormant town will have (%d dormant on the map)" % len(asleep))
         p = s.player.pos
         far = min((t for t in living if t["id"] in reg.dormant and not t.get("hidden")),
                   key=lambda t: math.hypot(t["x"] - p[0], t["z"] - p[2]), default=None)
         conn = app.connect(FakeWS())
         s._handle(conn, {"t": "join"})
         if far is not None:
-            s.player.pos = [far["x"] + 0.5, far["h"] + 2.0, far["z"] + 0.5]
+            x, y, z = reg.spawn_point(far)
+            s.player.pos = [x + 0.5, y + 0.01, z + 0.5]
             woke, people, slow, in_worker, t1 = None, 0, 0.0, False, time.time()
             while time.time() - t1 < 180 and not (woke and people):
                 t2 = time.perf_counter()
@@ -471,6 +523,7 @@ def slow_checks():
                   % (slow * 1000))
             check(bool(woke) and people > 0, "walking up to a dormant town wakes it: %d buildings, %d people"
                   % (len(reg.buildings.get(far["id"], [])), people))
+            travel_checks(s, conn, far)
         n_dormant = len(reg.dormant)
         app.unload()
         writer.flush()
