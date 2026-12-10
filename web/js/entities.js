@@ -20,7 +20,6 @@ const KEEP = 10;        // snapshots kept per entity
 // person, and faded in or out so an edge going by does not make them flicker.
 const TAG_DIST = 14;    // name tags within this distance
 const BUBBLE_DIST = 28; // speech bubbles within this distance
-const TAG_NEAR = 2.5;   // a name tag stays, seen or not, while the head is this close (a person right beside you)
 const SIGHT_DT = 0.25;  // each person's line of sight is tested again after about this long
 const FADE = 0.15;      // fade in / out (s)
 const STALE = 3;        // no snapshot for this long: the world isn't live (link lost, server stopped) - no labels
@@ -406,7 +405,7 @@ export class Entities {
     v.project(lc.camera);
     if (!(v.z < 1 && v.z > -1 && Math.abs(v.x) < 1.2 && Math.abs(v.y) < 1.2)) return;
     const seen = this._seen(e, st, lc);
-    const tagA = wantTag ? clamp(1.4 - dist / TAG_DIST, 0, 1) * (e.headDist < TAG_NEAR ? 1 : seen) : 0;
+    const tagA = wantTag ? clamp(1.4 - dist / TAG_DIST, 0, 1) * seen : 0;     // (behind a wall even an arm's length away: no tag)
     if (tagA > 0.01) {
       if (!e.label) {
         e.label = h('div', { class: 'nametag' });

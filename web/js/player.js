@@ -303,7 +303,10 @@ export class Player {
       if (this.placeRep <= 0) {
         this.placeRep = PLACE_REPEAT;
         const t = this.target;
-        if (held && hd && hd.block && t && !this.targetEnt && (this.crouch || !this._interactive(t)) && !(g.hookOn && g.hookOn(t.x, t.y, t.z))) this._requestPlace(t, hd);
+        // (only blocks that take up their cell repeat: a torch, sign or carpet held a moment too long must not put a
+        // second one against the side of the first - in the cell you stand in)
+        const full = hd && hd.block && T.solid[hd.block] && !NO_BODY_CHECK.has(T.shape[hd.block]);
+        if (held && full && t && !this.targetEnt && (this.crouch || !this._interactive(t)) && !(g.hookOn && g.hookOn(t.x, t.y, t.z))) this._requestPlace(t, hd);
       }
     }
     this._flushPlace(dt);
@@ -452,6 +455,8 @@ export class Player {
     if (q.ttl < 0 || there < 0 || (there > 0 && !T.replaceable[there])) { this.placeQ = null; return; }   // too late, or filled meanwhile
     if (this._inTheWay(q)) return;
     this.placeQ = null;
+    const held = this.heldItem(), hd = held ? g.reg.items[held.k] : null;
+    if (!hd || hd.block !== q.bid) return;    // the hand changed while it waited: that block is no longer meant
     this._sendInput();                        // where you are now: the server tests the block against this
     g.link.send({ t: 'place', x: q.x, y: q.y, z: q.z, face: q.face, hit: q.hit, pos: this.pos.map((v) => Math.round(v * 1000) / 1000) });
     this._predictPlace(q);
@@ -464,13 +469,19 @@ export class Player {
   // or sends back what is really there); blocks that turn to face you or carry contents wait for the server
   _predictPlace(q) {
     const g = this.game, b = g.reg.blocks[q.bid];
-    if (!b || b.shape !== 'cube' || b.station || b.container || b.furniture != null || /^log_/.test(b.name)) return;
+    if (!b || b.station || b.container || b.furniture != null) return;
+    // the server's own rules for the way they lie (session.place_block): a log along the face looked at, a slab in the
+    // upper half when placed against the upper half of a side or under a ceiling
+    let meta = 0;
+    if (/^log_/.test(b.name)) meta = (q.face === 0 || q.face === 1) ? 0 : (q.face === 4 || q.face === 5) ? 1 : 2;
+    else if (b.shape === 'slab') meta = ((q.hit && q.hit[1] - q.y > 0.5 && q.face !== 1) || q.face === 0) ? 1 : 0;
+    else if (b.shape !== 'cube') return;
     for (const e of g.entities.map.values()) {
       // someone standing there: the server will say no (people's bodies get a margin)
       if (e.pos && e.last && e.last.type === 'npc' && Math.abs(e.pos[0] - (q.x + 0.5)) < 1 && Math.abs(e.pos[2] - (q.z + 0.5)) < 1 &&
         e.pos[1] - 0.2 < q.y + 1 && e.pos[1] + 1.9 > q.y) return;
     }
-    g.world.set(q.x, q.y, q.z, q.bid, 0);
+    g.world.set(q.x, q.y, q.z, q.bid, meta);
   }
 
   _interactive(t) {

@@ -187,13 +187,15 @@ see the person's head. `Entities._seen` tests two lines through the blocks, to t
 (taken from the model's head joint, so a sitting, kneeling or lying person is looked at where their head really is),
 and the person is seen if either is clear. `sight.js` `lineClear` walks the cells along the line (Amanatides & Woo):
 
-* opaque cubes and work stations hide the whole cell; so does a paper screen (a cut-out texture painted opaque);
-* glass of every kind, window frames, ice, leaves, grates and crystal (cut-out or blended cubes), water, iron bars,
+* opaque cubes and work stations hide the whole cell; so does a paper screen (a cut-out texture painted opaque), and
+  so do leaves (cut-out, but drawn as a mass: a hedge or a crown of leaves hides whoever is behind it);
+* glass of every kind, window frames, ice, grates and crystal (cut-out or blended cubes), water, iron bars,
   ladders, scaffolding, torches, lamps, candles, chains, signs, paintings, banners, vines, flowers, crops and potted
   plants never hide a face;
 * everything else (slabs, stairs, doors, fences, walls, gates, beds, chests, tables, chairs, benches, carpets, snow,
   floodgates, cactus, lava...) hides only where its boxes are (`visualBoxes`): a half slab under the line or an open
-  door beside it hides nothing, a closed door does, the window in the upper half of a glass door does not, and a
+  door beside it hides nothing, a closed door does, the window in the upper half of a glass door does not, nor the
+  window of a wooden or dark door (its frame does), and a
   fence (1.5 high) hides a child's face but not a grown-up's;
 * nothing loaded counts as clear, the cell the camera is in is skipped, and in the admin view nothing above the
   cutaway (which is not drawn) hides anyone.
@@ -201,7 +203,7 @@ and the person is seen if either is clear. `sight.js` `lineClear` walks the cell
 Each person's line of sight is tested again about four times a second (each at their own moment, so the tests spread
 over the frames; a 28-block line costs a few microseconds) and at once when they come back into view or the camera
 jumps (respawn, a teleport, fast travel); the tag and bubble fade in and out over 150 ms so an edge going by does not
-make them flicker. A name tag stays while the person's head is within 2.5 m (right beside you, through a door frame).
+make them flicker. Name tags follow the same rule at any distance: nobody's name shows through a wall.
 The person you are talking to follows the same rule: their words are in the conversation window anyway.
 
 To add a block that looks see-through but is not (a cut-out texture painted opaque all over) put its name in

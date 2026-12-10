@@ -720,7 +720,12 @@ class Session:
             cell = None
         d = I.get(held["k"]) if held else None
         if held and (not d or not d.get("block")):
-            return self.use_item(conn, held, msg)
+            # a place request that waited for the body to clear its cell arrived after the hand changed to something
+            # that isn't a block: nothing is placed and nothing else is used (the bread is not eaten) - and the
+            # browser, which may have drawn the block already, hears what really is there
+            if cell is not None:
+                self.resync_cells(conn, [cell])
+            return
         ok = False
         if held and cell is not None:
             x, y, z = cell

@@ -1,6 +1,6 @@
 // Lines of sight through the blocks, for name tags and speech bubbles: can the camera see a point on someone's head?
-// Opaque blocks hide what is behind them; glass, panes, ice, water, leaves, bars, grates, plants, lamps, signs and the
-// like do not; partial blocks (slabs, stairs, doors, fences, beds, chests, tables, chairs...) hide only where they
+// Opaque blocks and leaves hide what is behind them; glass, panes, ice, water, bars, grates, plants, lamps, signs, a
+// wooden door's window and the like do not; partial blocks (slabs, stairs, doors, fences, beds, chests, tables, chairs...) hide only where they
 // really are - the line is tested against their boxes, so a half slab under it or an open door beside it hides
 // nothing. Pure functions over a world that answers get(x, y, z) (block id, -1 where nothing is loaded) and
 // getMeta(x, y, z): tests/test_labels.py runs them in Node on a small made-up world.
@@ -13,6 +13,13 @@ const DECOR = new Set(['none', 'torch', 'lantern', 'hanging', 'candle', 'cup', '
   'cross', 'crop', 'potted', 'lamp_post', 'pole', 'signal', 'brazier', 'campfire', 'ladder', 'scaffold', 'pane']);
 // cut-out cubes whose texture is opaque all over (no holes): they hide like a wall. A new one goes here.
 const SOLID_CUTOUT = new Set(['paper_screen']);
+// leaves are cut-out too, but drawn as a mass (the faces between neighbouring leaves are left out and each face has only
+// a few holes): a hedge or a crown of leaves hides whoever is behind it, as it does on screen
+const LEAFY = /^leaves_/;
+// doors with a window in their upper half (the rest of the door hides): the window's opening, in cell units of the upper
+// block - across the door 0.25-0.75, up 0.47-0.81 (door_<m>_upper in textures.js)
+const WINDOWED = new Set(['door_wood', 'door_dark']);
+const WIN = { a0: 0.25, a1: 0.75, y0: 0.47, y1: 0.81 };
 const NONE = [];
 const LAVA = [[0, 0, 0, 1, 0.875, 1]];
 
@@ -25,7 +32,7 @@ function tables() {
     const sh = T.shape[id];
     KIND[id] = DECOR.has(sh) ? CLEAR
       : sh === 'liquid' ? (T.pass[id] === 1 ? BOXES : CLEAR)                 // lava hides, water does not
-        : sh === 'cube' || sh === 'station' ? (T.opaque[id] || T.pass[id] === 1 || SOLID_CUTOUT.has(T.name[id]) ? FULL : CLEAR)  // glass, ice, leaves...
+        : sh === 'cube' || sh === 'station' ? (T.opaque[id] || T.pass[id] === 1 || SOLID_CUTOUT.has(T.name[id]) || LEAFY.test(T.name[id] || '') ? FULL : CLEAR)  // glass, ice...
           : BOXES;
     TALL[id] = sh === 'fence' || sh === 'wall' || sh === 'gate' ? 1 : 0;      // 1.5 high: they reach into the cell above
     GLASS[id] = /glass/.test(T.name[id] || '') ? 1 : 0;
@@ -44,8 +51,22 @@ export function sightBoxes(world, x, y, z, id, meta) {
   const sh = T.shape[id];
   if (sh === 'liquid') return LAVA;
   if (sh === 'door' && (meta & 16) && GLASS[id]) return NONE;               // the upper half of a glass door is a window
+  if (sh === 'door' && (meta & 16) && WINDOWED.has(T.name[id])) return windowed(visualBoxes(id, meta, null) || NONE);
   const nb = T.fenceLike[id] ? (dx, dz) => Math.max(0, world.get(x + dx, y, z + dz)) : null;
   return visualBoxes(id, meta, nb) || NONE;
+}
+
+// a door's upper boxes with its window cut out: the frame below, above and to either side of the opening
+function windowed(boxes) {
+  const out = [];
+  for (const [x0, y0, z0, x1, y1, z1] of boxes) {
+    const alongZ = (x1 - x0) < (z1 - z0);                                     // the door is thin in x: it spans z
+    out.push([x0, y0, z0, x1, Math.min(y1, WIN.y0), z1], [x0, Math.max(y0, WIN.y1), z0, x1, y1, z1]);
+    const ya = Math.max(y0, WIN.y0), yb = Math.min(y1, WIN.y1);
+    if (alongZ) out.push([x0, ya, z0, x1, yb, Math.min(z1, WIN.a0)], [x0, ya, Math.max(z0, WIN.a1), x1, yb, z1]);
+    else out.push([x0, ya, z0, Math.min(x1, WIN.a0), yb, z1], [Math.max(x0, WIN.a1), ya, z0, x1, yb, z1]);
+  }
+  return out.filter((b) => b[0] < b[3] && b[1] < b[4] && b[2] < b[5]);
 }
 
 // does the segment from a (along the unit vector u, length len) pass through the box?
