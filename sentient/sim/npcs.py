@@ -5100,9 +5100,9 @@ class NPCManager:
         if t == "npc_app":
             out = {}
             for nid in msg.get("ids", [])[:40]:
-                n = self.active.get(nid)
-                if n:
-                    out[nid] = n.appearance()
+                n = self.active.get(nid) if isinstance(nid, str) else None
+                # someone no longer in the world is answered too (null), so the browser stops waiting for them
+                out[nid] = n.appearance() if n else None
             self.s.send(conn, {"t": "npc_app", "apps": out})
             return True
         if t == "npc_admin":

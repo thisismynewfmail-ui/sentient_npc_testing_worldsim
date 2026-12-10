@@ -24,6 +24,7 @@ export class Entities {
     this.appKeys = new Map();    // npc id -> that appearance as text (to tell a real change from a repeat)
     this.appVersion = new Map();
     this.pendingApp = new Set();
+    this.appAsked = new Map();   // npc id -> when we last asked the server for their look (seconds)
     this.lastAppReq = 0;
     this.labels = null;
     this.serverTime = 0;
@@ -44,6 +45,11 @@ export class Entities {
     for (const e of this.map.values()) this._remove(e);
     this.map.clear();
     this._resetClock();
+    // a new world: people's ids repeat from world to world ("n12" is someone else there) - forget every look,
+    // every question still open and every word said
+    this.apps.clear(); this.appKeys.clear(); this.appVersion.clear();
+    this.pendingApp.clear(); this.appAsked.clear();
+    this.speech.clear();
   }
 
   _resetClock() { this.clockOff = undefined; this.offs = []; this.lastST = undefined; this.rt = undefined; this.delay = undefined; }
@@ -103,11 +109,29 @@ export class Entities {
         if (s.speech) this.speech.set(s.id, { text: s.speech, until: now + 4 });
       }
     }
-    for (const [id, e] of this.map) if (!seen.has(id)) { this._remove(e); this.map.delete(id); }
-    if (this.pendingApp.size && now - this.lastAppReq > 0.3) {
-      this.lastAppReq = now;
-      this.game.link.send({ t: 'npc_app', ids: [...this.pendingApp].slice(0, 30) });
+    for (const [id, e] of this.map) if (!seen.has(id)) { this._remove(e); this.map.delete(id); this.pendingApp.delete(id); this.appAsked.delete(id); }
+    this._askLooks(now);
+  }
+
+  // Ask the server for the looks of people we see without one. Only people still in view are asked for, nearest
+  // first, and anyone asked for in the last two seconds waits their turn: someone who walked off (or was sent to the
+  // background) before the answer came must never hold the queue - once thirty such people piled up at the front,
+  // nobody new was ever asked for again and everyone met after a long walk stayed invisible.
+  _askLooks(now) {
+    if (!this.pendingApp.size || now - this.lastAppReq < 0.3) return;
+    const want = [];
+    for (const id of this.pendingApp) {
+      const e = this.map.get(id);
+      if (!e) { this.pendingApp.delete(id); this.appAsked.delete(id); continue; }
+      if (now - (this.appAsked.get(id) ?? -1e9) < 2.0) continue;
+      want.push(e);
     }
+    if (!want.length) return;
+    want.sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
+    const ids = want.slice(0, 30).map((e) => e.id);
+    for (const id of ids) this.appAsked.set(id, now);
+    this.lastAppReq = now;
+    this.game.link.send({ t: 'npc_app', ids });
   }
 
   // a person's look changed: rebuild their model - but only if it really is different (a rebuild restarts their
@@ -124,7 +148,16 @@ export class Entities {
   onApps(apps) {
     for (const id in apps) {
       this.pendingApp.delete(id);
-      this._setApp(id, apps[id]);
+      this.appAsked.delete(id);
+      if (apps[id]) this._setApp(id, apps[id]);   // (null: not in the world any more - asked again if seen again)
+    }
+    // looks of people long gone are kept for a while (they may come back), but not without end
+    if (this.apps.size > 800) {
+      for (const id of this.apps.keys()) {
+        if (this.apps.size <= 600) break;
+        if (this.map.has(id)) continue;
+        this.apps.delete(id); this.appKeys.delete(id); this.appVersion.delete(id);
+      }
     }
   }
 
