@@ -9,6 +9,7 @@ import traceback
 
 from . import VERSION, GAME_TITLE
 from .persist import writer
+from .core import errors
 
 DEFAULT_KEYS = {
     "forward": ["KeyW", "ArrowUp"], "back": ["KeyS", "ArrowDown"], "left": ["KeyA", "ArrowLeft"], "right": ["KeyD", "ArrowRight"],
@@ -63,6 +64,7 @@ class App:
         self.data_dir = data_dir
         self.save_root = os.path.join(data_dir, "saves")
         os.makedirs(self.save_root, exist_ok=True)
+        errors.set_log_dir(data_dir)      # errors caught in the game loop also go to <data>/errors.log
         self.settings_path = os.path.join(data_dir, "settings.json")
         self.profile_path = os.path.join(data_dir, "profile.json")
         self.settings = deep_merge(DEFAULT_SETTINGS, self._read_json(self.settings_path, {}))
@@ -202,6 +204,7 @@ class App:
             s = self.session
             if s is None:
                 return
+            errors.flush()                    # how often a repeating error happened since its last line
             self.session = None               # nothing new reaches the old world from here on
             t0 = time.time()
             try:

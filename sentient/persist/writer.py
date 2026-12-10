@@ -24,6 +24,8 @@ import os
 import threading
 import traceback
 
+from ..core import errors
+
 _lock = threading.Condition()
 _data = {}            # path -> bytes waiting to be written
 _order = []           # paths in queue order
@@ -113,7 +115,7 @@ def _run():
             if data is not None:
                 _write_now(path, data)
         except Exception:
-            traceback.print_exc()
+            errors.report("writing " + os.path.basename(str(path)))
         finally:
             with _lock:
                 # a newer copy may have been queued while we wrote: keep that one

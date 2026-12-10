@@ -186,12 +186,38 @@ export class UI {
   }
 
   notify(kind, text) {
-    const n = h('div', { class: 'note ' + (kind || '') }, text);
+    // the same notice again while it is still showing (a creature biting again and again, a repeated warning):
+    // one line with a count that stays up, not a column of copies pushing everything else away
+    const key = (kind || '') + '|' + text;
+    this._noteLive = this._noteLive || new Map();
+    const live = this._noteLive.get(key);
+    if (live && live.el.isConnected) {
+      live.n += 1;
+      live.badge.textContent = '\u00d7' + live.n;
+      live.badge.style.display = '';
+      live.el.style.opacity = '1';
+      this.notes.appendChild(live.el);            // the newest goes to the bottom
+      this._noteTimers(live, key);
+      if (live.entry) { live.entry.text = text + ' (\u00d7' + live.n + ')'; live.entry.t = Date.now(); }
+      return;
+    }
+    const badge = h('span', { class: 'count', style: { display: 'none' } });
+    const n = h('div', { class: 'note ' + (kind || '') }, text, badge);
     this.notes.appendChild(n);
     while (this.notes.children.length > 7) this.notes.firstChild.remove();
-    setTimeout(() => { n.style.opacity = '0'; }, 5500);
-    setTimeout(() => n.remove(), 6400);
-    this.game.journal && this.game.journal.push({ kind, text, t: Date.now() });
+    const entry = { kind, text, t: Date.now() };
+    const rec = { el: n, badge, n: 1, entry, timers: [] };
+    this._noteLive.set(key, rec);
+    this._noteTimers(rec, key);
+    this.game.journal && this.game.journal.push(entry);
+  }
+
+  _noteTimers(rec, key) {
+    for (const t of rec.timers) clearTimeout(t);
+    rec.timers = [
+      setTimeout(() => { rec.el.style.opacity = '0'; }, 5500),
+      setTimeout(() => { rec.el.remove(); if (this._noteLive.get(key) === rec) this._noteLive.delete(key); }, 6400),
+    ];
   }
 
   chat(who, text, cls = '') {
