@@ -11,8 +11,8 @@ stand-in for the 3D models and a fake clock - so every number here is the same o
   * a thrown item (the server's own physics) falls smoothly: its drawn height never rises again once it falls, never
     hangs in the air, and it never steps back along its throw - at 86% too, where it used to hold then drop;
   * Q: the item leaves the hand at once (drawn flying as the server will throw it), the server's item takes over with
-    no jump back and ends where the server has it (on a slab's top, a block's, after a long fall); a drop that never
-    comes vanishes;
+    no jump back and ends where the server has it (on a slab's top, a block's, after a long fall) - also when the
+    browser stalls for 2 s just after the key; a drop that never comes vanishes;
   * people's models are built a few per frame, nearest first (thirty looks in one message used to build thirty models in
     one frame), an old body staying drawn until its new look is built; a person far off is animated by all the time gone
     since they were last animated (their walk cycle kept up with a third of their speed).
@@ -277,9 +277,27 @@ try {
   E.onSnapshot({ t: 'ents', tick: 0, list: [] });
   E.predictDrop({ k: 'apple' }, 1);
   const shown = E.ghosts.length === 1 && E.ghosts[0].mesh.parent === E.group;
-  for (let f = 0; f < 120; f++) { NOW += 1 / 60; E.update(1 / 60, cam); }
+  for (let f = 0; f < 120; f++) { NOW += 1 / 60; if (f % 6 === 5) E.onSnapshot({ t: 'ents', tick: 2 + f / 3, list: [] }); E.update(1 / 60, cam); }
   out.noDrop = { shown, left: E.ghosts.length, inScene: E.group.children.length };
 } catch (e) { out.noDropError = String(e.stack || e); }
+
+// Q, and then the browser stalls for 2 s (a busy machine): the snapshots that came meanwhile - the server's item among
+// them - are read after the stall, and the server's item takes over the prediction (it is not thrown a second time)
+try {
+  NOW = 0;
+  const E = new Entities(mkGame());
+  E.labels = new El();
+  for (let k = 0; k < 40; k += 2) { NOW += 0.1; E.onSnapshot({ t: 'ents', tick: k, list: [] }); NOW += 0.016; E.update(0.016, cam); }
+  E.predictDrop({ k: 'stick' }, 1);
+  NOW += 0.016; E.update(0.016, cam);
+  const g = E.ghosts[0];
+  NOW += 2.0;                                              // the stall; then the queued snapshots, then a frame
+  const sim = serverItem(g.sim.p0, [0, 2.5, 0]);
+  for (let k = 40; k < 60; k += 2) { sim.step(); sim.step(); E.onSnapshot({ t: 'ents', tick: k, list: [sim.snap()] }); }
+  E.update(0.1, cam);
+  const ei = E.map.get('i1');
+  out.stallDrop = { claimed: !!(ei && ei.ghost === g), y: ei && ei.pos ? +ei.pos[1].toFixed(3) : null, ghostY: +g.sim.at()[1].toFixed(3) };
+} catch (e) { out.stallDropError = String(e.stack || e); }
 console.log(JSON.stringify(out));
 """
 
@@ -366,6 +384,13 @@ def main():
         check(m["order"][:3] == ["p29", "p28", "p27"], "... the nearest first (%s)" % m["order"])
         check(m["keptOld"] and m["rebuilt"], "a changed look keeps the old body drawn until the new one is built")
         check(abs(m["farAnim"] - 3.0) < 0.1, "a person far off is animated by all the time gone by (%.2f s of 3)" % m["farAnim"])
+    if res.get("stallDropError"):
+        check(False, "stalled-browser drop run (%s)" % res["stallDropError"][:800])
+    else:
+        sd = res["stallDrop"]
+        check(sd["claimed"] and sd["y"] == sd["ghostY"],
+              "Q, then the browser stalls 2 s: the server's item read after the stall takes over the prediction, no second "
+              "throw from the hand (%s)" % sd)
     if res.get("noDropError"):
         check(False, "no-drop run (%s)" % res["noDropError"][:800])
     else:

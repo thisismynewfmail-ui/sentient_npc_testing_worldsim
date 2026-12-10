@@ -271,10 +271,12 @@ once, flying the way the server will throw it (`session.py _throw`: from the han
 server's own 50 ms steps (`ItemSim`, a copy of `ItemEntity.step` and `_landing`: down on the top of what it hits, a
 slab's too), drawn
 between its last two steps. When the server's item turns up in a snapshot (the same kind, first seen within 2.5 m of
-where the throw started, within 2 s) it takes over the prediction's place: it is drawn on the predicted flight until
+where the throw started, within 20 snapshots of the key) it takes over the prediction's place: it is drawn on the predicted flight until
 both have come to rest - the server's on the delayed render clock - then slides over to the server's place in 0.2 s
 (the server's is the truth: pickup, NPCs seeing it). A prediction nobody claims (nothing was dropped after all) goes
-after 1.5 s. (Before, the item appeared 0.3-0.6 s after the key - the jitter buffer plus the round trip - hanging at
+after 15 snapshots (1.5 s of server time; 8 s if none come). The wait is counted in snapshots, not seconds: a browser
+stalled for a second or two receives nothing meanwhile, and on the clock alone it gave the drop up just before the server's
+item came in, which was then thrown a second time from the hand. (Before, the item appeared 0.3-0.6 s after the key - the jitter buffer plus the round trip - hanging at
 the hand before it fell.)
 
 Messages the browser cannot parse are logged (`Link`, at most every 10 s) - the server never sends a bare NaN or

@@ -29,6 +29,7 @@ const GAIT_TAU = 0.12;
 const GRAV = 22;
 const ITEM_EXTRAP = 0.3;   // an item flies on along its arc at most this far past its newest snapshot
 const CORR_TAU = 0.08;     // a correction (a new snapshot that disagrees with what was drawn) is blended out over this
+const GHOST_SNAPS = 15;    // a predicted Q drop nobody claims goes after this many snapshots (1.5 s of server time)
 const BUILD_MS = 8;        // people's models built per frame: until this many ms are spent (at least one, nearest first)
 
 // Name tags and speech bubbles (people only): shown while the camera can see the person's head - tested along
@@ -191,6 +192,7 @@ export class Entities {
   onSnapshot(m) {
     const now = performance.now() / 1000;
     const st = this._clock(m, now);
+    for (const g of this.ghosts || []) if (!g.e) g.snaps++;     // (predicted drops still waiting: see _claimGhost)
     this.lastSnap = now;
     const seen = new Set();
     for (const s of m.list) {
@@ -488,7 +490,7 @@ export class Entities {
     let mesh = null;
     try { mesh = makeItemMesh({ k: inst.k, n, col: inst.col }, 0.38); } catch (err) { return; }
     const now = performance.now() / 1000;
-    const g = { k: inst.k, n, born: now, created: now, mesh, e: null,
+    const g = { k: inst.k, n, born: now, created: now, mesh, e: null, snaps: 0,
       sim: new ItemSim([p.pos[0] + dx * 0.6, p.pos[1] + 1.4, p.pos[2] + dz * 0.6], [dx * 4.5, 2.5, dz * 4.5], this.game.world) };
     this.group.add(mesh);
     (this.ghosts || (this.ghosts = [])).push(g);
@@ -501,12 +503,15 @@ export class Entities {
     g.mesh.rotation.y = now * 1.5 + (g.created % 7);
   }
 
-  // a new item in the snapshot: the one a predicted drop is waiting for? (the same kind, thrown from about there)
+  // a new item in the snapshot: the one a predicted drop is waiting for? (the same kind, thrown from about there).
+  // How long a prediction waits is counted in snapshots received since the key (GHOST_SNAPS), not in seconds: a browser
+  // that stalls for a second or two (a busy machine) receives nothing meanwhile, and on the clock alone its drop was
+  // given up just before the server's item came in - which then appeared at the hand and was thrown a second time.
   _claimGhost(e, s, now) {
     if (!this.ghosts || !this.ghosts.length || s.type !== 'item') return;
     let best = null, bd = 2.5;
     for (const g of this.ghosts) {
-      if (g.e || g.k !== s.k || now - g.born > 2) continue;
+      if (g.e || g.k !== s.k || g.snaps > GHOST_SNAPS + 5) continue;
       const d = Math.hypot(s.p[0] - g.sim.p0[0], s.p[1] - g.sim.p0[1], s.p[2] - g.sim.p0[2]);
       if (d < bd) { bd = d; best = g; }
     }
@@ -521,7 +526,8 @@ export class Entities {
     if (!this.ghosts || !this.ghosts.length) return;
     const w = this.game.world;
     for (const g of [...this.ghosts]) {
-      if (g.e ? g.e.ghost !== g || !this.map.has(g.e.id) : now - g.born > 1.5) {   // handed over, gone, or never came
+      // handed over, gone, or never came (GHOST_SNAPS snapshots went by without it - or the link is dead)
+      if (g.e ? g.e.ghost !== g || !this.map.has(g.e.id) : g.snaps > GHOST_SNAPS || now - g.born > 8) {
         this.ghosts.splice(this.ghosts.indexOf(g), 1);
         this._freeGhostMesh(g);
         continue;
