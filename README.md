@@ -231,7 +231,9 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   animals rest in cover, drink at the water, never walk off cliffs or into lava, migrate or hibernate
   with the seasons, and regional populations recover after hunting (elk, mountain goats, yaks, marmots,
   red pandas, snow hares, white foxes, cranes, pheasants and ember lizards among them); distant groups
-  are folded into summaries so the world stays cheap. Livestock and pets with genomes and breeding; flowers that cross-pollinate
+  are folded into summaries so the world stays cheap. Towns are where people are safe: packs of rad hounds and rats
+  keep out of them and break a chase off at their edge, townspeople cry the alarm, the weak get indoors and bar the
+  door while guards and the brave go for the beast, and raids are announced, fought off and never take a whole town. Livestock and pets with genomes and breeding; flowers that cross-pollinate
   and blend colours; crops and saplings that grow; water that flows through floodgates; creatures of the
   night and of the depths.
 * **Weather and sky** — weather from air masses, fronts and cyclones with wind, humidity, rain, sleet, storms,
@@ -419,6 +421,17 @@ once, at its place, on the ground, with its camp if it is camping, and walks on;
 ordinary journey does; the map's view and marker are saved and restored (and an older save has neither); flight is
 accepted only in creative mode and a creative fall never hurts. `node tools/map_creative_check.mjs` checks the browser
 side (Escape, zoom kept, the marker and its beacon, flying) and takes screenshots.
+
+```bash
+python tests/test_town_safety.py
+```
+
+About five minutes, at a wasteland town among rad hounds and scavenger rats: a game day and a half with the player in the
+street costs the town nobody (before the fix, 6 of its 14 people were dead by the first morning) and the player is
+never bitten; no pack lives in or by a town, none starts a hunt on someone in the town and a chase is broken off at its
+edge; a hound struck in town snaps back, set on by two it is driven off with its pack; nothing bites through a closed
+door; someone who sees a raider cries out, the weak get indoors and shut the door, a guard goes for it; a raid is
+announced, the bell rings and the raiders withdraw before it costs the town more than a raid may.
 
 ```bash
 python tests/test_collision.py

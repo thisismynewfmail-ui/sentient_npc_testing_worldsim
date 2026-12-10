@@ -125,22 +125,46 @@ class Brain:
         threat = ctx.threat_of(n)
         # survival needs that eventually outweigh fear and hiding
         dire = max(b.thirst - 0.6, b.hunger - 0.75, max(0.0, 36.0 - b.temp) * 0.5, 0.0)
-        if threat and ctx.is_vermin(threat) and n.age >= 10 and b.health() > 0.5 \
+        # a dangerous animal about (in view, or someone cried out about it): guards, soldiers and hunters - and the brave,
+        # with a weapon if they have one - go after it; everyone else gets indoors and shuts the door (and that, not
+        # running off anywhere, is what they do when it comes for them: Flee is what is left with no door near)
+        courage = n.stats.get("courage", 0.5)
+        protector = ctx.protector(n) if hasattr(ctx, "protector") else \
+            (n.age >= 16 and b.health() > 0.4 and n.profession in ("guard", "soldier", "hunter"))
+        near_beast = ctx.beast_near(n) if hasattr(ctx, "beast_near") else None
+        scared = fear > courage * 0.9 or b.health() < 0.4
+        fighting_fit = protector and fear < courage + 0.25 and b.health() > 0.45 and not scared
+        inside = bool(near_beast) and not n.sleeping and ctx.indoors(n)
+        can_shelter = bool(near_beast) and not n.sleeping and not inside
+        shelter = can_shelter and not fighting_fit              # (a guard who lost heart gets in too)
+        stay_in = inside and not fighting_fit                    # already in: they stay in (no stepping out to the well)
+        if threat and ctx.is_vermin(threat, n) and n.age >= 10 and b.health() > 0.5 \
                 and fear < 0.75 + n.stats.get("courage", 0.5) * 0.4:
             # a rat or a scorpion is chased off with a boot, not fled from
             add(1.7, A.Fight, "Shoo! Get away!", target=threat)
-        elif threat and fear > 0.35:
-            if fear > n.stats.get("courage", 0.5) * 0.9 or b.health() < 0.4:
+        elif threat and fear > 0.35 and not (can_shelter and ctx.is_creature(threat)):
+            if scared:
                 add(1.6 + fear, A.Flee, "I'm scared of %s" % ctx.name_of(threat), threat=threat)
-        # protectors: guards, soldiers, hunters - and brave armed folk - go after dangerous animals in town
-        if n.age >= 16 and b.health() > 0.4 and (n.profession in ("guard", "soldier", "hunter")
-                                                  or (n.stats.get("courage", 0.5) > 0.75 and ctx.armed(n))):
+        if protector:
             beast = ctx.hostile_in_view(n, 26)
             if beast:
                 add(1.8 if n.profession in ("guard", "soldier") else 1.5, A.Fight, "Get away from them!", target=beast)
+            elif near_beast and n.profession in ("guard", "soldier"):
+                where = ctx.known_pos(n, near_beast[0], 60.0)     # cried out about, or the bell: the guards turn out
+                if where:
+                    add(1.45, A.Investigate, "%s - where?" % ctx.name_of(near_beast[0]).capitalize(), pos=where)
+        if shelter:
+            add(1.7 + fear, A.Shelter, "%s about - I have to get inside" % ctx.name_of(near_beast[0]).capitalize(),
+                threat=near_beast[0])
+            if threat and ctx.is_creature(threat) and fear > 0.35:
+                add(0.9 + fear * 0.5, A.Flee, "I'm scared of %s" % ctx.name_of(threat), threat=threat)   # no door to get to
+        elif stay_in:
+            add(1.6 + fear - dire * 2.0, A.Shelter, "%s out there - I'm staying in" % ctx.name_of(near_beast[0]).capitalize(),
+                threat=near_beast[0], stay=True)
         bleed = b.bleeding() if hasattr(b, "bleeding") else 0.0
         if bleed > 0.2:
-            add(1.25 + min(1.0, bleed / 4.0), A.TreatWounds, "I'm bleeding", )
+            # (not out in the street with the beast that did it still about: that is done once they are in)
+            add((1.25 + min(1.0, bleed / 4.0)) * (0.6 if shelter else 1.0), A.TreatWounds, "I'm bleeding", )
         anger = m.emotions.get("anger", 0.0)
         # a grudge only turns into blows from someone old enough to fight (as when cornered): a toddler who saw their
         # mother led away on a chain doesn't go for the one holding it
@@ -189,9 +213,11 @@ class Brain:
         # underdressed and minding it: they keep away from people (no company, chats, visits, outings or curiosity)
         exposed = n.modesty_exposure() > 0.25 and n.values.get("modesty", 0.5) > 0.25
         noise = None if exposed else ctx.recent_noise(n)
-        if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "help", "fight", "gunshot", "shout", "bang") and fear < 0.8:
+        if noise and n.profession in ("guard", "soldier") and noise[2] in ("scream", "help", "fight", "gunshot", "shout", "bang", "alarm") \
+                and fear < 0.8:
             add(1.45, A.Investigate, "Trouble - %s" % noise[2], pos=noise[0])      # guards run toward screams
-        elif noise and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) and fear < 0.5:
+        elif noise and noise[2] != "alarm" and (n.tags.get("curious", 0) > 0.3 or n.profession == "guard" or ctx.hour() > 21) \
+                and fear < 0.5:
             add(0.6 + noise[1] * 0.5 + n.tags.get("curious", 0) * 0.2, A.Investigate, "What was that %s?" % noise[2], pos=noise[0])
         # --- body ---------------------------------------------------------
         sleepy = (1 - b.energy) ** 1.4 + (0.55 if sch["night"] else 0.0) * (1.2 - n.tags.get("impulsive", 0) * 0.3)

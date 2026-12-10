@@ -241,7 +241,9 @@ def observe(mgr, n, now):
                 r["seen"] = [round(pc["pos"][0], 1), round(pc["pos"][1], 1), round(pc["pos"][2], 1), round(now, 1)]
             if pc.get("player") and r is not None and not r.get("outfit_seen"):
                 impression_of_player(mgr, n, r, now)
-        elif k == "creature" and pc.get("hostile") and pc["dist"] < 20:
+        elif k == "creature" and pc.get("hostile") and pc["dist"] < 30 and hasattr(mgr, "raise_alarm"):
+            mgr.raise_alarm(n, pc, now)                   # "Rad hounds! Get inside!" (heard by everyone about)
+        if k == "creature" and pc.get("hostile") and pc["dist"] < 20:
             e = mgr.s.townreg.building_at(pc["pos"][0], pc["pos"][2])
             place = e["key"] if e else n.town
             m.places.learn("danger", pc["pos"], now, town=n.town)

@@ -118,6 +118,7 @@ class NPCManager:
         self.rng = random.Random(hash64(session.seed, "npcs"))
         self.swarm = Swarm()
         self.noises = []
+        self.alarms = []                 # (clock t, who cried out, the beast, where it was): see raise_alarm
         self.convos = {}
         self.timer = 0.0
         self.bg_timer = 0.0
@@ -1367,8 +1368,13 @@ class NPCManager:
         # bodies and items
         for e in self.s.entities.near(n.pos, 14):
             seen.append({"kind": "item", "id": e.id, "pos": e.pos, "item": e.item, "owner": e.owner, "dist": round(math.dist(e.pos, n.pos), 2)})
+        verm = [pc for pc in seen if pc.get("vermin") and pc["dist"] < 12.0]
+        if len(verm) >= 3:
+            for pc in verm:                         # rats running as a pack are no pest to kick at: a danger like any other
+                pc.pop("vermin", None)
+                pc["pack"] = True
         n.percepts = seen
-        appraise_sight(n, [x for x in seen if x["kind"] in ("person", "weapon_aimed", "corpse", "fire", "beauty")], now)
+        appraise_sight(n, [x for x in seen if x["kind"] in ("person", "weapon_aimed", "corpse", "fire", "beauty", "creature")], now)
         for pc in seen:
             holder = pc.get("collared") if pc.get("kind") == "person" else None
             if holder and holder != n.id and pc["id"] != n.id:
@@ -1403,6 +1409,8 @@ class NPCManager:
                     br = self.brains.get(n.id)
                     if fresh and br and lvl > 0.25:
                         br.interrupt = "noise"
+                elif nz.kind == "alarm" and lvl > 0.08:
+                    self._heard_alarm(n, nz, lvl, now)   # "Rad hounds! Get inside!": where the danger is, and a fright
                 elif nz.kind in ("lock", "rattle") and nz.src != n.id and lvl > 0.1:
                     SIT.mark(n)                    # a key turning, a handle tried: can I still get out?
                 elif nz.kind == "callout" and nz.src in self.active and not n.sleeping:
@@ -1572,8 +1580,11 @@ class NPCManager:
     def _percept(self, n, tid, tpos, kind, dist):
         if kind == "creature":
             c = self.s.creatures.get(tid)
-            return {"kind": "creature", "id": tid, "pos": tpos, "dist": dist, "hostile": bool(c and c.hostile),
-                    "species": c.species if c else None}
+            pc = {"kind": "creature", "id": tid, "pos": tpos, "dist": dist, "hostile": bool(c and c.hostile),
+                  "species": c.species if c else None}
+            if pc["hostile"] and self.is_vermin(tid):
+                pc["vermin"] = True                       # a rat, a scorpion: shooed off, not hidden from
+            return pc
         if tid == self.s.player.id:
             p = self.s.player
             aimed = False
@@ -1625,7 +1636,13 @@ class NPCManager:
                 else:
                     br.switch(A.Flee(threat=src) if src else A.Hide(reason="fear"), self)
         elif reaction == "pain" and br and src:
-            if n.mind.emotions.get("anger", 0) > n.stats.get("self_control", 0.5) and n.stats.get("courage", 0.5) > 0.4:
+            beast = self.is_creature(src)
+            cur = br.current.name if br.current is not None else None
+            if beast and (cur == "shelter" or (cur == "fight" and self.fighting_fit(n))):
+                pass                                   # bitten on the way in (or a guard in the fight): keep at it
+            elif beast and not n.sleeping and not self.indoors(n) and self.shelter_spot(n, src) is not None:
+                br.switch(A.Shelter(threat=src), self)   # bitten in town: indoors, the door shut behind them
+            elif n.mind.emotions.get("anger", 0) > n.stats.get("self_control", 0.5) and n.stats.get("courage", 0.5) > 0.4:
                 br.switch(A.Fight(target=src), self)
             else:
                 br.switch(A.Flee(threat=src), self)
@@ -1939,6 +1956,203 @@ class NPCManager:
                     best = (pc["dist"], pc["id"])
         return best[1] if best else None
 
+    # -- a dangerous animal in town: the alarm, shelter, the fight (see ai/brain.py, ai/actions.py Shelter) ----------
+    ALARM_NAMES = {"rad_hound": "Rad hounds", "wolf": "Wolves", "night_stalker": "Night stalkers", "cave_crawler": "Crawlers",
+                   "risen_dead": "The dead", "skeleton": "The dead", "ghoul": "Ghouls"}
+
+    def raise_alarm(self, n, pc, now):
+        """Someone who sees a dangerous animal near (a rad hound in the street, raiders at the edge of town) cries out:
+        everyone who hears it learns where it is and takes fright - the weak get indoors, guards come running.  Once
+        in a while per person, not every look."""
+        if not n.alive or n.sleeping or n.body.unconscious or n.age < 6 or pc.get("vermin") or pc["dist"] > 30.0:
+            return False
+        if now - getattr(n, "alarm_t", -1e9) < 20.0:
+            return False
+        c = self.s.creatures.get(pc["id"])
+        if c is None or not c.alive or not c.hostile:
+            return False
+        if pc["dist"] > 20.0 and not c.raid and not (c.state in ("hunt", "charge") and not str(c.target).startswith("c")):
+            return False                             # one keeping its distance out there is watched, not cried out about
+        n.alarm_t = now
+        what = "Raiders" if c.raid else self.ALARM_NAMES.get(c.species, c.species.replace("_", " ").capitalize() + "s")
+        line = self.rng.choice(["%s! Get inside!", "%s! Everyone indoors!", "Watch out - %s!", "%s! Bar the doors!"]) % what
+        if line.startswith("Watch out - "):
+            line = "Watch out - %s!" % what.lower()
+        self.alarms.append((now, n.id, c.id, [round(v, 1) for v in c.pos]))
+        if len(self.alarms) > 24:
+            self.alarms = self.alarms[-24:]
+        n.alarm_heard = {"beast": c.id, "pos": [round(v, 1) for v in c.pos], "t": now, "r": 34.0, "until": now + 45.0}
+        self.shout(n, line, "alarm")
+        if n.town:
+            self.swarm.deposit(n.town, c.pos, "danger", 2.0)
+        return True
+
+    def town_alarm(self, town, beast, pos, secs=110.0):
+        """The town's bell: raiders sighted coming in (sim/creatures.py start_raid).  It is heard all over the town:
+        everyone awake there knows danger is coming - the weak get indoors (and stay in while the raid lasts), the
+        guards turn out to meet it.  Sleepers in their beds sleep on behind their doors."""
+        now = self.now()
+        p = [round(v, 1) for v in pos]
+        src = "bell:%s" % town["id"]
+        self.alarms.append((now, src, beast, p))
+        self.hear_noise((town["x"], pos[1], town["z"]), 1.0, "alarm", src)
+        reach = town["r"] * 1.1 + 40.0
+        for n in list(self.active.values()):
+            if not n.alive or (n.town != town["id"] and math.hypot(n.pos[0] - town["x"], n.pos[2] - town["z"]) > town["r"] * 1.1 + 20):
+                continue
+            n.alarm_heard = {"beast": beast, "pos": p, "t": now, "r": reach, "until": now + secs}
+            n.d.setdefault("lkp", {})[beast] = (list(p), now, False)
+            if n.sleeping or n.body.unconscious:
+                continue
+            n.mind.feel("fear", 0.2 * (1.2 - n.stats.get("courage", 0.5)), beast, "the bell - raiders coming", p, now)
+            br = self.brains.get(n.id)
+            if br:
+                br.interrupt = "alarm"
+
+    def _heard_alarm(self, n, nz, lvl, now):
+        """A cry of danger heard: where the beast is (as the one who cried out saw it), a fright, and a reason to act
+        now (get indoors - or, for a guard, go and see)."""
+        hit = None
+        for a in reversed(self.alarms):
+            if a[1] == nz.src and abs(a[0] - nz.t) < 0.5:
+                hit = a
+                break
+        if hit is None:
+            return
+        t, src, beast, pos = hit
+        prev = getattr(n, "alarm_heard", None)
+        if prev is not None and prev["t"] >= t:
+            return                                   # this cry, heard already
+        if prev is None or prev["until"] < t + 45.0:
+            n.alarm_heard = {"beast": beast, "pos": pos, "t": t, "r": 34.0, "until": t + 45.0}
+        lkp = n.d.setdefault("lkp", {})
+        e = lkp.get(beast)
+        if e is None or not e[2] or now - e[1] > 1.0:
+            lkp[beast] = (list(pos), now, False)
+        if not n.sleeping:
+            n.mind.feel("fear", 0.25 * min(1.0, lvl * 1.5) * (1.2 - n.stats.get("courage", 0.5)), beast,
+                        "%s cried out: %s about" % (self.name_of(src), self.name_of(beast)), pos, now)
+            br = self.brains.get(n.id)
+            if br:
+                br.interrupt = "alarm"
+
+    def beast_near(self, n, rng=24.0):
+        """(id, distance) of the nearest dangerous animal this person knows is about - one in view within rng, or one
+        somebody cried out about a moment ago within rng + 10 of where it was seen - or None.  Vermin (a rat, a
+        scorpion) are shooed off, not hidden from."""
+        best = None
+        for pc in n.percepts:
+            if pc["kind"] == "creature" and pc.get("hostile") and not pc.get("vermin") and pc["dist"] < rng:
+                if best is None or pc["dist"] < best[1]:
+                    best = (pc["id"], pc["dist"])
+        al = getattr(n, "alarm_heard", None)
+        if al is not None and self.now() < al["until"] and (best is None or best[0] != al["beast"]):
+            c = self.s.creatures.get(al["beast"])
+            if c is not None and c.alive and c.hostile:
+                d = math.dist(al["pos"], n.pos)
+                if d < max(rng + 10.0, al["r"]) and (best is None or d < best[1]):
+                    best = (al["beast"], d)
+        return best
+
+    def is_creature(self, eid):
+        return eid is not None and hasattr(self.s, "creatures") and self.s.creatures.get(eid) is not None
+
+    def protector(self, n):
+        """Who goes for a dangerous animal rather than getting out of its way: guards, soldiers and hunters, and the
+        brave (courage above 0.7, with a weapon if they have one - above 0.85 even without), grown and fit."""
+        b = n.body
+        courage = n.stats.get("courage", 0.5)
+        if n.age < 16 or b.health() <= 0.4:
+            return False
+        if n.profession in ("guard", "soldier", "hunter"):
+            return True
+        return courage > 0.7 and n.age <= 65 and b.health() > 0.6 and (courage > 0.85 or self.armed(n))
+
+    def fighting_fit(self, n):
+        """A protector who has not lost heart: not more afraid than brave, not badly hurt."""
+        fear = n.mind.emotions.get("fear", 0.0)
+        courage = n.stats.get("courage", 0.5)
+        scared = fear > courage * 0.9 or n.body.health() < 0.4
+        return self.protector(n) and fear < courage + 0.25 and n.body.health() > 0.45 and not scared
+
+    def indoors(self, n):
+        """In a room of a building (not out in the street or a yard)."""
+        e, r = self.s.townreg.room_at(n.pos[0], n.pos[1], n.pos[2])
+        return r is not None
+
+    SHELTER_NOT = ("house", "shack", "farmhouse", "manor", "plaza", "field", "graveyard", "garden", "camp")
+
+    def shelter_spot(self, n, threat=None):
+        """Somewhere indoors to wait out a dangerous animal: well inside their own home if it is near, else their
+        workplace, else the nearest public building of the town (a shop, the tavern, the temple, the hall) - a
+        standing spot a few steps in from the door, so the door shuts behind them.  Never past the beast to get there.
+        None when there is no such place near (then they run instead)."""
+        reg = self.s.townreg
+        tp = self.known_pos(n, threat, 45.0) if threat else None
+        home = self._home(n)
+        job = reg.by_key.get((n.d.get("job") or {}).get("key") or "")
+        cands = [(e, lim, bonus) for e, lim, bonus in ((home, 60.0, 0.0), (job, 40.0, 6.0)) if e is not None]
+        for e in reg.buildings.get(n.town, []) if n.town else []:
+            if e.get("store") or e.get("kind") not in self.SHELTER_NOT:
+                cands.append((e, 40.0, 12.0))
+        best = None
+        for e, lim, bonus in cands:
+            door = e.get("door")
+            if not door or e.get("status") != "built":
+                continue
+            dd = math.hypot(door[0] + 0.5 - n.pos[0], door[2] + 0.5 - n.pos[2])
+            if dd > lim or (best is not None and dd + bonus >= best[0]):
+                continue
+            if tp is not None and math.hypot(door[0] + 0.5 - tp[0], door[2] + 0.5 - tp[2]) < 6.0 and dd > 3.0:
+                continue                                   # the beast is at that door
+            spot = self._inner_spot(e)
+            if spot is not None:
+                best = (dd + bonus, spot)
+        return best[1] if best else None
+
+    def _inner_spot(self, e):
+        """A standing spot inside a building a few steps from its main door (by the furniture, on the ground floor if
+        it can be), or None."""
+        door = e.get("door")
+        best = None
+        for a in e.get("anchors", []):
+            if a.get("k") == "door" or a.get("open_air") or a.get("terrace"):
+                continue
+            s = a.get("s") or a.get("c")
+            if not s or not (e["x0"] <= s[0] <= e["x1"] and e["z0"] <= s[2] <= e["z1"]):
+                continue
+            d = math.hypot(s[0] - door[0], s[2] - door[2])
+            if d < 3.0:
+                continue
+            score = d + abs(s[1] - door[1]) * 4.0
+            if best is None or score < best[0]:
+                best = (score, s)
+        return (int(best[1][0]), int(best[1][1]), int(best[1][2])) if best else None
+
+    def shut_doors(self, n):
+        """Shut the open doors of the building this person is in (none with anyone standing in the doorway)."""
+        e = self.s.townreg.building_at(n.pos[0], n.pos[2])
+        if e is None:
+            return 0
+        w = self.s.world
+        k = 0
+        for a in e.get("anchors", []):
+            if a.get("k") != "door" or not a.get("p"):
+                continue
+            px, py, pz = int(a["p"][0]), int(a["p"][1]), int(a["p"][2])
+            if self.door_occupied(px, py, pz, n):
+                continue
+            for yy in (py, py + 1):
+                bid = w.get(px, yy, pz)
+                if bid and B.SHAPE[bid] == "door":
+                    m = w.get_meta(px, yy, pz)
+                    if m & 4:
+                        w.set(px, yy, pz, bid, m & ~4, ("npc", n.id))
+                        k += 1
+        if k:
+            self.on_door(px, py, pz, False)
+        return k
+
     # -- society helpers used by actions (see ai/society.py) ---------------------------------
     def npc(self, nid):
         return self.active.get(nid)
@@ -2039,13 +2253,16 @@ class NPCManager:
         except Exception:
             errors.report("the end of an action", who=n.id)
 
-    def is_vermin(self, eid):
-        """A small hostile animal (rat, scorpion, crab...) that people shoo away rather than flee."""
+    def is_vermin(self, eid, n=None):
+        """A small hostile animal (rat, scorpion, crab...) that people shoo away rather than flee - unless (n given)
+        that person sees a pack of them running together: that is a danger like any other."""
         c = self.s.creatures.get(eid) if hasattr(self.s, "creatures") else None
         if c is None:
             return False
         from .creatures import SPECIES
         sp = SPECIES.get(c.species)
+        if n is not None and any(pc.get("pack") for pc in n.percepts):
+            return False
         return bool(sp and (sp[6] in ("small", "insect") and sp[3] <= 10))
 
     def _dangerous(self, n, src):
@@ -4751,8 +4968,8 @@ class NPCManager:
                 tn.mind.adjust(a["id"], like=-0.3, trust=-0.4, fear=0.2)
                 tn.combat = a["id"]
                 br = self.brains.get(target_id)
-                if br and (br.current is None or br.current.name not in ("fight", "flee")):
-                    br.interrupt = "attacked"
+                if br and (br.current is None or br.current.name not in ("fight", "flee", "shelter")):
+                    br.interrupt = "attacked"           # (one already running for a door keeps running)
             if "death" in ev:
                 if tn:
                     self._death(tn, "killed by %s" % a["name"], killer=a["id"])

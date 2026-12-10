@@ -47,10 +47,12 @@ for _n in ("fire", "magma", "magma_block", "brazier"):
 LEAVES = set(B.LEAVES.values())
 LOGS = set(B.LOG.values())
 GRAZE = {B.bid(n) for n in ("grass", "tall_grass", "fern", "flower", "dry_grass", "moss_block", "podzol") if n in B.BY_NAME}
-LOUD = {"gunshot": 1.0, "explosion": 1.0, "scream": 0.8, "fight": 0.7, "shout": 0.6, "bang": 0.6, "break": 0.5, "callout": 0.5}
+LOUD = {"gunshot": 1.0, "explosion": 1.0, "scream": 0.8, "fight": 0.7, "shout": 0.6, "alarm": 0.6, "bang": 0.6, "break": 0.5,
+        "callout": 0.5}
 
 ALARM_TIME = 9.0          # seconds a group keeps running after it last sensed what it runs from
 GOLDEN = 2.39996          # radians between neighbouring slots around a leader (a sunflower spread)
+STEP_DT = 0.05            # the game's tick: the longest step physics takes while a hop or a swim is under way
 
 
 class WildMind:
@@ -119,6 +121,8 @@ class WildMind:
                 h.goal = None
         if h.mode == "leave":
             return
+        if spec["fight"] == "hostile" and spec["wild"] and self._keep_out_of_towns(h, members, rt):
+            return
         if h.alarm and h.mode not in ("hunt", "eat", "hibernate"):
             h.mode = "flee"
             return
@@ -157,6 +161,10 @@ class WildMind:
             if self._hunt_goes_on(h, members):
                 return
             h.mode, h.quarry, h.phase = "forage", None, None
+            h.hunt_cd = rt + self.rng.uniform(30.0, 70.0)          # given up: not straight after someone again
+            for c in members:
+                if c.state == "hunt":
+                    c.state, c.target = "idle", None
         if spec["diet"] == "carnivore" and not spec["hunter"] and hunger > 0.5 and spec["move"] == "fly":
             cc = self._carcass_near(leader, spec["range"] + 10)          # scavengers: down to a carcass
             if cc is not None:
@@ -192,7 +200,8 @@ class WildMind:
                         c.state = "idle"
             return
         if thirst > 0.6 and spec["thirst"] > 0 and spec["move"] != "swim" and rt > h.water_fail:
-            if not h.water or math.dist(h.water[0], h.home) > h.range + 40:
+            if not h.water or math.dist(h.water[0], h.home) > h.range + 40 or \
+                    (spec["fight"] == "hostile" and m.town_near(h.water[0][0], h.water[0][2], m.TOWN_MARGIN) is not None):
                 h.water = self._find_water(leader, h)
             if h.water:
                 h.mode = "drink"
@@ -214,6 +223,41 @@ class WildMind:
         h.leader = best.id
         return best
 
+    def _keep_out_of_towns(self, h, members, rt):
+        """Hostile packs keep out of towns.  One that finds itself in a town - after a quarry, driven off, homed there
+        by an older save - heads back out to its home range, away from the town ("retreat"); only a pack provoked in
+        the town (struck by someone there) goes on after that someone for a little while.  True while it is on its way
+        out (nothing else to decide)."""
+        m = self.m
+        if h.mode == "retreat":
+            if rt > getattr(h, "retreat_until", 0.0) or \
+                    not any(m.town_near(c.pos[0], c.pos[2], m.TOWN_MARGIN * 0.5) for c in members):
+                h.mode, h.goal = "forage", None
+                return False
+            return True
+        if rt < getattr(h, "town_t", 0.0):
+            return False
+        h.town_t = rt + 1.5
+        if not getattr(h, "home_checked", False):
+            h.home_checked = True
+            m._clear_home(h)                                   # an older save's pack homed in a town: a new home out there
+        if h.mode == "hunt" and rt < getattr(h, "provoked_until", 0.0):
+            return False
+        if any(m.in_town(c.pos) for c in members):
+            self._retreat_start(h, members, rt)
+            return True
+        return False
+
+    def _retreat_start(self, h, members, rt):
+        """Off out of the town: no hunting, no charging, until the pack is back out in the wild (or a minute is up)."""
+        h.mode = "retreat"
+        h.quarry = h.phase = h.goal = h.alarm = None
+        h.retreat_until = rt + 60.0
+        h.hunt_cd = max(h.hunt_cd, rt + self.rng.uniform(30.0, 70.0))
+        for c in members:
+            if c.state in ("hunt", "charge", "warn"):
+                c.state, c.target = "idle", None
+
     def _hunt_goes_on(self, h, members):
         q = h.quarry
         m = self.m
@@ -229,6 +273,8 @@ class WildMind:
             tp = m.s.npcs.entity_pos(q) if hasattr(m.s, "npcs") else None
             if tp is None or not m.s.npcs.entity_alive(q):
                 return False
+            if m.rt > getattr(h, "provoked_until", 0.0) and m.in_town(tp):
+                return False                                      # into a town: broken off at its edge (people are safe there)
         dmin = min(math.dist(c.pos, tp) for c in members)
         if dmin > h.spec["aware"] * 2.2 + 10:
             return False                                          # lost it
@@ -264,7 +310,7 @@ class WildMind:
         night = spec["night_hunter"] and self.night and hunger > 0.5
         if eater or night:
             for pid, ppos, loud, crouch in self.people():
-                if math.dist(ppos, leader.pos) < 14.0 and not self._in_light(ppos):
+                if math.dist(ppos, leader.pos) < 14.0 and not self._in_light(ppos) and not m.in_town(ppos):
                     return pid
         return None
 
@@ -314,11 +360,21 @@ class WildMind:
             return self._loose(c, dt)
         if (m.tick + c.slot) % (8 if tier == 0 else 32) == 0:
             self._sense(c, h)
-        if c.in_water and c.spec["move"] == "walk" and not c.air:
+        spec = c.spec
+        if spec["move"] == "fly" and not c.air and not spec["hover"] and m.rt > getattr(c, "lift_t", 0.0) \
+                and (c.in_water or self._on_canopy(c)):
+            # a bird down on the water or on a treetop (nothing would ever get it off): up, to come down on land
+            c.lift_t = m.rt + 20.0
+            self._fly(c, self._ground_top(c.pos[0], c.pos[2]) + 3.0)
+        if c.in_water and spec["move"] == "walk" and not c.air:
             return self._to_shore(c, dt)
+        if c.shore is not None:
+            c.shore = c.shore_best = c.shore_bad = None          # out of the water: the banks it tried are forgotten
         if c.state in ("charge", "warn") and self._charge(c, dt):
             return
         mode = h.mode
+        if mode == "retreat":
+            return self._retreat(c, h, dt)
         if mode == "flee":
             return self._flee(c, h, dt)
         if mode == "leave":
@@ -394,11 +450,14 @@ class WildMind:
             c.state = "idle"                                       # woken
         rt = m.rt
         fight = spec["fight"]
-        if kind == "person" and fight == "hostile" and h.mode != "hunt" and not (self.night and self._in_light(tpos)):
+        # people: never one in a town (the hunt would be broken off at its edge anyway), never while a hunt given up
+        # is still fresh (hunt_cd: a pack out of breath or that lost its quarry gives up for a while)
+        stalkable = kind == "person" and h.mode not in ("hunt", "retreat") and rt > h.hunt_cd and not m.in_town(tpos)
+        if stalkable and fight == "hostile" and not (self.night and self._in_light(tpos)):
             h.mode, h.quarry, h.phase = "hunt", tid, "chase"           # hostile packs go for people on sight
             h.hunt_start = rt
             return
-        if kind == "person" and h.mode != "hunt" and spec["man_eater"] is not None and d < 14.0:
+        if stalkable and spec["man_eater"] is not None and d < 14.0:
             hunger = c.hunger
             if hunger > spec["man_eater"] or (spec["night_hunter"] and self.night and hunger > 0.5):
                 if not self._in_light(tpos):
@@ -608,6 +667,27 @@ class WildMind:
             self._go(c, vx, vz, c.spec["walk"] * 1.4)
         c.state = "leave"
 
+    def _retreat(self, c, h, dt):
+        """Driven off, or too near where people live: back out to the home range at a lope, straight away from the
+        town (and towards home), keeping together."""
+        if c.air:
+            return self._land(c, dt)
+        m = self.m
+        t = m.town_near(c.pos[0], c.pos[2], m.TOWN_MARGIN)
+        hx, hz = h.home[0] - c.pos[0], h.home[2] - c.pos[2]
+        hd = math.hypot(hx, hz) or 1.0
+        if t is not None:
+            dx, dz = c.pos[0] - t["x"], c.pos[2] - t["z"]
+            d = math.hypot(dx, dz) or 1.0
+            vx, vz = dx / d + hx / hd * 0.4, dz / d + hz / hd * 0.4
+        else:
+            vx, vz = hx / hd, hz / hd
+        sx, sz = self._separation(c, h)
+        if self._go(c, vx + sx, vz + sz, c.spec["speed"] * 0.75):
+            c.state, c.anim = "retreat", "run"
+        else:
+            c.state, c.anim = "retreat", "idle"
+
     # ------------------------------------------------------------------ hunt
     def _hunt(self, c, h, dt):
         m = self.m
@@ -625,7 +705,8 @@ class WildMind:
         reach = c.w * c.size + qw + 0.9
         c.target = q
         c.state = "hunt"
-        if d <= reach and abs(tp[1] - c.pos[1]) < 2.2:
+        if d <= reach and abs(tp[1] - c.pos[1]) < 2.2 and \
+                (c.cool > 0 or self._reach_clear(c, tp, (qc.h * qc.size) if qc is not None else 1.8)):
             self._stop(c)
             c.yaw = math.atan2(-dx, -dz)
             h.phase = "chase"
@@ -828,10 +909,19 @@ class WildMind:
         return None
 
     def _to_shore(self, c, dt):
-        """A walker that ended up in the water swims for the nearest bank."""
+        """A walker that ended up in the water swims for the nearest bank it can climb out on (another one if it gets
+        no nearer to that one: a higher bank in the way)."""
         rt = self.m.rt
+        if c.shore is not None:
+            d = math.hypot(c.shore[0] - c.pos[0], c.shore[2] - c.pos[2])
+            best = getattr(c, "shore_best", None)
+            if best is None or d < best[0] - 0.3:
+                c.shore_best = (d, rt)
+            elif rt - best[1] > 6.0:
+                c.shore_bad = ((getattr(c, "shore_bad", None) or []) + [(int(math.floor(c.shore[0])), int(math.floor(c.shore[2])))])[-8:]
+                c.shore, c.shore_best = None, None
         if c.shore is None or rt > c.shore_t:
-            c.shore = self._nearest_land(c)
+            c.shore = self._nearest_land(c, getattr(c, "shore_bad", None))
             c.shore_t = rt + 3.0
         if c.shore is None:
             self._stop(c)
@@ -870,11 +960,28 @@ class WildMind:
         if h is None:
             if c.temper in ("neutral", "predator", "hostile", "undead") and c.body.health() > 0.4:
                 c.state, c.target = "hunt", src                  # the old way: turn on whoever hit it
+                c.provoked = (src, m.rt + 12.0)                  # (in a town too, for a while: see _loose)
             elif c.temper == "prey":
                 c.state, c.target = "flee", src
             return
         if h.mode == "hibernate":
             h.mode = "forage"                                    # rudely woken
+        if fight == "hostile" and o is None and (m.in_town(c.pos) or m.in_town(apos)):
+            # struck where people live: it snaps back at whoever did it while it is fit and they are on their own (and
+            # may go after them in the town for a little while: provoked there) - but a hurt beast, or one that two or
+            # more people are going for, is driven off: the whole pack makes off out of the town
+            struck = {k: t for k, t in (getattr(c, "struck", None) or {}).items() if m.rt - t < 8.0}
+            struck[src] = m.rt
+            c.struck = struck
+            if c.body.health() > 0.6 and len(struck) < 2:
+                c.state, c.target = "charge", src
+                c.charge_until = m.rt + 4.0
+                h.mode, h.quarry, h.phase = "hunt", src, "chase"
+                h.hunt_start = m.rt
+                h.provoked_until = m.rt + 12.0
+            else:
+                self._retreat_start(h, [x for x in (m.items.get(cid) for cid in h.members) if x is not None and x.alive], m.rt)
+            return
         if fight in ("defend", "territorial", "predator", "hostile") and c.body.health() > 0.45 and \
                 (o is None or o.spec["mass"] < c.spec["mass"] * 3.0):
             c.state, c.target = "charge", src
@@ -921,7 +1028,8 @@ class WildMind:
             c.calm_until = rt + 5.0
             return False
         ow = (o.w * o.size) if o is not None else 0.35
-        if d <= c.w * c.size + ow + 0.9 and abs(tp[1] - c.pos[1]) < 2.2:
+        if d <= c.w * c.size + ow + 0.9 and abs(tp[1] - c.pos[1]) < 2.2 and \
+                (c.cool > 0 or self._reach_clear(c, tp, (o.h * o.size) if o is not None else 1.8)):
             self._stop(c)
             c.yaw = math.atan2(-dx, -dz)
             if c.cool <= 0:
@@ -971,6 +1079,16 @@ class WildMind:
         c.alt = alt
 
     def _land(self, c, dt):
+        """Come down - on ground it can stand and walk on: over water or the crown of a tree a bird flies on to land
+        (its group's place, one of the group already down, the nearest open ground) and comes down there."""
+        if not self._landable(c.pos[0], c.pos[2]):
+            spot = self._landing_spot(c)
+            if spot is not None and math.hypot(spot[0] - c.pos[0], spot[2] - c.pos[2]) > 0.8:
+                c.landing = False
+                c.alt = max(self._ground_top(c.pos[0], c.pos[2]), spot[1]) + 2.5
+                self._go(c, spot[0] - c.pos[0], spot[2] - c.pos[2], c.spec["walk"] * 1.6, check=False)
+                c.anim = "fly"
+                return
         g = self._ground_top(c.pos[0], c.pos[2])
         c.alt = g - 0.5
         c.landing = True
@@ -982,6 +1100,69 @@ class WildMind:
             c.landing = False
             c.vel[1] = 0.0
             c.anim = "idle"
+
+    def _landable(self, x, z):
+        """Is the top of this column ground a bird can come down on and walk about (not water, lava, leaves or a
+        trunk)?  Land not loaded yet counts as ground (the safe-ground rules take over once it is down)."""
+        w = self.s.world
+        xi, zi = int(math.floor(x)), int(math.floor(z))
+        y = w.surface_y(xi, zi)
+        if y is None or y == 255:
+            return True
+        for yy in range(y, y - 4, -1):
+            b = w.get(xi, yy, zi)
+            if b is None:
+                return True
+            if not b:
+                continue
+            if B.IS_LIQUID[b] or b in LEAVES or b in LOGS or b in HAZARD:
+                return False
+            if B.SOLID[b]:
+                return True
+        return False                                       # (plants all the way down: no)
+
+    def _landing_spot(self, c):
+        """Where a bird over water or treetops comes down: beside one of its group already down, else the nearest
+        open ground about, else its group's place.  Looked for now and then, not every tick."""
+        m = self.m
+        ls = getattr(c, "land_spot", None)
+        if ls is not None and m.rt < ls[1]:
+            return ls[0]
+        h = m.eco.groups.get(c.herd) if c.herd else None
+        best = None
+        if h is not None:
+            for cid in h.members:
+                o = m.items.get(cid)
+                if o is not None and o is not c and o.alive and not o.air and not o.in_water and self._landable(o.pos[0], o.pos[2]):
+                    d = math.hypot(o.pos[0] - c.pos[0], o.pos[2] - c.pos[2])
+                    if d < 40.0 and (best is None or d < best[0]):
+                        best = (d, [o.pos[0], o.pos[1], o.pos[2]])
+        if best is None:
+            for r in (5.0, 10.0, 16.0, 24.0, 34.0, 46.0):
+                for k in range(8):
+                    a = k * math.tau / 8.0 + r * 0.37
+                    x = math.floor(c.pos[0] + math.cos(a) * r) + 0.5
+                    z = math.floor(c.pos[2] + math.sin(a) * r) + 0.5
+                    if self._landable(x, z):
+                        best = (r, [x, self._ground_top(x, z), z])
+                        break
+                if best is not None:
+                    break
+        if best is None and h is not None:
+            for p in (h.den, h.home):
+                if p and self._landable(p[0], p[2]):
+                    best = (0.0, list(p))
+                    break
+        spot = best[1] if best else None
+        c.land_spot = (spot, m.rt + 4.0)
+        return spot
+
+    def _on_canopy(self, c):
+        """Standing on leaves or a trunk (a bird come down on a treetop)."""
+        if not c.on_ground:
+            return False
+        b = self.s.world.get(int(math.floor(c.pos[0])), int(math.floor(c.pos[1] - 0.05)), int(math.floor(c.pos[2])))
+        return bool(b) and (b in LEAVES or b in LOGS)
 
     # ------------------------------------------------------------------ kept animals
     def _kept(self, c, dt):
@@ -998,15 +1179,8 @@ class WildMind:
         follow = c.temper == "pet" or c.stay is False
         if follow and tp is not None:
             d = math.dist(tp, c.pos)
-            if d > 40.0:
-                # left far behind (the owner jumped down a cliff, swam a river): it finds its own way and turns up
-                spot = self.m._place(c.spec, [tp[0] + 1.2, tp[1], tp[2] + 1.2])
-                if spot and math.dist(spot, tp) < 6.0 and \
-                        nav.node_ok(s.world, int(math.floor(spot[0])), int(math.floor(spot[1] + 0.05)), int(math.floor(spot[2]))):
-                    c.pos = spot
-                    c.vel = [0.0, 0.0, 0.0]
-                    c.safe = None
-                    return
+            if d > 40.0 and self.catch_up(c, tp):
+                return
             if d > 4.0 or (c.state == "follow" and d > 2.5):
                 speed = c.base_speed * c.phen.get("speed", 1.0) * 0.9
                 if d < 7.0:
@@ -1033,6 +1207,28 @@ class WildMind:
         if self._go_to(c, c.goal, c.spec["walk"]):
             c.state, c.anim = "walk", "walk"
 
+    def catch_up(self, c, tp=None):
+        """A pet left far behind (40 blocks and more: the owner jumped down a cliff, swam a river, went on while it
+        waited, its land was dropped, the world was reloaded) finds its own way and turns up beside its owner - once
+        the owner's own land is there.  True when it did."""
+        s = self.s
+        if tp is None:
+            tp = s.npcs.entity_pos(c.owner) if hasattr(s, "npcs") else (s.player.pos if c.owner == s.player.id else None)
+        if tp is None or math.dist(tp, c.pos) <= 40.0:
+            return False
+        spot = self.m._place(c.spec, [tp[0] + 1.2, tp[1], tp[2] + 1.2])
+        if spot and math.dist(spot, tp) < 6.0 and \
+                nav.node_ok(s.world, int(math.floor(spot[0])), int(math.floor(spot[1] + 0.05)), int(math.floor(spot[2]))):
+            c.pos = spot
+            c.vel = [0.0, 0.0, 0.0]
+            c.safe = None
+            c.air = c.landing = False
+            c.in_water = False
+            c.shore = None
+            self.m._grid_tick = -1
+            return True
+        return False
+
     # ------------------------------------------------------------------ the loose: night things, raiders, strays
     def _loose(self, c, dt):
         """Creatures outside the ecology (the walking dead, things of the night, crawlers, raiders, strays): they
@@ -1042,6 +1238,9 @@ class WildMind:
         m = self.m
         if c.air:
             self._land(c, dt)
+        raid = m.raids.get(c.raid) if c.raid else None
+        if c.raid and m.raid_over(c):
+            return self._withdraw(c, raid, dt)
         if c.state in ("charge",) and self._charge(c, dt):
             return
         p = s.player
@@ -1055,6 +1254,8 @@ class WildMind:
                 if d < (24 if c.temper != "predator" else 14) and (best is None or d < best[0]):
                     if self.night and c.temper in ("hostile", "undead") and self._in_light(pos):
                         continue                       # lit streets and homes are safe from the things of the night
+                    if not self._fair_game(c, raid, tid, pos):
+                        continue                       # people in a town are safe from the things of the wild
                     best = (d, tid)
             if best:
                 if c.state == "hunt" and c.target == best[1]:
@@ -1083,6 +1284,16 @@ class WildMind:
                 c.target = p.id
         elif c.body.health() < 0.5 and c.temper not in ("undead", "hostile"):
             c.state = "flee"
+        if raid is not None and c.state not in ("hunt", "flee"):
+            # raiders came for a town: on into it at a steady lope until they find someone (they are not wanderers; the
+            # bell has rung - the town has the time it takes them to come in to get indoors and turn out)
+            t = s.town_by_id.get(raid["town"]) if hasattr(s, "town_by_id") else None
+            if t is not None and math.hypot(t["x"] - c.pos[0], t["z"] - c.pos[2]) > 4.0:
+                c.state, c.target = "raid", None
+                if not self._go(c, t["x"] - c.pos[0], t["z"] - c.pos[2], c.base_speed * c.phen.get("speed", 1.0) * 0.42):
+                    self._go(c, -(t["z"] - c.pos[2]), t["x"] - c.pos[0], c.base_speed * 0.4)   # round whatever is in the way
+                c.anim = "walk"
+                return
         if c.timer <= 0 and c.state not in ("hunt", "flee"):
             c.timer = self.rng.uniform(3, 9)
             c.state = self.rng.choice(["idle", "wander", "wander", "graze"])
@@ -1095,10 +1306,10 @@ class WildMind:
         speed = c.base_speed * c.phen.get("speed", 1.0)
         if c.state == "hunt" and tp:
             d = math.dist(tp, c.pos)
-            if d < c.w + 1.4 and c.cool <= 0:
+            o = m.items.get(c.target)
+            if d < c.w + 1.4 and c.cool <= 0 and self._reach_clear(c, tp, (o.h * o.size) if o is not None else 1.8):
                 c.cool = 1.2
                 c.anim = "attack"
-                o = m.items.get(c.target)
                 if o is not None:
                     m.bite(c, o)
                 else:
@@ -1116,12 +1327,61 @@ class WildMind:
             if c.goal is None or self.rng.random() < 0.01:
                 a = self.rng.random() * math.tau
                 c.goal = [c.pos[0] + math.cos(a) * 6, c.pos[1], c.pos[2] + math.sin(a) * 6]
+                t = None if (c.raid or c.grave) else m.town_near(c.goal[0], c.goal[2], m.TOWN_EDGE)
+                if t is not None:
+                    # the things of the wild keep to the wild: a walk that would take it into a town turns away from it
+                    dx, dz = c.pos[0] - t["x"], c.pos[2] - t["z"]
+                    dd = math.hypot(dx, dz) or 1.0
+                    c.goal = [c.pos[0] + dx / dd * 8.0, c.pos[1], c.pos[2] + dz / dd * 8.0]
             if not self._go_to(c, c.goal, speed * 0.45):
                 c.goal = None
             c.anim = "walk"
         else:
             self._stop(c)
             c.anim = "graze" if c.state == "graze" else "idle"
+
+    def _fair_game(self, c, raid, tid, pos):
+        """May this creature of the night (or raider, or stray) go for this person?  Not one in a town - unless it came
+        to raid that very town, rose from the town's own graveyard, or that person struck it a moment ago."""
+        m = self.m
+        if c.grave:
+            return True
+        pv = getattr(c, "provoked", None)
+        if pv and pv[0] == tid and m.rt < pv[1]:
+            return True
+        if raid is not None:
+            t = m.town_near(pos[0], pos[2], m.TOWN_MARGIN)
+            return t is not None and t["id"] == raid["town"]
+        return not m.in_town(pos)
+
+    def _withdraw(self, c, raid, dt):
+        """A raider whose raid is over (its time is up, it has cost the town what a raid may, or it is hurt): off back
+        into the wilds, away from the town, and gone once well out of it."""
+        m = self.m
+        t = self.s.town_by_id.get(raid["town"]) if raid is not None and hasattr(self.s, "town_by_id") else None
+        if t is None:
+            t = m.town_near(c.pos[0], c.pos[2], m.TOWN_MARGIN)
+        if t is None:
+            c.left = True
+            return
+        dx, dz = c.pos[0] - t["x"], c.pos[2] - t["z"]
+        d = math.hypot(dx, dz) or 1.0
+        rt = m.rt
+        if getattr(c, "leave_t", None) is None:
+            c.leave_t, c.leave_best, c.leave_gain, c.leave_side = rt, d, rt, 1.0
+        if d > t["r"] * 1.1 + m.TOWN_MARGIN + 16.0 or rt - c.leave_t > 60.0:
+            c.left = True                                    # out of sight of the town (or slipped away at last): gone
+            return
+        c.state, c.target = "leave", None
+        speed = c.base_speed * c.phen.get("speed", 1.0)
+        if d > c.leave_best + 0.5:
+            c.leave_best, c.leave_gain = d, rt
+        elif rt - c.leave_gain > 4.0:
+            c.leave_side, c.leave_gain = -c.leave_side, rt  # getting no further out (water, walls): round the other way
+        veer = 0.8 * c.leave_side if rt - c.leave_gain > 1.5 else 0.0
+        if not self._go(c, dx / d - dz / d * veer, dz / d + dx / d * veer, speed * 0.9):
+            self._go(c, -dz / d * c.leave_side, dx / d * c.leave_side, speed * 0.6)
+        c.anim = "run"
 
     # ================================================================== moving
     def _stop(self, c):
@@ -1292,21 +1552,61 @@ class WildMind:
                 v[1] = 3.0
             c.pos, c.vel, c.on_ground = p, v, og
             return
-        fx, fz = int(math.floor(c.pos[0])), int(math.floor(c.pos[2]))
-        c.in_water = w.get(fx, int(math.floor(c.pos[1] + 0.35)), fz) == WATER
-        if c.in_water:
-            # afloat: paddle at the surface
-            head = w.get(fx, int(math.floor(c.pos[1] + 0.9)), fz) == WATER
-            c.vel[1] = max(c.vel[1], 1.6 if head else 0.0)
-        p, v, og, hit = nav.move_entity(w, c.pos, c.vel, dt, w=min(c.w, 0.45), h=max(0.3, min(c.h, 1.9)))
-        if hit and og and spec["climb"] > 0:
-            v[1] = spec["climb"]                               # hop up the block in the way
-        c.pos, c.vel, c.on_ground = p, v, og
+        # on foot (or afloat): one step - but steps of a tick each while a hop or a paddle is under way, so an animal far
+        # from the player (moved every fourth tick) hops as high and swims as well as a near one: a single long step
+        # let gravity eat the hop before it rose, and far animals bobbed at the foot of every one-block rise
+        n = 1
+        if dt > STEP_DT * 1.5 and (not c.on_ground or c.vel[1] != 0.0 or c.in_water):
+            n = int(math.ceil(dt / STEP_DT - 1e-6))
+        sdt = dt / n
+        bw, bh = min(c.w, 0.45), max(0.3, min(c.h, 1.9))
+        for _ in range(n):
+            fx, fz = int(math.floor(c.pos[0])), int(math.floor(c.pos[2]))
+            c.in_water = w.get(fx, int(math.floor(c.pos[1] + 0.35)), fz) == WATER
+            if c.in_water:
+                # afloat: paddle at the surface
+                head = w.get(fx, int(math.floor(c.pos[1] + 0.9)), fz) == WATER
+                c.vel[1] = max(c.vel[1], 1.6 if head else 0.0)
+            p, v, og, hit = nav.move_entity(w, c.pos, c.vel, sdt, w=bw, h=bh)
+            if hit and (og or c.in_water) and (spec["climb"] > 0 or c.in_water):
+                # hop up the block in the way - or, afloat against a bank, scramble out onto it (even those that never
+                # hop): afloat, only the head is above the water, so a bank a block above the water is two above the feet
+                v[1] = spec["climb"] if og else max(spec["climb"], nav.HOP_V) * 1.5
+            c.pos, c.vel, c.on_ground = p, v, og
 
     @staticmethod
     def _top(w, x, y, z, bid):
         boxes = nav.block_boxes(w, x, y, z, bid)
         return max((b[4] for b in boxes), default=0.0)
+
+    def _reach_clear(self, c, tp, th=1.8):
+        """Can the animal's jaws get at its quarry (low or high on the body), or is something solid between them - a
+        wall, a closed door, a window, a fence?  Nothing bites through a wall: not a sleeper in a closed house, not a
+        person behind a door."""
+        a = (c.pos[0], c.pos[1] + max(0.2, c.h * c.size * 0.6), c.pos[2])
+        for k in (0.25, 0.6):
+            if self._segment_clear(self.s.world, a, (tp[0], tp[1] + max(0.15, th * k), tp[2])):
+                return True
+        return False
+
+    @staticmethod
+    def _segment_clear(w, a, b):
+        """No block's collision box on the straight line between a and b (the ends themselves not counted)."""
+        dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        n = max(2, int(math.sqrt(dx * dx + dy * dy + dz * dz) / 0.12) + 1)
+        cell = None
+        boxes = ()
+        for i in range(1, n):
+            t = i / n
+            x, y, z = a[0] + dx * t, a[1] + dy * t, a[2] + dz * t
+            ci = (int(math.floor(x)), int(math.floor(y)), int(math.floor(z)))
+            if ci != cell:
+                cell = ci
+                boxes = nav.block_boxes(w, ci[0], ci[1], ci[2])
+            for bx in boxes:
+                if ci[0] + bx[0] < x < ci[0] + bx[3] and ci[1] + bx[1] < y < ci[1] + bx[4] and ci[2] + bx[2] < z < ci[2] + bx[5]:
+                    return False
+        return True
 
     # ================================================================== places
     def _ground_top(self, x, z):
@@ -1336,6 +1636,7 @@ class WildMind:
         best = None
         people = self.people()
         spec = h.spec
+        keep_out = spec["fight"] == "hostile" and spec["wild"]      # hostile packs: never into a town or its margin
         for _ in range(7):
             a = rng.random() * math.tau
             r = h.range * math.sqrt(rng.random())
@@ -1345,6 +1646,8 @@ class WildMind:
             dd = math.hypot(x - lx, z - lz)
             if dd > 22.0:
                 x, z = lx + (x - lx) / dd * 22.0, lz + (z - lz) / dd * 22.0
+            if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
+                continue
             if spec["move"] == "swim":
                 yy = int(math.floor(leader.pos[1]))
                 if self.s.world.get(int(math.floor(x)), yy, int(math.floor(z))) == WATER:
@@ -1370,12 +1673,17 @@ class WildMind:
         """A spot in cover near home for the group to rest in: under leaves, by trunks and bushes; else home."""
         w = self.s.world
         rng = self.rng
+        keep_out = h.spec["fight"] == "hostile" and h.spec["wild"]
         base = c.pos if math.dist(c.pos, h.home) < h.range * 1.2 else h.home
+        if keep_out and self.m.town_near(base[0], base[2], self.m.TOWN_MARGIN) is not None:
+            base = h.home                                       # a hostile pack lies up out in the wild, never by a town
         best = None
         for i in range(26):
             a = i * GOLDEN
             r = 1.5 + i * 0.55
             x, z = base[0] + math.cos(a) * r, base[2] + math.sin(a) * r
+            if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
+                continue
             f = self._floor_near(x, base[1], z, 4, 6)
             if f is None:
                 continue
@@ -1402,6 +1710,7 @@ class WildMind:
         """The nearest bank within reach of home where the ground meets open water: [bank feet, water]."""
         w = self.s.world
         bx, bz = int(math.floor(c.pos[0])), int(math.floor(c.pos[2]))
+        keep_out = h.spec["fight"] == "hostile" and h.spec["wild"]      # hostile packs don't drink at a town's water
         for r in range(2, 44, 2):
             pts = []
             for k in range(-r, r + 1, 2):
@@ -1412,6 +1721,8 @@ class WildMind:
                 if y is None or y == 255:
                     continue
                 if w.get(x, y, z) != WATER:
+                    continue
+                if keep_out and self.m.town_near(x, z, self.m.TOWN_MARGIN) is not None:
                     continue
                 for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     nx, nz = x + dx, z + dz
@@ -1427,13 +1738,19 @@ class WildMind:
                 return best[1]
         return None
 
-    def _nearest_land(self, c):
+    def _nearest_land(self, c, bad=None):
+        """The nearest bank a swimming walker can climb out onto: one no higher than a block above the water (it
+        scrambles up that far) - a higher one only if there is no such bank about; never one it already failed at."""
         w = self.s.world
         bx, by, bz = int(math.floor(c.pos[0])), int(math.floor(c.pos[1])), int(math.floor(c.pos[2]))
-        for r in range(1, 9):
-            for k in range(-r, r + 1):
-                for x, z in ((bx + k, bz - r), (bx + k, bz + r), (bx - r, bz + k), (bx + r, bz + k)):
-                    f = self._floor_near(x, by + 1, z, 2, 2)
-                    if f is not None and w.get(x, f[1], z) != WATER:
-                        return [x + 0.5, float(f[1]), z + 0.5]
+        bad = set(bad or ())
+        for up, far in ((1, 8), (1, 14), (2, 8)):
+            for r in range(1, far + 1):
+                for k in range(-r, r + 1):
+                    for x, z in ((bx + k, bz - r), (bx + k, bz + r), (bx - r, bz + k), (bx + r, bz + k)):
+                        if (x, z) in bad:
+                            continue
+                        f = self._floor_near(x, by + 1, z, up, 2)
+                        if f is not None and w.get(x, f[1], z) != WATER:
+                            return [x + 0.5, float(f[1]), z + 0.5]
         return None

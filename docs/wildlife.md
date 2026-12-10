@@ -15,6 +15,7 @@ animals (pets, tamed livestock) and the things of the night use the same creatur
 | `web/js/models.js` `CreatureModel` | blocky models per species (`LOOK`) and their poses |
 | `tools/creature_gallery.mjs` | a picture of every model in every pose (headless Chromium) |
 | `tests/test_wildlife.py` | the behaviour, numbers and saving, checked in a flattened arena far from towns |
+| `tests/test_town_safety.py` | towns are safe from the wild (and from raids, within bounds): a wasteland town among rad hounds and rats |
 
 ## The catalogue (`fauna.py`)
 
@@ -59,14 +60,23 @@ farther than `NEAR_R` from the player). A group's `mode` decides what its animal
 * `hunt`: hunters whose hunger passes `hunt_at` (while awake, or when starving) pick a quarry within scent (young,
   hurt and near ones first; kept animals while their keeper is by never), stalk slowly and nearly silently, chase
   when seen or close, the pack's others spreading to its flanks, and bite (`CreatureManager.bite`: wounds against
-  `fauna.kill_wounds`); out of breath or out of sight, they give up for a while. People only for man-eaters past
-  `man_eater` hunger or night hunters hungry in the dark (never in lamplight); hostile packs go for people on sight.
+  `fauna.kill_wounds`, which heal as the body does); out of breath, out of sight or after 150 s, they give up for a
+  while (`hunt_cd`: no new hunt, of a person either, before it is up). People only for man-eaters past `man_eater`
+  hunger or night hunters hungry in the dark (never in lamplight); hostile packs go for people on sight - but never
+  for a person in a town (see Towns below). A bite needs a clear reach (`_reach_clear`): nothing bites through a wall,
+  a closed door or a window.
+* `retreat`: a hostile pack in a town (driven off, or after a quarry that got into one) lopes back out to its home
+  range, away from the town, hunting nothing on the way.
 * `eat`: around the kill; vultures (carnivores without prey) come down to any carcass in their range.
 * `rest`: at the species' inactive hours and in storms: to a spot in cover (`_find_cover`: leaves overhead, trunks
   and bushes around) and asleep; sleepers see nothing and hear less.
 * `drink`: thirst grows with game time; the leader finds the near bank (`_find_water`) and everyone drinks at the
   water's edge.
 * `hibernate` / `leave`: see the seasons above.
+
+Birds come down only on ground they can walk about (`_land`, `_landable`): over water or a treetop they fly on to one
+of their group already down, the nearest open ground, or home (`_landing_spot`); one that finds itself on the water
+or on leaves takes off again.
 
 Per animal: `_sense` (sight: `aware` x light, the night-eyed keep most of it, inside `fov`, with a raycast line of
 sight; hearing: footsteps by how much noise someone makes - the player's `noise`, an NPC's gait, a stalking hunter
@@ -79,19 +89,46 @@ fighters turn on the attacker and everyone else run.
 the way crosses (`_cells`) and a little beyond with `_ground_ok`: no drop deeper than the species' `drop`, no lava,
 fire or cactus, no water deeper than a block for walkers, no unloaded land, no wall it can't hop (fences never).
 If the way is bad it turns aside, up to right round; with no way at all it stops. Movement uses
-`nav.move_entity` (the same collision as people); walkers that end up in water swim for the shore.
+`nav.move_entity` (the same collision as people), in steps of at most a tick while a hop or a swim is under way (an
+animal far from the player is moved every fourth tick: in one long step gravity ate its hop and it could not get up a
+single block). Walkers that end up in water swim for the nearest bank they can climb (no more than a block above the
+water; another one if they get no nearer) and scramble out onto it (`_to_shore`, `_nearest_land`, `_physics`).
 
-Kept animals (`owner`): pets follow (and turn up beside their owner if left 40 blocks behind), `stay` holds them,
-tamed livestock graze about where they were tamed. Creatures outside the ecology (the walking dead, things of the
-night, crawlers, raid hounds) run `_loose`: the old hunting rules (keep out of the light, give up on unreachable
-quarry, slink off hurt) and are dropped beyond `DROP_R`.
+Kept animals (`owner`): pets follow (and turn up beside their owner if left 40 blocks behind - `catch_up`, which
+runs even while the pet's own land is not loaded: after a respawn far away, 'follow' pressed from afar, a reload),
+`stay` holds them, tamed livestock graze about where they were tamed. Creatures outside the ecology (the walking dead,
+things of the night, crawlers, raiders) run `_loose`: the old hunting rules (keep out of the light, give up on
+unreachable quarry, slink off hurt) and are dropped beyond `DROP_R`; they don't go for people in a town either
+(`_fair_game`) unless they rose from its graveyard, were struck a moment ago, or came to raid it.
+
+## Towns are where people are safe
+
+Wasteland towns sit among rad hounds and scavenger rats, packs that go for people on sight; they used to maul whole
+towns to death (and the player in the street). Now (`CreatureManager.town_near`, `in_town`):
+
+* **Homes and spawns.** A hostile pack (`fight` "hostile") never lives in a town or within `TOWN_MARGIN` (24) blocks of
+  its edge (radius x 1.1) plus half its home range: `_clear_home` moves the home out, away from the town onto dry land
+  of no other town, when the chunk's animals are taken, when a group wanders in (`new_herd`), and for packs an older
+  save keeps in a town (when they unfold); with nowhere to go the group is not made. Its walks, dens and drinking
+  places stay out of the town and its margin too (`_pick_goal`, `_find_cover`, `_find_water`).
+* **Hunts.** No wild animal starts a hunt on a person in a town (or within `TOWN_EDGE` of its edge), and a hunt is
+  broken off when the quarry gets into one - unless the pack was provoked there (struck by someone in the town: it
+  goes after them for a little while). Packs in a town `retreat`.
+* **Driven off.** Struck in a town, a hostile animal snaps back only while it is fit and only one person is going for
+  it; hurt, or set on by two or more, the whole pack makes off. Townspeople raise the alarm, the weak get indoors and
+  guards and the brave fight it (npc-mind.md).
+* **Raids** (`start_raid`, from the director's announced raids and those explorers provoke) are the exception: their
+  creatures come out of the wilds from one side, some way off, the town's bell rings, and they go for its people -
+  until `RAID_TIME` is up, they are hurt, or the raid has cost the town `RAID_TOLL` of its people (at least one);
+  then they withdraw (`raid_over`, `_withdraw`) and are gone. A raid never wipes a town out.
 
 ## Keeping the tick cheap (`creatures.py`)
 
 * A spatial grid (`GRID` 32) answers `near(pos, r)` for animals and for every NPC's perception.
 * Folding: live groups farther than `FOLD_R` (128) are folded into `Herd.dormant` records (id, sex or genome,
   position, birth, size) and unfold within `LIVE_R` (96) - after a long while about their den or home, else where
-  they were. Animals nobody has met yet carry no genome: it follows from the world seed and their id. The pass
+  they were (`_place`: on safe ground, and fish in the nearest water - a shoal's records are spread round one spot of
+  water and some land on the bank). Animals nobody has met yet carry no genome: it follows from the world seed and their id. The pass
   runs twice a second and unfolds at most `UNFOLD_PER_PASS` groups, nearest first (new land arriving in a burst
   never stalls a tick), and at most `MAX_LIVE` wild animals are out at once. Only live groups think
   (`Ecology.live`), and only folded groups in the regions around the player are looked at (`Ecology.by_region`).

@@ -104,12 +104,9 @@ class Director:
             enemy = enemy or rng.choice(["ashen raiders", "bandits from the hills", "deserters", "a warband from %s" % rng.choice([c["name"] for c in s.hist.civs if not c.get("hidden")] or ["the east"])])
             self.post("Warning: %s have been sighted near %s!" % (enemy, t["name"]), "raid", t["id"])
             if math.hypot(t["x"] - p.pos[0], t["z"] - p.pos[2]) < 160:
-                for _ in range(rng.randint(3, 6)):
-                    ang = rng.random() * math.tau
-                    x, z = t["x"] + math.cos(ang) * t["r"] * 0.9, t["z"] + math.sin(ang) * t["r"] * 0.9
-                    y = s.world.surface_y(int(x), int(z))
-                    if y and y != 255:
-                        s.creatures.add(rng.choice(["night_stalker", "rad_hound"]) if "ashen" in enemy else "rad_hound", (x, y + 1, z))
+                # they come out of the wilds at the town's edge, from one side, and are fought off: a raid runs for a
+                # while, or until it has cost the town what a raid may - never the whole town (sim/creatures.py)
+                s.creatures.start_raid(t, ["night_stalker", "rad_hound"] if "ashen" in enemy else ["rad_hound"], rng)
             st = s.townreg.state.get(t["id"])
             if st:
                 st["unrest"] = clamp(st.get("unrest", 0) + 0.2)
