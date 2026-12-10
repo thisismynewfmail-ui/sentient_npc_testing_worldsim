@@ -27,6 +27,17 @@ From a cell to its 8 neighbours at the same level, one up, or one to three down:
 * diagonals only on the level and only if both sides are open; doors cost extra and are flagged `door`;
   low ceilings are flagged `duck`; water `swim`; ladders `ladder`.
 
+Ladders and the builders' scaffolding (`B.CLIMB`; scaffolding is not solid on the server) are climbed straight up
+and down their column, one cell past the top. From a ladder node the next move may be up onto a ledge of any shape
+(they climb over: the side of a roof's stairs too), a level step, or a step down - never a drop: nobody lets go
+of a ladder above the ground. From somewhere to stand, a builder may take hold of scaffolding beside them, level
+with their feet or a step down (`scaffold_at`: off a roof onto the top of a column), so a roof reached from a column
+is never a dead end. The cost function applies to ladder moves too: `NPCManager.path_cost` keeps everyone who is not
+at work on a site (no `n.d["bld"]`) off scaffolding above where they stand - they may climb down it, never up - and
+keeps a builder out of the places inside their building that the rest of it will close over (`closed_over`, see
+building.md).
+A search that starts on a ladder or scaffolding marks its first node `ladder`.
+
 The heuristic is slightly greedy (x1.25) so searches stay small. A search runs a few hundred nodes per tick
 (`step(budget)`); all NPCs share `PATH_BUDGET` nodes per tick (`NPCManager.path_budget`). A failed search gives
 the partial path to the closest reachable cell. If the person stands in a cell shared with a thin post
@@ -37,8 +48,22 @@ the partial path to the closest reachable cell. If the person stands in a cell s
 `Mover.step(entity, world, dt, on_door)` walks waypoint to waypoint with `move_entity` physics: it opens
 doors ahead (and the one it stands in), closes them behind (never on someone in the doorway -
 `nav.door_occupied` is set by the NPC manager), walks through the free side of an open doorway, ducks under
-low ceilings, climbs ladders, swims, and hops (8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
+low ceilings, climbs ladders, swims, and hops (`HOP_V` 8.1 m/s, ~1.25 blocks) onto ledges. No progress for a while
 means `stuck`; actions then re-plan a few times before giving up.
+
+Bodies moved by something other than a path (a person dragged on the collar's chain, `actions.Leashed`) use two
+helpers: `ledge_ahead(world, pos, dx, dz)` - a step up just ahead of more than `STEP` and at most a block, with room
+to stand on it and headroom for the hop (the same ledges the planner hops: plain blocks, never furniture or a fence
+or wall top) - and
+`segment_clear(world, a, b)`, which walks the voxels on a straight line (and the ones below them, for the 1.5-high
+fences and walls) and tests their collision boxes exactly: a chain pulled taut runs straight only if it is true.
+A hop of less than `HOP_V` falls short of a full block (`move_entity` only steps up 0.6 on the ground).
+
+Stepping off a ladder or scaffolding, a body holds on (`holding_on`: in a climbable cell or right above the top of
+one, nothing under its feet; or just come off a `ladder` waypoint and not yet `standing`): no gravity, it climbs to
+the next waypoint's height and steps across onto the ledge, instead of sliding down the rungs. The NPC manager
+does not count climbing down as a fall (`fall_start` is cleared while someone clings or is in a climbable cell),
+and `society.separate` never shoves anyone holding on.
 
 ## Locked doors
 

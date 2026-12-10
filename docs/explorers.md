@@ -104,6 +104,9 @@ enough for the local planner.
   them (violet dashed route, gold beacon over the goal, rose ring round the camp, diamonds over finds, teal squares for
   the trail) and adds an `EXPEDITION ...` line to the readout. These objects carry `userData.keepInShots`.
 * `GET /api/explorers` (guilds, expeditions, roads), `GET /api/explorers/exp?id=e3`.
+* `GET /api/explorers/away` (`sim/travel.py` `Travel.explorers_away`): every party away from home, in the world or far
+  away - leader, members, state, out or back, position, where it is headed - for the live icons on the world map
+  (client.md).
 * `{"t": "explorers_admin", "op": "launch", "ahead": 15, "state": "camping"}` sends the nearest guild out in front of
   the player (tests and screenshots; `tools/shots.mjs` can send it with a shot's `"send"` list).
 

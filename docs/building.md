@@ -9,8 +9,8 @@ The same project goes on in the background when nobody is near, and every step s
 
 | File | What it holds |
 |------|---------------|
-| `sentient/ai/buildmind.py` | The guild's mind: materials (`material_of`, `bill`, `substitute`), the PlannerNet and StyleNet, `design()`, reach (`eye_dist`, `clear_line`, `can_reach`, `work_spots`), scaffolding (`scaffold_column`), additions, `why_joined` |
-| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `claim_slice`/`release_slice`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `depot`, `put_scaffold`, `_clear_site`, `advance_project` (background), `_complete`, `_word_signs`, `upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
+| `sentient/ai/buildmind.py` | The guild's mind: materials (`material_of`, `bill`, `substitute`), the PlannerNet and StyleNet, `design()`, reach (`eye_dist`, `clear_line`, `can_reach`, `work_spots`), scaffolding (`scaffold_column`, `ground_ok`), the fallbacks' reach (`REACH_POLE`, `REACH_ANY`, `SITE_R`), additions, `why_joined` |
+| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `claim_slice`/`release_slice`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `project_tops`/`closed_over`, `depot`, `put_scaffold`, `scaffold_columns`, `_down_from_roof`, `_clear_site`, `advance_project` (background), `_complete`, `_word_signs`, `upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
 | `sentient/ai/actions.py` | `Build` (the builder's state machine) and `UpgradeStation` |
 | `sentient/ai/brain.py` | When someone answers the call (`swarm_project`) and when an owner improves their profession block |
 | `sentient/sim/npcs.py` | The builder's questions to the world (`build_claim`, `build_spot`, `build_in_reach`, `build_scaffold_plan`, `build_place`, `build_settle`, ...), the F10 debug payload `_build_view`, owners wording their shop signs (`word_sign`) |
@@ -66,16 +66,28 @@ A builder:
    (`REACH` = 4.5 from the eyes to the block's middle) with a clear line to the block (`clear_line`: the middle or
    any face of the block, never through a solid block - except the old ground or rubble that their own design
    replaces, which they dig through, `dig_through`); never where the building's own blocks will go, feet or head;
-   not where someone else stands; spots that turned out to have no way to them are remembered and not tried again;
-5. **puts up scaffolding** when no spot reaches: a column outside the footprint, standing on the ground, as high as
-   needed (`scaffold_column`), a section at a time, climbing what is up to reach the next; up there they hold on
-   (`npc.clinging`; the NPC manager skips gravity for them, and anyone on a ladder or scaffolding otherwise climbs
-   down instead of falling);
+   never up inside the building where the rest of it will close over them (`closed_over`: within the walls, on a
+   block that is no floor, with more of the design to come above - the attic floor inside a roof going up, from which
+   there is no way down once it is finished; their paths never lead there either, nor does the safety net that frees
+   a body stuck in blocks, `NPCManager._free_place`); not where someone else stands; spots that turned out to have
+   no way to them are remembered and not tried again;
+5. **puts up scaffolding** when no spot reaches: a column outside the footprint, standing on the ground where a
+   builder can walk into its foot (`ground_ok`: not on the depot crate, a fence, a bench or a step; never in water;
+   a layer of snow or fallen leaves is replaced), as high as needed (`scaffold_column`), a section at a time,
+   climbing what is up to reach the next; up there they hold on (`npc.clinging`; the NPC manager skips gravity for
+   them, and anyone on a ladder or scaffolding otherwise climbs down instead of falling). Climbing down is not
+   falling (the fall that hurts starts where someone lets go), and nobody lets go of a column above the ground: they
+   climb down to the bottom. From the top of a column a builder steps onto the roof courses already laid and walks
+   up them to the inner courses, and back onto a column to climb down (see navigation.md); everyone else only ever
+   climbs down scaffolding (`path_cost`), so nobody follows a builder up;
 6. **lays** the block (`build_place` -> `place_index`): never into anybody (the player included); the material comes
    out of the town's stock; every block leaves a `build` signal on the swarm field where they work.
 
 A block nobody can get near is counted (`proj["hard"]`): after `HARD_POLE` tries it may be laid from further off
-(`REACH_POLE`, a long pole), after `HARD_ANY` from wherever the builder is, so a site never stalls.
+(`REACH_POLE`, a long pole), after `HARD_ANY` any way at all (a rope and pulley, a long ladder) - from the site,
+within `REACH_ANY` = 12 of it, never from afar - so a site never stalls. Tries of a builder who never got near the
+site (`SITE_R`: a locked door or a pocket in a hillside on the way) are not counted against the block; such a
+builder gives the work up for others.
 
 ### Materials, waiting and making do
 
@@ -97,9 +109,9 @@ the town's absent builders advance the project in order (`advance_project`), mat
 ### Finishing
 
 `_complete` turns the lot into a building (anchors, rooms, door, beds, beauty), takes the scaffolding down (anyone
-still on it is set down on the ground first) and the depot crate away, teaches the planner, moves homeless people
-in and gives a new store an owner. The sign over a new shop's door keeps its name and gets a line of the owner's
-own (`word_sign`, through the language model; "Since <year>" without one).
+still on it, or up on the new roof, is set down on the ground first: `_down_from_roof`) and the depot crate away,
+teaches the planner, moves homeless people in and gives a new store an owner. The sign over a new shop's door keeps
+its name and gets a line of the owner's own (`word_sign`, through the language model; "Since <year>" without one).
 
 ### Upgrading profession blocks
 
@@ -126,9 +138,21 @@ substitutes and the scaffolding up. The F7 diagnostics show the planner and stre
 
 ## Known limits
 
-- Roof eaves and the outer courses of big roofs are the hardest blocks to reach: the scaffolding for them often
-  cannot be got to (a neighbour's wall, a fence) and they end up laid with a pole, or any way at all once the
-  front has waited too long - on a three-storey house about one block in ten.
+- Roofs go up from scaffolding outside the walls (the eaves and the next courses) and from the courses already laid
+  (the inner ones, walked up from the top of a column). In the test's worlds (a three-storey hip roof in seed 4242,
+  flat roofs in 777 and 99) none or one block of a house needs a pole; the test allows 2%. What can still end with
+  a pole, or any way at all once the front has waited too long: a steep roof's upper courses (two blocks up for
+  every one in: nobody walks up them, and scaffolding outside reaches only the lowest four), a column whose foot
+  nobody can get to (a walled garden, a neighbour's yard right against the lot) when no other column reaches, a
+  block next to someone who will not step aside.
+- Roof work is where small faults in climbing show: a climb down counted as a fall (builders came down hurt and then
+  failed every move), a column on the depot crate (its foot cannot be entered), a step from a column top onto the
+  roof with gravity on, a shove from someone standing close, a spot inside a roof going up (shut in when it closes),
+  "any way at all" from across the town - together they once cost one block in ten of a three-storey house (most
+  of its roof). Run `tests/test_npc_building.py` after any change to climbing, the Mover, separation or the spot
+  search: it counts the poles and checks that no builder fell.
+- A builder whose way to the site is awkward (a door into a pocket in a hillside) may never get there; they give the
+  work up (their failures are not counted against the blocks) and the rest of the crew carries on.
 - A crew forced to work round the clock collapses from exhaustion: builders rest like everyone else.
 
 ## Pitfalls
@@ -140,3 +164,8 @@ substitutes and the scaffolding up. The F7 diagnostics show the planner and stre
 - Reach checks must use the same `dig_through` predicate everywhere (spot search, laying, the test), or builders
   stand where they cannot work.
 - `npc.clinging` must be cleared when the action stops, or the person floats.
+- Scaffolding is not solid on the server: up there a body is held only by `npc.clinging` (at work) or
+  `nav.holding_on` (on the move). Anything that moves people - separation, a new path, a step aside - must leave
+  someone holding on alone, or they drop the height of the column; and no spot, path or step-aside place of a builder
+  may be one the rest of the building will close over (`closed_over`) - but only within its walls: under the eaves and
+  on the doorstep nothing closes in, and a builder kept off the doorstep cannot get into the house.

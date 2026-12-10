@@ -141,6 +141,10 @@ class Session:
         from .explorers import Explorers
         self.explorers = Explorers(self)
         self.subsystems.append(self.explorers)
+        # fast travel between visited towns, and the time the journey takes (see sim/travel.py)
+        from .travel import Travel
+        self.travel = Travel(self)
+        self.subsystems.append(self.travel)
 
     def apply_settings(self, s):
         g = s.get("gameplay", {})
@@ -204,6 +208,9 @@ class Session:
                 self.lock.release()
 
     def _save_locked(self):
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None:
+            tr.finish_now()                    # a save on the road: arrive first, so nothing is saved half-way there
         self.meta["last_played"] = time.time()
         self.meta["clock"] = self.clock.to_json()
         self.meta["day"] = self.clock.day
@@ -288,6 +295,14 @@ class Session:
                     fn(ch)
                 except Exception:
                     errors.report("a chunk hook")
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None:
+            # on the road: the world waits while the journey's hours are worked through (sim/travel.py)
+            tr.transit_step(dt)
+            if self.tick_n % 10 == 0:
+                p = self.player
+                self.app.broadcast({"t": "hud", "hud": p.hud(), "clock": self.clock.state(), "weather": self.weather.state(p.pos)})
+            return
         self.clock.advance(dt)
         p = self.player
         # player physiology
@@ -355,6 +370,9 @@ class Session:
 
     def _handle(self, conn, msg):
         t = msg.get("t")
+        tr = getattr(self, "travel", None)
+        if tr is not None and tr.job is not None and not tr.allowed(t):
+            return None                        # on the road: nothing happens where you were (sim/travel.py)
         h = getattr(self, "_m_" + str(t), None)
         if h is not None:
             return h(conn, msg)
