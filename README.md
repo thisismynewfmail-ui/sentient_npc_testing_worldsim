@@ -392,7 +392,20 @@ python tests/test_placement.py
 About 10 seconds: a block goes under your feet the moment they clear its cell, so jumping and placing below you builds
 a pillar (and the browser's own code, run in Node, really does build one at 60, 20 and 8 frames a second); never into
 your body or anyone else's; bridging, slabs, stairs, doors, beds and torches still go where they should; a refused
-place or dig is answered so the browser never keeps drawing what isn't there; things picked up are gone for good.
+place or dig is answered so the browser never keeps drawing what isn't there; things picked up are gone for good; a block
+waiting for your feet is dropped if you change what you hold (the bread is never eaten by it), a torch held down is put
+once, and logs and slabs are drawn at once the way the server lays them.
+
+```bash
+python tests/test_client_state.py
+python tests/test_robustness.py
+```
+
+About ten seconds: the browser's own code in Node keeps asking for the looks of the people it sees, nearest first,
+and never lets people who walked off hold the queue (that is what left the people met after a long walk invisible);
+the same notice again is one line with a count. On the server, an error in the game loop is printed in full once and
+then only counted (and kept in `errors.log`), a person whose update keeps failing lets go of what they were doing and
+goes on living, and the browser's questions about looks are always answered.
 
 ```bash
 python tests/test_browser_play.py

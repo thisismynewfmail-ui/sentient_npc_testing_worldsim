@@ -129,6 +129,7 @@ def main():
     from sentient.life.npc import YEAR
     from sentient.sim import travel as T
     from sentient.sim.clock import DAY_SECONDS
+    GAME_H = DAY_SECONDS / 24.0
     data = tempfile.mkdtemp(prefix="fasttravel_")
     t_start = time.time()
     app = None
@@ -249,6 +250,16 @@ def main():
         ride = s.travel.plan(near["id"])
         check(walk["pace"] == "walking" and ride["pace"] == "riding" and ride["dur"] < walk["dur"] * 0.8 and ride["mount"],
               "riding a horse of your own: %s instead of %s on foot" % (ride["label"], walk["label"]))
+        # on foot the journey goes at your own sustained pace (about seven tenths of the 4.3 blocks a second you walk in
+        # the world), never at an expedition's laden, scouting pace: 1400 blocks of open grassland set off at 06:00 are
+        # walked by late afternoon the same day (at the expeditions' pace that was 32 hours and a night out)
+        from sentient.sim import explorers as X_
+        day6 = ((20 + 6.0 / 24.0) - 0.25) * DAY_SECONDS
+        own, exp_ = T.schedule(day6, 1400.0 / T.WALK), T.schedule(day6, 1400.0 / X_.WALK)
+        check(0.6 * 4.3 <= T.WALK <= 4.3 and T.WALK > X_.WALK * 1.5 and own["nights"] == 0 and own["dur"] < 12 * GAME_H
+              and exp_["nights"] >= 1,
+              "a journey on foot goes at your own pace (%.1f blocks a second): 1400 blocks from 06:00 take %s, the same day "
+              "(an expedition's pace: %s)" % (T.WALK, T.fmt_duration(own["dur"]), T.fmt_duration(exp_["dur"])))
         s.creatures.items.pop(horse.id, None)
         s.creatures._grid_tick = -1
         for nid in p.party:

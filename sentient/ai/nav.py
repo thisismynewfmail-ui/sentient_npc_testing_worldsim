@@ -359,13 +359,38 @@ def is_ladder(world, x, y, z):
     return bool(v) and B.CLIMB[v]
 
 
-def scaffold_at(world, x, y, z):
-    """Scaffolding to take hold of in feet cell (x, y, z): a section there, or the top of a column just below.  (Not a
-    ladder: its panel faces one way and a body stepping across from a roof onto its back can't take hold - the Mover
-    gets on a ladder only from its open side; not a vine either: a plant on a wall is no way down.)"""
+def ladder_back(world, x, y, z, frm):
+    """Is the ladder in cell (x, y, z) turned with its back - the panel, against the wall it rests on - towards the
+    neighbouring cell in direction frm (dx, dz)?  A body can't get on it from there: the panel is in the way."""
+    return tuple(frm) == B.DIRS[(world.get_meta(x, y, z) + 2) & 3]
+
+
+def enterable(world, x, y, z, frm):
+    """Can a body step across into cell (x, y, z) from the neighbouring cell in direction frm (dx, dz)?  Air, anything
+    that doesn't block, scaffolding - and a ladder from its open side or along it, never across its back."""
+    v = world.get(x, y, z)
+    if v is None:
+        return False
+    if not v:
+        return True
+    if B.SHAPE[v] == "ladder":
+        return not ladder_back(world, x, y, z, frm)
+    return not B.SOLID[v]
+
+
+def scaffold_at(world, x, y, z, frm=None):
+    """Scaffolding or a ladder to take hold of in feet cell (x, y, z), stepping across into it from the neighbouring
+    cell in direction frm (dx, dz): a scaffolding section there, or the top of a column just below; a ladder's rung
+    there - from its open side or along it, never across its back (its panel faces one way, and a body stepping across
+    from a roof or a floor onto its back can't take hold: the panel is in the way).  A ladder topping out just below the
+    feet is walked onto as ground (node_ok).  Not a vine: a plant on a wall is no way down."""
     for yy in (y, y - 1):
         v = world.get(x, yy, z)
-        if v and B.SHAPE[v] == "scaffold":
+        if not v:
+            continue
+        if B.SHAPE[v] == "scaffold":
+            return True
+        if yy == y and frm is not None and B.SHAPE[v] == "ladder" and not ladder_back(world, x, yy, z, frm):
             return True
     return False
 
@@ -482,9 +507,14 @@ class PathSearch:
                 self.done = True
                 return True
             s_cur = info[cur][0]
+            # on a ladder: never off it across its back - the panel is in the way (at its foot, or a ledge behind it)
+            here = world.get(x, y, z)
+            back = B.DIRS[(world.get_meta(x, y, z) + 2) & 3] if here and B.SHAPE[here] == "ladder" else None
             for (dx, dz, base) in _DIRS8:
                 nx, nz = x + dx, z + dz
                 diag = dx != 0 and dz != 0
+                if back is not None and ((dx, dz) == back or (diag and ((dx, 0) == back or (0, dz) == back))):
+                    continue
                 for ny in (y, y + 1, y - 1, y - 2, y - 3):
                     ok = node_ok(world, nx, ny, nz)
                     if not ok:
@@ -556,15 +586,16 @@ class PathSearch:
                         heapq.heappush(openh, (ng + h(nx, ny, nz), ng, nk))
                     break  # only one vertical option per column
                 else:
-                    # nowhere to stand there, but scaffolding to take hold of, level with their feet or a step down - at
-                    # any height of the column, from a roof or a floor beside it: they step across onto it and climb down
-                    # (so a roof reached from a column is never a dead end)
+                    # nowhere to stand there, but scaffolding or a ladder to take hold of, level with their feet or a
+                    # step down - at any height of the column, from a roof or a floor beside it: they step across onto it
+                    # and climb down (so a roof reached from a column is never a dead end; a ladder only from its open
+                    # side or along it, never across its back)
                     if not diag and node_ok(world, x, y, z):
+                        frm = (-dx, -dz)
                         for ny in (y, y - 1):
-                            if not scaffold_at(world, nx, ny, nz):
+                            if not scaffold_at(world, nx, ny, nz, frm):
                                 continue
-                            if not all(v is not None and not (v and B.SOLID[v])
-                                       for v in (world.get(nx, yy, nz) for yy in range(ny, y + 2))):
+                            if not all(enterable(world, nx, yy, nz, frm) for yy in range(ny, y + 2)):
                                 continue
                             extra = cost_fn(nx, ny, nz) if cost_fn else 0.0
                             if extra is None:

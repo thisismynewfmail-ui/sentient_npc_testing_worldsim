@@ -82,6 +82,11 @@ export function setPersonOptions() {}
 export function shadedMaterial() { return new THREE.MeshBasicMaterial(); }
 """
 
+# the way a log and a slab lie, by the face looked at and the height the crosshair met it (block, face, hit y - cell y):
+# drawn at once by the browser (player._predictPlace), laid by the server (session.place_block) - the two must agree
+PREDICT = [["log_oak", f, 0.5] for f in range(6)] + [["slab_stone", 2, 0.7], ["slab_stone", 2, 0.3], ["slab_stone", 1, 0.0],
+                                                     ["slab_stone", 0, 1.0], ["slab_stone", 4, 0.55], ["slab_stone", 5, 0.45]]
+
 CLIENT_JS = r"""
 import fs from 'fs';
 let NOW = 0;                                  // the page's clock, driven here
@@ -174,6 +179,72 @@ function pillar(fps, delay) {
 }
 try { out.pillars = [pillar(60, 0.03), pillar(20, 0.1), pillar(8, 0.06), pillar(60, 0.2)]; } catch (e) { out.pillarError = String(e.stack || e); }
 
+// ---- the player on stone (feet at y 60), holding what `slots` hold; a stand-in server lays whatever is asked for in air
+function standing(slots) {
+  NOW = 300;
+  const w = stoneWorld();
+  const keys = { jump: ['Space', ''], use: ['Mouse2', 'KeyF'], interact: ['KeyE', 'Mouse2'], attack: ['Mouse0', ''], crouch: ['KeyC', ''] };
+  const input = { keys, down: new Set(), pressed: new Set(), locked: true,
+    isDown(a) { const k = keys[a]; return !!k && k.some((c) => c && this.down.has(c)); },
+    wasPressed(a) { const k = keys[a]; return !!k && k.some((c) => c && this.pressed.has(c)); },
+    consumeMouse: () => [0, 0], consumeWheel: () => 0 };
+  const sent = [];
+  const game = { world: w, reg, input, scene: new THREE.Scene(), settings: { controls: {}, gameplay: {} }, hud: {}, admin: { active: false },
+    ui: { isOpen: () => false, breakProgress() {}, notify() {} }, entities: { pick: () => null, map: new Map() }, audio: null, selectHotbar() {},
+    inv: { slots, hotbar: 0 },
+    link: { send(m) {
+      sent.push(m);
+      const held = slots[game.inv.hotbar], b = held && reg.items[held.k] && reg.items[held.k].block;
+      if (m.t === 'place' && b && w.get(m.x, m.y, m.z) === 0) w.set(m.x, m.y, m.z, b, 0);
+    } } };
+  const p = new Player(game);
+  p.init(new THREE.PerspectiveCamera(70, 1, 0.05, 100));
+  p.ready = true;
+  p.setPos([8.5, 60, 8.5]);
+  p.pitch = -1.55;
+  return { p, w, game, input, sent };
+}
+try {
+  // a block waiting for your feet to clear its cell, and the hand changes meanwhile (bread now): it is dropped - the
+  // bread is not "placed" - and with the block still in hand it goes down
+  const down = { x: 8, y: 59, z: 8, face: 1, point: [8.5, 60, 8.5] };
+  const a = standing([{ k: 'b:cobblestone', n: 9 }, { k: 'bread', n: 3 }]);
+  a.p._requestPlace(down, reg.items['b:cobblestone']);
+  const waited = !!a.p.placeQ;
+  a.game.inv.hotbar = 1;
+  a.p.pos[1] = 61.3;                                // (up in a jump: the cell is clear)
+  a.p._flushPlace(0.05);
+  const b = standing([{ k: 'b:cobblestone', n: 9 }, { k: 'bread', n: 3 }]);
+  b.p._requestPlace(down, reg.items['b:cobblestone']);
+  b.p.pos[1] = 61.3;
+  b.p._flushPlace(0.05);
+  out.handChanged = { waited, sent: a.sent.filter((m) => m.t === 'place').length, left: !!a.p.placeQ,
+    control: b.sent.filter((m) => m.t === 'place').length };
+  // use held down with a torch, looking at the ground: one torch (it takes no cell to stand in, so it goes in the cell
+  // you stand in at once - and must not be followed by more against it); with a block, the pillar above repeats
+  const c = standing([{ k: 'b:torch', n: 9 }]);
+  for (let f = 0; f < 10; f++) { NOW += 1 / 60; c.p.update(1 / 60); }          // (the crosshair finds the ground first)
+  c.input.down.add('KeyF'); c.input.pressed.add('KeyF');
+  for (let f = 0; f < 90; f++) { NOW += 1 / 60; c.p.update(1 / 60); c.input.pressed.clear(); }
+  out.torchHeld = c.sent.filter((m) => m.t === 'place').length;
+  // (and the same with a block in hand, looking at the side of a wall: it does go on placing)
+  const e = standing([{ k: 'b:cobblestone', n: 9 }]);
+  for (let x = 4; x <= 12; x++) for (let y = 60; y <= 63; y++) for (let z = 12; z <= 13; z++) e.w.set(x, y, z, id.stone, 0);
+  e.p.pitch = -0.2; e.p.yaw = Math.PI;                                          // (facing +z, at the wall 3 blocks off)
+  for (let f = 0; f < 10; f++) { NOW += 1 / 60; e.p.update(1 / 60); }
+  e.input.down.add('KeyF'); e.input.pressed.add('KeyF');
+  for (let f = 0; f < 90; f++) { NOW += 1 / 60; e.p.update(1 / 60); e.input.pressed.clear(); }
+  out.blockHeld = e.sent.filter((m) => m.t === 'place').length;
+  // the way a log and a slab are drawn at once is the way the server lays them (the Python side compares)
+  const d = standing([{ k: 'b:cobblestone', n: 9 }]);
+  out.predicted = [];
+  for (const [i, c_] of PREDICT.entries()) {
+    const x = 2 + i, y = 61, z = 2;
+    d.p._predictPlace({ x, y, z, face: c_[1], hit: [x + 0.5, y + c_[2], z + 0.5], bid: id[c_[0]] });
+    out.predicted.push([d.w.get(x, y, z) === id[c_[0]], d.w.getMeta(x, y, z)]);
+  }
+} catch (e) { out.playerError = String(e.stack || e); }
+
 // ---- entities: things leaving the snapshot leave the scene, whatever happens while freeing their models
 // (snapshots arrive through the link, whose emitter catches and logs a handler's exception - as here)
 try {
@@ -208,7 +279,8 @@ console.log(JSON.stringify(out));
 """
 
 
-def node_check():
+def node_check(laid=None):
+    """laid: the server's metas for the PREDICT cases (None: not compared)."""
     node = shutil.which("node")
     if not node:
         print("     (Node.js not installed: the browser checks are skipped)")
@@ -219,7 +291,8 @@ def node_check():
     tmp = tempfile.mkdtemp(prefix="placement_js_")
     try:
         three = os.path.join(ROOT, "web", "lib", "three.module.min.js").replace("\\", "/")
-        for name in ("shapes", "physics", "util", "world", "net", "cloudfield", "player", "entities"):
+        # every client module (only those the run imports are loaded; models.js is the stub below)
+        for name in sorted(f[:-3] for f in os.listdir(os.path.join(ROOT, "web", "js")) if f.endswith(".js")):
             with open(os.path.join(ROOT, "web", "js", name + ".js"), "r", encoding="utf-8") as f:
                 txt = re.sub(r"from '\./([a-z_]+)\.js'", r"from './\1.mjs'", f.read())
             with open(os.path.join(tmp, name + ".mjs"), "w", encoding="utf-8") as f:
@@ -227,8 +300,10 @@ def node_check():
         with open(os.path.join(tmp, "models.mjs"), "w", encoding="utf-8") as f:
             f.write(MODELS_STUB.replace("from 'three'", "from 'file://%s'" % three))
         with open(os.path.join(tmp, "run.mjs"), "w", encoding="utf-8") as f:
-            f.write(CLIENT_JS.replace("import('three')", "import('file://%s')" % three))
-        items = {k: {"block": I.get(k).get("block"), "name": I.get(k)["name"], "sprite": {"t": "block"}} for k in ("b:cobblestone", "b:dirt")}
+            f.write(CLIENT_JS.replace("import('three')", "import('file://%s')" % three)
+                    .replace("const out = {};", "const out = {};\nconst PREDICT = %s;" % json.dumps(PREDICT)))
+        items = {k: {"block": I.get(k).get("block"), "name": I.get(k)["name"], "sprite": {"t": "block"}}
+                 for k in ("b:cobblestone", "b:dirt", "b:torch", "bread")}
         with open(os.path.join(tmp, "reg.json"), "w", encoding="utf-8") as f:
             json.dump({"blocks": B.client_registry(), "items": items}, f)
         r = subprocess.run([node, os.path.join(tmp, "run.mjs"), os.path.join(tmp, "reg.json")], capture_output=True, text=True, timeout=180, cwd=tmp)
@@ -245,6 +320,20 @@ def node_check():
             check(pl["column"] >= 8 and abs(pl["rose"] - pl["column"]) < 0.01 and pl["onTop"],
                   "holding jump and use while looking down builds a pillar and stands on it (%d fps, server %d ms late): "
                   "%d blocks high, risen %.2f, %d placed, %d refused" % (pl["fps"], pl["delay"] * 1000, pl["column"], pl["rose"], pl["placed"], pl["refused"]))
+        if res.get("playerError"):
+            check(False, "the player's placing ran in Node (%s)" % res["playerError"][:600])
+        else:
+            hc = res["handChanged"]
+            check(hc["waited"] and hc["sent"] == 0 and not hc["left"] and hc["control"] == 1,
+                  "a block waiting for your feet to clear its cell is dropped if the hand changed meanwhile (%d sent; with the "
+                  "block still in hand: %d)" % (hc["sent"], hc["control"]))
+            check(res["torchHeld"] == 1 and res["blockHeld"] >= 2,
+                  "use held down with a torch puts one torch, not more against it (%d); with a block it goes on placing (%d)"
+                  % (res["torchHeld"], res["blockHeld"]))
+            pred = res["predicted"]
+            check(all(ok for ok, _ in pred) and (laid is None or [m for _, m in pred] == laid),
+                  "a log and a slab are drawn at once the way the server lays them (browser %s, server %s)"
+                  % ([m for _, m in pred], laid))
         if "drawnBefore" not in res:
             return
         check(res["drawnBefore"] == 4, "four dropped items are drawn (%d)" % res["drawnBefore"])
@@ -508,8 +597,25 @@ def main():
         ws.out.clear()
         s._handle(conn, {"t": "chat", "text": "/tp 1 nan 3"})
         check(all(math.isfinite(v) for v in p.pos), "/tp with nan is ignored")
+        # ---- how the server lays a log and a slab (compared with what the browser draws at once, in node_check)
+        laid = []
+        cell = (cxp + 2, Y, czp + 2)
+        stand(cxp + 0.5, Y, czp + 0.5)
+        for name, face, dy in PREDICT:
+            w.set(*cell, air, 0, None)
+            hold("b:" + name, 10)
+            place(*cell, face=face, hit=[cell[0] + 0.5, cell[1] + dy, cell[2] + 0.5], pos=list(p.pos))
+            laid.append(w.get_meta(*cell) if w.get(*cell) == B.bid(name) else None)
+        w.set(*cell, air, 0, None)
+        # ---- a place request that arrives with something else in hand (it waited for your feet; meanwhile bread):
+        # nothing is placed, the bread is not eaten, the browser is told what is there
+        bread = hold("bread", 3)
+        p.body.hunger = 0.7                       # (hungry: bread in hand would be eaten if it were used)
+        got = place(*cell, pos=list(p.pos))
+        check(got == air and bread["n"] == 3 and p.inv.slots[p.hotbar] is bread and resynced(*cell),
+              "a place request with bread in hand places nothing, the bread is not eaten, and the browser hears what is there")
         app.unload()
-        node_check()
+        node_check(laid)
     finally:
         shutil.rmtree(data, ignore_errors=True)
     print("\n%d failure(s)  (%.0f s)" % (len(FAILS), time.time() - t0))

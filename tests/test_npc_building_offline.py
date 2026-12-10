@@ -87,6 +87,12 @@ class DictWorld:
         self.t[(x, y, z)] = data
         return True
 
+    def update_tile(self, x, y, z, data):
+        """(as World.update_tile: a tile the browsers show, such as a sign's words - here only stored and counted)"""
+        self.t[(x, y, z)] = data
+        self.updates = getattr(self, "updates", 0) + 1
+        return True
+
 
 class Mgr(NP.NPCManager):
     """The real NPC manager's methods, with only the state they read."""
@@ -98,6 +104,7 @@ class Mgr(NP.NPCManager):
         self.swarm = types.SimpleNamespace(deposit=lambda *a, **k: None)
         self.path_left = NP.PATH_BUDGET
         self.words = []
+        self.by_town, self.index = {}, {}             # (nobody of the town in the background unless a test puts them there)
 
     def hear_noise(self, *a, **k):
         pass
@@ -333,6 +340,37 @@ def t_never_stranded():
     path = nav.find_path(w2, (3, 8, 0), (-3, 1, 0), max_nodes=6000)
     check(path is not None and any(p[:3] == (1, 4, 0) for p in path), "... and off a roof down a ladder beside it")
 
+    # a ladder is got on and off from its open side or along it, never across its back (the panel is in the way): the
+    # real Mover takes the path all the way down, whichever way the ladder is turned - with its back to the roof there
+    # is no way (top: one rung above the roof, or topping out level with it, which is walked onto as ground)
+    went = {}
+    for top in (7, 8):
+        for meta in range(4):
+            w3 = DictWorld()
+            for x in range(2, 6):
+                for z in range(-2, 3):
+                    for y in range(1, 8):
+                        w3.b[(x, y, z)] = ST
+            for y in range(1, top + 1):
+                w3.b[(1, y, 0)] = B.bid("ladder")
+                w3.m[(1, y, 0)] = meta
+            path = nav.find_path(w3, (3, 8, 0), (-3, 1, 0), max_nodes=6000)
+            if path is None:
+                went[(top, meta)] = "no way"
+                continue
+            e = Npc("fen", (3.5, 8.0, 0.5))
+            m = nav.Mover(path, 1.9)
+            r = "moving"
+            for _ in range(1600):
+                r = m.step(e, w3, DT)
+                if r != "moving":
+                    break
+            went[(top, meta)] = r
+    check(all(went[(7, meta)] == "arrived" for meta in range(4)) and all(went[(8, meta)] == "arrived" for meta in (0, 1, 2))
+          and went[(8, 3)] == "no way",
+          "... a ladder got on and off only from its open side or along it - never across its back - and the Mover gets "
+          "down every one (%s)" % (sorted(went.items()),))
+
     # a finished site: the scaffolding waits for whoever is up there
     def finished(culture="hearth"):
         s, reg, mgr = make_site(world=DictWorld(top=GY))
@@ -385,6 +423,39 @@ def t_never_stranded():
     down = all(abs(p.pos[1] - (GY + 1.0)) < 0.05 and (int(p.pos[0]), int(p.pos[2])) not in foot and not p.clinging for p in (n, m2))
     check(early > 0 and down and up_cols(s) == 0, "... after a while whoever is still up there - roof or column - is set down beside "
           "it, then it comes down (%s, %s)" % ([round(v, 1) for v in n.pos], [round(v, 1) for v in m2.pos]))
+
+    # a chunk arriving never takes down scaffolding still waiting for someone to climb down (only a site cleared to
+    # come down - nobody up there any more - is taken down in chunks loaded later)
+    s, reg, mgr, proj, roof = finished()
+    n = Npc("dag", (roof[0] + 0.5, roof[1] + 1.0, roof[2] + 0.5))
+    mgr.active[n.id] = n
+    st = reg.state["t1"]
+    reg._clear_site("t1", proj)
+    chunk = types.SimpleNamespace(cx=9 >> 4, cz=14 >> 4)
+    reg._apply_later(chunk)
+    kept = up_cols(s)
+    n.pos = [8.5, GY + 1.0, 14.5]
+    reg._clearings("t1", st)
+    check(kept > 0 and up_cols(s) == 0 and not st.get("clearing"),
+          "a chunk arriving (a reload) leaves the scaffolding of someone still up there; it comes down once they climbed down (%d)"
+          % kept)
+
+    # people gone to the background while up there (their town's crew) are set down beside it at once, by their saved
+    # spot, and it comes down: nobody comes back into the world in mid air
+    s, reg, mgr, proj, roof = finished()
+    sm = {"alive": True, "pos_valid": True, "pos": [roof[0] + 0.5, roof[1] + 1.0, roof[2] + 0.5]}
+    sm2 = {"alive": True, "pos_valid": True, "pos": [9.5, GY + 5.0, 14.5]}       # part-way up the column
+    far = {"alive": True, "pos_valid": True, "pos": [30.5, GY + 1.0, 30.5]}      # at home, nowhere near it
+    mgr.index.update({"hal": sm, "ivo": sm2, "jon": far})
+    mgr.by_town["t1"] = ["hal", "ivo", "jon"]
+    st = reg.state["t1"]
+    reg._clear_site("t1", proj)
+    _, foot = reg.project_cells("t1", proj)
+    set_down = all(abs(m_["pos"][1] - (GY + 1.0)) < 0.05 and (int(m_["pos"][0]), int(m_["pos"][2])) not in foot
+                   for m_ in (sm, sm2))
+    check(set_down and far["pos"] == [30.5, GY + 1.0, 30.5] and up_cols(s) == 0 and not st.get("clearing"),
+          "people in the background up on the roof or the column are set down beside it at once, and it comes down (%s, %s)"
+          % (sm["pos"], sm2["pos"]))
 
     s, reg, mgr, proj, roof = finished()
     s.player.pos = [9.5, GY + 6.0, 14.5]              # the player up the column
@@ -517,6 +588,18 @@ def t_materials():
     p2 = {"subst": {str(PL): CO}}
     TownRegistry._record_subst(p2, CO, PL)
     check(p2["subst"] == {str(CO): PL}, "a new choice that would run round in a circle undoes the older one (%s)" % p2["subst"])
+    # ... but what was laid under the older choice still counts as built: stone bricks short, planks laid in their place;
+    # then planks short and stone bricks back - the planks already laid stay theirs, not dug through, not swapped back
+    s, reg, mgr = make_site()
+    proj = addition(reg, [(1, 1, 1, SB, 0), (2, 1, 1, SB, 0)])
+    TownRegistry._record_subst(proj, SB, PL)
+    s.world.set(1, 1, 1, PL)                          # laid while planks stood in for the stone bricks
+    TownRegistry._record_subst(proj, PL, SB)          # (the circle: the older choice is undone)
+    passable = reg.dig_through("t1", proj)
+    check(str(SB) not in proj["subst"] and PL in TownRegistry._accepted(SB, proj) and reg.satisfied("t1", proj, 0)
+          and not passable((1, 1, 1)) and reg._as_designed(proj, SB, 0, PL, 0),
+          "... and what was laid under the undone choice still counts as built (subst %s, was %s)"
+          % (proj["subst"], proj.get("subst_was")))
 
     # the lookups agree: a cell holding the design block or any of its substitutes is as designed, theirs, the same block
     s, reg, mgr = make_site()

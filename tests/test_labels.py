@@ -156,8 +156,10 @@ def main():
     check(not wrong, "glass of every kind, window frames, iron bars, ice, water, grates, torches and plants do not (%s)" % (wrong or "all clear"))
     check(res["slab_under"] is True and res["slab_in_line"] is False, "a half slab under the line does not hide the face, one in the line does (%s / %s)"
           % (res["slab_under"], res["slab_in_line"]))
-    check(res["door_closed"] is False and res["door_iron_closed"] is False and res["door_open"] is True,
-          "a closed door hides the face, an open one does not (wood %s, iron %s, open %s)" % (res["door_closed"], res["door_iron_closed"], res["door_open"]))
+    check(res["door_iron_closed"] is False and res["door_open"] is True and res["door_closed"] is True,
+          "a closed door with no window hides the face, an open one does not, and a closed wooden door shows it through the "
+          "window in its upper half, where faces are (iron %s, open %s, wood %s)" % (res["door_iron_closed"], res["door_open"],
+                                                                                    res["door_closed"]))
     check(res["door_glass_closed"] is True, "the window of a closed glass door shows the face (%s)" % res["door_glass_closed"])
     check(res["door_wood_window"] is True and res["door_wood_panel"] is False,
           "a wooden door's window shows a face, its panel below the window hides it (%s / %s)" % (res["door_wood_window"], res["door_wood_panel"]))
