@@ -67,7 +67,10 @@ async function main() {
   // --fps caps the game's frame rate (Settings > Graphics frame limit, kept in the data folder's settings)
   if (args.fps) await api('settings', { graphics: { max_fps: +args.fps } });
   const info = await api('worldmap.json');
-  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  // (--disable-gpu-watchdog: on a busy machine software rendering can take longer than the GPU watchdog allows, and the
+  // page would crash with "Target crashed" before the first picture)
+  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
+    '--disable-gpu-watchdog'] });
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: +(args.scale || 1) });
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
