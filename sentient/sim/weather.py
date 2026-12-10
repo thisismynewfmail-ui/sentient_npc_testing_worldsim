@@ -17,15 +17,21 @@ wet the ground is, and how long it has been freezing (frost, which turns still w
 the loaded chunks from that depth, column by column, by a fixed threshold per column (smooth patches of 8 blocks
 with a little jitter): as the depth grows more columns pass their threshold, so the cover spreads evenly over
 the land and then deepens; as it shrinks the snow goes the same way.  Snow lies only on the topmost block of a
-column (where the sky reaches: never inside a building), as a thin layer on leaves, never in hot lands, and
-deeper in cold ones and up high.  The browser draws the same cover with the same thresholds (world.js
-snowThreshold), so the white on the ground and the snow blocks go together.  Everything is saved in
-weather.json and restored exactly.
+column (where the sky reaches: never inside a building - snow a roof is built over goes), as a thin layer on
+leaves, never in hot lands, and deeper in cold ones and up high.  The browser draws the same cover with the same
+thresholds (world.js snowThreshold), so the white on the ground and the snow blocks go together.  Everything is
+saved in weather.json and restored exactly.
+
+The snow and ice in the world follow from those fields, so they are not what keeps a chunk on disk: the weather's
+edits do not mark a chunk touched (world.UNTRACKED), and a chunk is laid with its snow as it is generated or read
+back (prepare_chunk, before anyone sees it) - a chunk saved for other reasons keeps its snow, ice and buried plants
+in its file as well.  The weather never wakes the water (interact.py), and still water never freezes round a body.
 """
 import math
 import os
 import random
 import time
+from array import array
 from collections import deque
 
 from ..core.rng import hash64, clamp
@@ -33,9 +39,11 @@ from ..persist import writer
 from ..world import blocks as B
 from ..world.chunk import H
 from ..world.worldmap import BIOMES, SEA
+from .world import untracked
 
 CELL = 128
 SNOW = B.bid("snow_layer")
+_SNOW_BYTES = array("H", [SNOW]).tobytes()      # a snow layer's id as it lies in a chunk's ids (Weather._orphans)
 ICE = B.bid("ice")
 WATER = B.bid("water")
 STONE = B.bid("stone")
@@ -95,6 +103,7 @@ SYNC_BUDGET = 0.003      # seconds of game-thread time per tick for laying and m
 SYNC_EDITS = 260         # block changes per tick (soft: a chunk is always finished)
 SYNC_EVERY = (60, 140, 300)    # a chunk is brought up to date at most every this many ticks: within 2 chunks of the
                                # player, within 5, farther (each update re-meshes the chunk in the browser)
+UNDER_ICE = 12           # someone who breathes air this far under a surface of still water keeps it open over them
 
 
 # -- the per-column snow threshold: the same integer hash and value noise run in the browser (world.js), so the
@@ -225,10 +234,21 @@ class Weather:
         self._pcc = (0, 0)
         self._synced = {}             # chunk key -> (signature, when)
         self._thr = {}                # chunk key -> (snow thresholds, ice thresholds) per column
+        self._prepared = {}           # chunk key -> signature it was laid at as it arrived (None: water left to freeze)
+        self._covered = set()         # columns (x, z) something that keeps the sky off went up in: snow under it goes
         self.stats = {"edits": 0, "chunks": 0, "ms": 0.0}
         self._spawn_initial()
         self.update(0.0)
         self._spin_up()
+        # snow laid on chunks as they arrive (before anyone sees them), a fresh look at those that arrive, and at the
+        # columns a roof goes up over
+        w = session.world
+        if hasattr(w, "prepare"):
+            w.prepare.append(self.prepare_chunk)
+        w.listeners.append(self._on_block)
+        hooks = getattr(session, "chunk_hooks", None)
+        if hooks is not None:
+            hooks.append(self._on_chunk)
 
     # ------------------------------------------------------------------
     def _spawn_initial(self):
@@ -586,17 +606,29 @@ class Weather:
         t = self._thr[key] = (out[0], out[1])
         return t
 
-    def _signature(self, cx, cz):
+    def _signature(self, cx, cz, snow_f=None, frost_f=None):
         x, z = cx * 16 + 8, cz * 16 + 8
-        return (int(self._field(self.snow, x, z) * 25), int(self._field(self.frost, x, z) * 12))
+        return (int(self._field(self.snow if snow_f is None else snow_f, x, z) * 25),
+                int(self._field(self.frost if frost_f is None else frost_f, x, z) * 12))
 
     def _lay_snow(self):
         """Bring the snow and ice of the loaded chunks in line with the regional depth, nearest chunks first, a few
-        milliseconds per tick (a chunk whose depth has not changed since it was last brought up to date is skipped)."""
+        milliseconds per tick (a chunk whose depth has not changed since it was last brought up to date is skipped).
+        Columns a roof went up over since the last tick are seen to first: the snow under it goes."""
         s = self.s
         w = s.world
         t0 = time.perf_counter()
         tick = s.tick_n
+        edits = 0
+        if self._covered:
+            cols, self._covered = self._covered, set()
+            by_chunk = {}
+            for (x, z) in cols:
+                by_chunk.setdefault((x >> 4, z >> 4), set()).add(((x & 15) << 4) | (z & 15))
+            for key, only in by_chunk.items():
+                c = w.chunks.get(key)
+                if c is not None:
+                    edits += self._sync(c, True, only=only)[0]
         if tick - self._queue_t >= 20:
             px, pz = s.player.pos[0], s.player.pos[2]
             pcx, pcz = int(math.floor(px)) >> 4, int(math.floor(pz)) >> 4
@@ -608,11 +640,16 @@ class Weather:
             self._pcc = (pcx, pcz)
             if len(self._thr) > 3000 or len(self._synced) > 3000:
                 loaded = set(keys)
-                self._thr = {k: v for k, v in self._thr.items() if k in loaded}
+                thr = self._thr
+                # (prepare_chunk may be adding to it from another thread meanwhile: walk a list of our own)
+                self._thr = {k: thr[k] for k in keys if k in thr}
                 self._synced = {k: v for k, v in self._synced.items() if k in loaded}
+            if len(self._prepared) > 4096:
+                self._prepared = {}               # (chunks prepared and never handed to the game: dropped, not lost)
         if not self._queue:
+            if edits:
+                self.stats["edits"] += edits
             return
-        edits = 0
         done = 0
         pcx, pcz = self._pcc
         while self._queue and edits < SYNC_EDITS and time.perf_counter() - t0 < SYNC_BUDGET:
@@ -628,13 +665,44 @@ class Weather:
                 far = max(abs(key[0] - pcx), abs(key[1] - pcz))
                 if tick - prev[1] < SYNC_EVERY[0 if far <= 2 else (1 if far <= 5 else 2)]:
                     continue
-            edits += self.sync_chunk(c)
-            self._synced[key] = (sig, tick)
+            n, deferred = self._sync(c, True)
+            edits += n
+            # water left open round a swimmer: looked at again after the usual pause (a signature never matches None)
+            self._synced[key] = (None if deferred else sig, tick)
             done += 1
-        if done:
+        if done or edits:
             self.stats["edits"] += edits
             self.stats["chunks"] += done
         self.stats["ms"] = round(self.stats["ms"] * 0.95 + (time.perf_counter() - t0) * 1000 * 0.05, 3)
+
+    def _on_chunk(self, c):
+        """A chunk arrived (game thread, chunk_hooks).  One laid with its snow as it came (prepare_chunk) and that nothing
+        can have changed since is up to date at the signature it was laid at; any other - one read from disk, which
+        may still get a town's building work replayed into it, or one whose water is still to freeze - is brought up
+        to date as soon as the sync reaches it."""
+        key = (c.cx, c.cz)
+        sig = self._prepared.pop(key, None)
+        if sig is not None and not c.touched:
+            self._synced[key] = (sig, self.s.tick_n)
+        else:
+            self._synced.pop(key, None)
+
+    def _on_block(self, x, y, z, bid, meta, cause):
+        """A block changed (World listener).  Something that keeps the sky off went up - a roof, the floor of a storey, a
+        player's block on the snow: the snow under it goes at the next tick (_lay_snow)."""
+        if bid and ROOF[bid] and not untracked(cause):
+            self._covered.add((x, z))
+
+    def prepare_chunk(self, c):
+        """A chunk just generated or read from disk, before anyone can see it (World.prepare - on whatever thread
+        delivers it): its snow is laid as the saved fields say, straight into the chunk.  The weather's edits do not
+        keep a chunk on disk, so one that was only snowed on is generated afresh when it comes back - and comes back
+        with exactly the snow (and the plants under it) and ice it had, without a flurry of edits.  Water someone is
+        swimming in is left to freeze on the game thread once they have gone."""
+        snow_f, frost_f = self.snow, self.frost
+        sig = self._signature(c.cx, c.cz, snow_f, frost_f)
+        deferred = self._sync(c, False, snow_f, frost_f)[1]
+        self._prepared[(c.cx, c.cz)] = None if deferred else sig
 
     def target_meta(self, x, z, y, biome, kind=1):
         """The snow meta column (x, z) should carry on top of its supporting block at height y (kind 1: flat ground or
@@ -665,12 +733,23 @@ class Weather:
         return -1
 
     def sync_chunk(self, c):
-        """Lay, deepen, thin or melt the snow (and freeze or thaw still water) in one chunk to match the regional
-        depth.  Returns the number of blocks changed."""
+        """Lay, deepen, thin or melt the snow (and freeze or thaw still water) in one loaded chunk to match the regional
+        depth, through World.set (the browsers hear of every change; it does not make the chunk touched).  Returns the
+        number of blocks changed."""
+        return self._sync(c, True)[0]
+
+    def _sync(self, c, live, snow_f=None, frost_f=None, only=None):
+        """sync_chunk's work.  live: a loaded chunk, through World.set; else (prepare_chunk) straight into a chunk nobody
+        can see yet - the same blocks and tiles.  only: just these columns (index (lx << 4) | lz), and only the snow lying
+        below their tops (a roof went up over them).  Returns (blocks changed, whether still water was left unfrozen
+        for now because someone is swimming in it)."""
         w = self.s.world
         cx, cz = c.cx, c.cz
         x0, z0 = cx * 16, cz * 16
-        snow_f, frost_f = self.snow, self.frost
+        if snow_f is None:
+            snow_f = self.snow
+        if frost_f is None:
+            frost_f = self.frost
         d00, d10 = self._field(snow_f, x0 + 0.5, z0 + 0.5), self._field(snow_f, x0 + 15.5, z0 + 0.5)
         d01, d11 = self._field(snow_f, x0 + 0.5, z0 + 15.5), self._field(snow_f, x0 + 15.5, z0 + 15.5)
         f00, f10 = self._field(frost_f, x0 + 0.5, z0 + 0.5), self._field(frost_f, x0 + 15.5, z0 + 0.5)
@@ -682,7 +761,49 @@ class Weather:
         pa = PERM_ALWAYS.get(gen, PERM_ALWAYS[2])
         hy, hnames, hm_meta = PERM_HIGH.get(gen, PERM_HIGH[2])
         cause = ("weather", None)
-        edits = 0
+
+        # one block changed, the same way in both modes: tile None keeps what is there, except that the snow's 'buried'
+        # tile goes when the snow does (World.set does that for a loaded chunk)
+        if live:
+            def put(lx, y, lz, bid, m, tile=None):
+                w.set(x0 + lx, y, z0 + lz, bid, m, cause, tile=tile)
+        else:
+            def put(lx, y, lz, bid, m, tile=None):
+                i = ((lx << 4) | lz) * H + y
+                old = ids[i]
+                c.set(lx, y, lz, bid, m)
+                if tile is not None:
+                    c.set_tile(lx, y, lz, tile)
+                elif old == SNOW and bid != SNOW:
+                    tiles.pop(i, None)
+
+        def want(col, lx, lz, sup_y):
+            """The snow meta column col should carry on a support at height sup_y (-1: none) - before the thin layer on
+            leaves.  (The main loop below has the same sum inline.)"""
+            biome = bio[col] if bio is not None else 4
+            ax, az = lx / 15.0, lz / 15.0
+            m = -1
+            f = SNOW_F[biome]
+            if f > 0.0:
+                depth = (d00 * (1 - ax) + d10 * ax) * (1 - az) + (d01 * (1 - ax) + d11 * ax) * az
+                d = depth * f * altitude_factor(sup_y)
+                t = thr_s[col]
+                if d >= t:
+                    m = min(SNOW_MAX[biome], 1 + int(d - t))
+            if biome < len(BIOMES):
+                name = BIOMES[biome]
+                pm = pa.get(name, -1)
+                if pm < 0 and name in hnames and sup_y > hy:
+                    pm = hm_meta
+                if pm > m:
+                    m = pm
+            return m
+
+        edits = self._orphans(c, put, want, only)
+        if only is not None:
+            return edits, False
+        deferred = False
+        bodies = None
         for lx in range(16):
             ax = lx / 15.0
             for lz in range(16):
@@ -719,12 +840,30 @@ class Weather:
                 if kind in (3, 4) and sup_y == y:
                     fr = ((f00 * (1 - ax) + f10 * ax) * (1 - az) + (f01 * (1 - ax) + f11 * ax) * az) * ICE_F[biome]
                     ti = thr_i[col]
-                    if kind == 3 and top == WATER and (meta[base + y] & 15) == 0 and fr >= ti:
-                        w.set(x, y, z, ICE, WEATHER_ICE, cause)
+                    # (a chunk coming back has no memory of which water froze: between thawing and freezing - frost
+                    # within 0.1 under the threshold - it comes back frozen, rather than open under someone's feet)
+                    if kind == 3 and top == WATER and (meta[base + y] & 15) == 0 and fr >= (ti if live else ti - 0.1):
+                        # never round a body: not into the water someone (or a fish) is in, nor over the head of
+                        # anyone who breathes air swimming under it - it freezes once they have gone
+                        if bodies is None:
+                            bodies = self._bodies(x0, z0)
+                        if bodies and self._in_the_way(bodies, x, y, z):
+                            deferred = True
+                            continue
+                        put(lx, y, lz, ICE, WEATHER_ICE)
                         edits += 1
                     elif kind == 4 and fr < ti - 0.1:
-                        w.set(x, y, z, WATER, 0, cause)
+                        put(lx, y, lz, WATER, 0)
                         edits += 1
+                    elif kind == 3 and fr < ti - 0.1:
+                        # the weather's ice that water has since run over (in worlds from before the weather stopped
+                        # waking the water, or poured from a bucket): it thaws all the same
+                        yy = y - 1
+                        while yy > 1 and ids[base + yy] == WATER and (meta[base + yy] & 15):
+                            yy -= 1
+                        if ids[base + yy] == ICE and meta[base + yy] == WEATHER_ICE:
+                            put(lx, yy, lz, WATER, 0)
+                            edits += 1
                     continue
                 if kind not in (1, 2):
                     if cur < 0:
@@ -752,11 +891,11 @@ class Weather:
                     continue
                 if m >= 0:
                     if cur >= 0:
-                        w.set(x, sy, z, SNOW, m, cause)                     # deeper or thinner
+                        put(lx, sy, lz, SNOW, m)                            # deeper or thinner
                         edits += 1
                     elif sy == y + 1:
                         if sy < H - 1 and ids[base + sy] == 0:
-                            w.set(x, sy, z, SNOW, m, cause)                 # first snow on bare ground, a roof, leaves
+                            put(lx, sy, lz, SNOW, m)                        # first snow on bare ground, a roof, leaves
                             edits += 1
                     else:
                         # wild plants and litter go under the snow; they come back when it melts
@@ -766,26 +905,116 @@ class Weather:
                         if under:
                             tile["t"] = under
                         for yy in range(y, sy, -1):
-                            w.set(x, yy, z, 0, 0, cause)
+                            put(lx, yy, lz, 0, 0)
                             edits += 1
-                        w.set(x, sy, z, SNOW, m, cause, tile=tile)
+                        put(lx, sy, lz, SNOW, m, tile)
                         edits += 1
                 elif cur >= 0:
                     # melted away: give back what lay under it
-                    if buried and buried.get("b"):
-                        stack = buried["b"]
-                        under = buried.get("t")
-                        tiles.pop(base + sy, None)
-                        w.set(x, sy, z, stack[0][0], stack[0][1], cause, tile=under)
-                        edits += 1
-                        for k, (bid, bm) in enumerate(stack[1:], 1):
-                            if sy + k < H and ids[base + sy + k] == 0:
-                                w.set(x, sy + k, z, bid, bm, cause)
-                                edits += 1
-                    else:
-                        w.set(x, sy, z, 0, 0, cause)
-                        edits += 1
+                    edits += self._melt(c, put, lx, sy, lz, buried)
+        return edits, deferred
+
+    @staticmethod
+    def _melt(c, put, lx, y, lz, buried):
+        """Snow at (lx, y, lz) melts: what it had buried comes back, the flower with its own tile (and genes).  Returns
+        the blocks changed."""
+        if buried and buried.get("b"):
+            stack = buried["b"]
+            put(lx, y, lz, stack[0][0], stack[0][1], buried.get("t"))
+            n = 1
+            base = ((lx << 4) | lz) * H
+            for k, (bid, bm) in enumerate(stack[1:], 1):
+                if y + k < H and c.ids[base + y + k] == 0:
+                    put(lx, y + k, lz, bid, bm)
+                    n += 1
+            return n
+        put(lx, y, lz, 0, 0)
+        return 1
+
+    def _orphans(self, c, put, want, only=None):
+        """Snow lying below the top of its column - a roof, a storey or a block set over it, a building's work replayed
+        into the chunk, a tree grown over it: under anything that keeps the sky off it melts at once (snow never lies
+        inside a building), under anything else (leaves, a fence) once the snow here has gone.  only: the columns to look
+        at (else every column with such snow - a quick count first: usually there is none).  Returns blocks changed."""
+        ids, hm, tiles = c.ids, c.heightmap, c.tiles
+        found = []
+        if only is None:
+            # (searched for as bytes - much quicker than the array's own count; no block id is near 0x1200, so the
+            # pattern can't match across two ids)
+            raw = ids.tobytes()
+            n = raw.count(_SNOW_BYTES)
+            if not n:
+                return 0
+            tops = 0
+            for col in range(256):
+                y = hm[col]
+                if y != 255 and ids[col * H + y] == SNOW:
+                    tops += 1
+            if n <= tops:
+                return 0                                   # every snow layer is the top of its column
+            j = raw.find(_SNOW_BYTES)
+            while j >= 0:
+                col, y = divmod(j >> 1, H)
+                if hm[col] != 255 and y < hm[col]:
+                    found.append((col, y))
+                j = raw.find(_SNOW_BYTES, j + 2)
+        else:
+            for col in only:
+                top = hm[col]
+                if top == 255:
+                    continue
+                base = col * H
+                if SNOW not in ids[base + 1:base + top]:
+                    continue
+                for y in range(top - 1, 0, -1):
+                    if ids[base + y] == SNOW:
+                        found.append((col, y))
+        edits = 0
+        for col, y in found:
+            base = col * H
+            lx, lz = col >> 4, col & 15
+            roofed = any(ROOF[b] for b in ids[base + y + 1:base + hm[col] + 1])
+            if not roofed and want(col, lx, lz, y - 1) >= 0:
+                continue                                   # under leaves or a fence, and still snowy here: it stays
+            tl = tiles.get(base + y)
+            edits += self._melt(c, put, lx, y, lz, tl if tl and tl.get("type") == "buried" else None)
         return edits
+
+    def _bodies(self, x0, z0):
+        """Everyone in or next to the chunk at (x0, z0) whom ice could shut in: (x, y, z, half width with a margin,
+        height, breathes air) for the player, the people about and the animals (fish only mind their own cell).  (Also
+        called by prepare_chunk off the game thread: the lists are copied in one go, the positions only read.)"""
+        out = []
+        lo_x, hi_x, lo_z, hi_z = x0 - 2, x0 + 18, z0 - 2, z0 + 18
+        s = self.s
+        p = getattr(s, "player", None)
+        if p is not None:
+            q = p.pos
+            if lo_x <= q[0] <= hi_x and lo_z <= q[2] <= hi_z:
+                out.append((q[0], q[1], q[2], 0.8, 1.8, True))       # (moved by the browser: a wider margin)
+        npcs = getattr(s, "npcs", None)
+        if npcs is not None:
+            for n in list(npcs.active.values()):
+                q = n.pos
+                if getattr(n, "state", None) != "capsule" and lo_x <= q[0] <= hi_x and lo_z <= q[2] <= hi_z:
+                    out.append((q[0], q[1], q[2], 0.5, 1.8, True))
+        cr = getattr(s, "creatures", None)
+        if cr is not None:
+            for a in list(cr.items.values()):
+                q = a.pos
+                if lo_x <= q[0] <= hi_x and lo_z <= q[2] <= hi_z:
+                    fish = a.model == "fish" or a.spec.get("move") == "swim"
+                    out.append((q[0], q[1], q[2], min(a.w, 0.45) + 0.2, max(0.3, min(a.h, 1.9)), not fish))
+        return out
+
+    @staticmethod
+    def _in_the_way(bodies, x, y, z):
+        """Would ice in block (x, y, z) shut anyone in: a body in it, or one who breathes air in the water under it?"""
+        for (bx, by, bz, half, h, air) in bodies:
+            r = 0.5 + half
+            if abs(bx - (x + 0.5)) < r and abs(bz - (z + 0.5)) < r and by < y + 0.95 and by + h > (y - UNDER_ICE if air else y):
+                return True
+        return False
 
     # ------------------------------------------------------------------
     def on_message(self, conn, msg):
@@ -883,6 +1112,7 @@ class Weather:
             except (TypeError, ValueError):
                 pass
         self._synced = {}
+        self._prepared = {}
         self._queue = deque()
         return True
 

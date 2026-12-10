@@ -38,6 +38,7 @@ WATER = B.bid("water")
 FARMLAND = B.bid("farmland")
 SAPLING = B.bid("sapling")
 FLOWER = B.bid("flower")
+SNOW = B.bid("snow_layer")
 GRASS = B.bid("grass")
 DIRT = B.bid("dirt")
 SHAPE = B.SHAPE
@@ -148,7 +149,11 @@ class Interact:
 
     # ================================================================== world block listener (fluids)
     def _on_block_change(self, x, y, z, bid, meta, cause):
-        # queue this cell and its neighbours if water may need to move
+        # queue this cell and its neighbours if water may need to move - never for the weather: still water freezing
+        # over and thawing, snow lying and melting move no water (and woken, the generated falls and river steps, which
+        # are not at rest under these rules, would pour out over the land and the ice)
+        if cause and cause[0] == "weather":
+            return
         world = self.s.world
         cells = [(x, y, z), (x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1), (x, y + 1, z), (x, y - 1, z)]
         if bid == WATER or SHAPE[bid] == "floodgate" or any(world.get(*c) == WATER for c in cells[1:]):
@@ -1315,6 +1320,9 @@ class Interact:
                         g["t"] = now  # no room yet: try again later
             elif kind == "flower":
                 if bid != FLOWER:
+                    tl = w.get_tile(x, y, z) if bid == SNOW else None
+                    if tl and tl.get("type") == "buried" and (tl.get("b") or [[None]])[0][0] == FLOWER:
+                        continue  # under the snow: it comes back where it was when the snow melts (weather.py)
                     dead.append(key)
                     continue
                 if age_h > 18 and self.rng.random() < 0.02 * rate:

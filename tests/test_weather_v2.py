@@ -16,6 +16,17 @@
   * still water freezes over in a long frost and thaws again;
   * the whole weather state (fields, air masses, cyclones, snow, wetness, frost, the random generator, an admin
     override) survives a save and reload exactly; a world saved without weather.json still loads;
+  * the weather's edits leave chunks untouched: a long snowy spell (blizzard, then rain) writes no chunk file for land
+    only the weather changed, and those chunks come back from the generator with exactly the snow, buried plants and
+    ice they had; a town's house finished while its snowed-on lot was away is there on return, and one finished while
+    its chunks lay saved on disk is written into them once (the browsers told);
+  * a flower someone planted keeps its genes and its growth entry under the snow, comes back and breeds again; digging
+    the snow (or the ground under it) away or placing a block into it gives the flower back; through Save & quit too;
+  * still water never freezes round a body (the player treading water, a fish, a person, a diver under the surface,
+    a chunk read back while someone swims in it) and freezes once they have gone;
+  * ice never wakes the water (a pond, the river's falls: nothing flows); the weather's ice that water ran over thaws;
+  * snow a roof is built over goes the next tick (and snow found under one by the sync); snow under a fence post stays
+    while it is snowy; a house the builders raise while the snow lies has none inside;
   * in the browser code (run in Node): biome tints differ, desert ground shows no snow even beside a snowy biome,
     and the ambient particles (steam, smoke, embers, fireflies, falling leaves) all live in the air at once, rise
     and land as they should.
@@ -28,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -396,6 +408,8 @@ def main():
         check(kept == len(snow_blocks), "the snow lying in the world is still there (%d of %d columns)" % (kept, len(snow_blocks)))
         st = s.weather.state(s.player.pos)
         check(st["kind"] == "rain", "an admin override still holds after the reload (%s)" % st["kind"])
+        # ---- the weather review's findings, one by one
+        fixes(app, conn, data)
         # a world saved before the weather kept its state
         app.unload()
         os.remove(os.path.join(data, "saves", "Snow", "weather.json"))
@@ -421,6 +435,575 @@ def main():
         shutil.rmtree(data, ignore_errors=True)
     print("%s in %ds" % ("ALL OK" if not FAILS else "%d FAILED" % len(FAILS), time.time() - t0))
     return 1 if FAILS else 0
+
+
+# ====================================================================================================== the review's findings
+def drain(s):
+    """Run the chunk hooks on the chunks that have arrived, as Session._tick does."""
+    import queue
+    while True:
+        try:
+            ch = s._chunk_q.get_nowait()
+        except queue.Empty:
+            break
+        for fn in s.chunk_hooks:
+            fn(ch)
+
+
+def load_area(s, x, z, r):
+    """Load the chunks within r of (x, z) and let their hooks run; returns their keys."""
+    w = s.world
+    cx, cz = int(x) >> 4, int(z) >> 4
+    keys = [(cx + dx, cz + dz) for dx in range(-r, r + 1) for dz in range(-r, r + 1)]
+    for k in keys:
+        w.request(*k)
+    for k in keys:
+        w.wait_chunk(k[0], k[1], 60)
+    drain(s)
+    return keys
+
+
+def unload_all(s):
+    """The player went far away: every chunk is dropped (those someone changed are saved first)."""
+    from sentient.persist import writer
+    s.world.unload_far([(100000, 100000)], 1)
+    writer.flush()
+
+
+def open_spots(s, want, size, apart, avoid=()):
+    """Open flat grass in the loaded chunks round the player: centres (x, y, z) of size x size patches at one height with
+    nothing on them, in a lowland biome where snow lies as usual (factor 1, none lasting), in no town's building."""
+    from sentient.sim import weather as W
+    from sentient.world import blocks as B
+    w, wx, p, reg = s.world, s.weather, s.player, s.townreg
+    grass = B.bid("grass")
+    h = size // 2
+    px, pz = int(p.pos[0]), int(p.pos[2])
+    out = []
+    taken = list(avoid)
+    for r in range(6, 56):                           # (clear of where the player and their pet stand)
+        for dx in range(-r, r + 1):
+            for dz in (-r, r):
+                for (x, z) in ((px + dx, pz + dz), (px + dz, pz + dx)):
+                    if any(abs(x - q[0]) < apart + h + q[3] and abs(z - q[2]) < apart + h + q[3] for q in taken):
+                        continue
+                    y = w.surface_y(x, z)
+                    c = w.chunks.get((x >> 4, z >> 4))
+                    if y is None or y == 255 or y > 78 or c is None or w.get(x, y, z) != grass:
+                        continue
+                    bio = c.biomes[((x & 15) << 4) | (z & 15)]
+                    if abs(W.SNOW_F[bio] - 1.0) > 0.01 or W.ICE_F[bio] < 1.0 or wx._perm(bio, y) >= 0:
+                        continue
+                    if all(w.surface_y(x + a, z + b) == y and w.get(x + a, y, z + b) == grass and w.get(x + a, y + 1, z + b) == 0
+                           and not reg.building_at(x + a, z + b) for a in range(-h - 1, h + 2) for b in range(-h - 1, h + 2)):
+                        out.append((x, y, z))
+                        taken.append((x, y, z, h))
+                        if len(out) >= want:
+                            return out
+    return out
+
+
+def fixes(app, conn, data):
+    """Each finding of the weather review, checked: the weather's edits leave chunks untouched (no saves for them, snow
+    laid back exactly as a chunk returns, a town's later building in it); a flower someone planted survives the snow
+    (buried, melted, dug out, built over, its ground dug away, a Save & quit); nobody is shut in by ice; ice never
+    wakes the water; snow a roof is built over goes."""
+    from sentient.sim import weather as W
+    from sentient.world import blocks as B
+    from sentient.items import items as I
+    from sentient.ai import nav
+    from sentient.ai import buildmind as BM
+    from sentient.persist import writer
+    from sentient.sim.towns import rotate_xz
+    s = app.session
+    wx, w, p, it, reg = s.weather, s.world, s.player, s.interact, s.townreg
+    n = wx.G * wx.G
+    start = list(p.pos)
+    chunk_dir = os.path.join(data, "saves", "Snow", "chunks")
+
+    def sync_all_now():
+        return sum(wx.sync_chunk(c) for c in list(w.chunks.values()))
+
+    def chunk_files():
+        try:
+            names = os.listdir(chunk_dir)
+        except OSError:
+            return set(), 0
+        return set(names), sum(os.path.getsize(os.path.join(chunk_dir, f)) for f in names)
+
+    wx.override = {"kind": "clear", "until": 1e18}
+    wx.snow, wx.frost = [0.0] * n, [0.0] * n
+    sync_all_now()
+
+    # ---- 1. a long snowy spell in land nobody has touched: no chunk is touched by it, no chunk file is written for it,
+    # and the chunks come back after a reload with exactly the snow, buried plants and ice they had
+    area = None
+    for (ox, oz) in ((0, 200), (200, 0), (0, -200), (-200, 0), (180, 180), (-180, -180), (180, -180), (-180, 180)):
+        ax_, az_ = int(start[0]) + ox, int(start[2]) + oz
+        if not (64 < ax_ < wx.size - 64 and 64 < az_ < wx.size - 64):
+            continue
+        hh, bio, _ = s.wm.column(ax_, az_)
+        if hh > W.SEA + 2 and W.SNOW_F[bio] > 0.5 and not reg.building_at(ax_, az_):
+            area = (ax_, az_)
+            break
+    check(area is not None, "found untouched land away from the start for a long winter (%s)" % (area,))
+    if area:
+        p.pos = [area[0] + 0.5, 120.0, area[1] + 0.5]
+        keys = load_area(s, area[0], area[1], 2)
+        touched0 = {k for k, c in w.chunks.items() if c.touched}
+        fresh = [k for k in keys if k not in touched0]
+        files0, size0 = chunk_files()
+        e0 = wx.stats["edits"]
+        for hour in range(24):
+            wx.override = {"kind": "blizzard" if hour < 12 else "rain", "until": 1e18}
+            wx.update(50.0)                                   # a game hour of weather...
+            for _ in range(40):                               # ...laid as the game loop lays it
+                s.tick_n += 1
+                wx._lay_snow()
+        edits = wx.stats["edits"] - e0
+        touched1 = {k for k, c in w.chunks.items() if c.touched}
+        wx.override = {"kind": "clear", "until": 1e18}
+        wrote = w.save()
+        writer.flush()
+        files1, size1 = chunk_files()
+        mine = {"c.%d.%d.bin" % k for k in fresh}
+        check(edits > 500 and touched1 == touched0 and not (files1 & mine),
+              "a long snowy spell (%d weather edits: a blizzard, then rain) leaves every chunk untouched and writes no chunk "
+              "file for it (%d chunks saved - %d of them only snowed on; chunks/ %d -> %d bytes)"
+              % (edits, wrote, len(files1 & mine), size0, size1))
+        # fixed fields: the live state is exactly what the fields give; then away and back
+        wx.snow, wx.frost = [2.2] * n, [3.0] * n
+        sync_all_now()
+        snap = {}
+        for k in fresh:
+            c = w.chunks[k]
+            snap[k] = (bytes(c.ids.tobytes()), bytes(c.meta), json.dumps({str(i): t for i, t in sorted(c.tiles.items())}, sort_keys=True))
+        laid = sum(1 for k in fresh for col in range(256) if (lambda c: c.heightmap[col] != 255 and c.ids[col * 128 + c.heightmap[col]] in (W.SNOW, W.ICE))(w.chunks[k]))
+        buried = sum(1 for k in fresh for t in w.chunks[k].tiles.values() if t.get("type") == "buried")
+        unload_all(s)
+        keys = load_area(s, area[0], area[1], 2)
+        same = [k for k in fresh if k in w.chunks and (bytes(w.chunks[k].ids.tobytes()), bytes(w.chunks[k].meta),
+                json.dumps({str(i): t for i, t in sorted(w.chunks[k].tiles.items())}, sort_keys=True)) == snap[k]]
+        again = sum(wx.sync_chunk(w.chunks[k]) for k in fresh if k in w.chunks)
+        check(laid > 200 and len(same) == len(fresh) and again == 0 and not any(w.chunks[k].touched for k in fresh),
+              "chunks only the weather changed come back from the generator laid exactly as they were - snow and ice on %d "
+              "columns, %d plants under the snow (%d of %d chunks identical; %d edits to bring them up to date)"
+              % (laid, buried, len(same), len(fresh), again))
+        wx.snow, wx.frost = [0.0] * n, [0.0] * n
+        sync_all_now()
+        p.pos = list(start)
+        load_area(s, start[0], start[2], 3)
+
+    wx.snow, wx.frost = [0.0] * n, [0.0] * n
+    sync_all_now()
+    p.pos = list(start)
+    cells = open_spots(s, 11, 3, 4)
+    check(len(cells) >= 11, "found open grass near the start for the flowers, the pond and the roofs (%d spots)" % len(cells))
+    if len(cells) < 11:
+        return
+    pond_at, roof_at = cells[0], cells[1]
+    flowers = cells[2:]
+
+    # ---- 2. a flower someone planted, under the snow
+    def plant(spot):
+        x, y, z = spot
+        p.pos = [x + 2.5, y + 1.0, z + 0.5]
+        inst = I.make("flower_item", 1, g=None, col=None, hue=12)
+        p.inv.slots[p.hotbar] = inst
+        it.use_item(conn, inst, {"x": x, "y": y, "z": z, "face": 1})
+        return (w.get_tile(x, y + 1, z) or {}).get("genome")
+
+    def bury():
+        wx.snow = [2.0] * n
+        sync_all_now()
+
+    def melt():
+        wx.snow = [0.0] * n
+        sync_all_now()
+
+    def dropped(g, x, y, z):
+        return [e for e in s.entities.items.values() if e.item.get("k") == "flower_item" and e.item.get("g") == g
+                and abs(e.pos[0] - (x + 0.5)) < 2 and abs(e.pos[2] - (z + 0.5)) < 2]
+
+    x, y, z = flowers[0]
+    key = "%d,%d,%d" % (x, y + 1, z)
+    g0 = plant(flowers[0])
+    bury()
+    tl = w.get_tile(x, y + 1, z) or {}
+    for _ in range(3):
+        it._grow_step()
+    check(g0 and w.get(x, y + 1, z) == W.SNOW and tl.get("type") == "buried" and (tl.get("t") or {}).get("genome") == g0
+          and key in it.growth, "a planted flower under the snow keeps its genes in the snow and its place in the garden (growth entry)")
+    melt()
+    back = w.get(x, y + 1, z) == B.bid("flower") and (w.get_tile(x, y + 1, z) or {}).get("genome") == g0
+    s.clock.t += 50 * 100
+    before = {k for k, v in it.growth.items() if v.get("kind") == "flower"}
+    for _ in range(2000):
+        it._grow_step()
+        if {k for k, v in it.growth.items() if v.get("kind") == "flower"} - before:
+            break
+    kids = {k for k, v in it.growth.items() if v.get("kind") == "flower"} - before
+    check(back and key in it.growth and kids, "when the snow melts it is back with its genes and breeds again (%d seedling)" % len(kids))
+
+    x, y, z = flowers[1]
+    g1 = plant(flowers[1])
+    bury()
+    drops = s.break_block(x, y + 1, z, cause=("player", p.id), tool=None, actor_pos=p.pos)
+    check(g1 and any(d.get("k") == "flower_item" and d.get("g") == g1 for d in drops),
+          "digging the snow away gives the flower under it back, genes and all (drops: %s)" % [d.get("k") for d in drops])
+    melt()
+
+    x, y, z = flowers[2]
+    g2 = plant(flowers[2])
+    bury()
+    s.break_block(x, y, z, cause=("player", p.id), tool=None, actor_pos=p.pos)          # the ground under the snow
+    check(g2 and dropped(g2, x, y + 1, z), "digging out the ground under the snow: the snow falls off and the flower with it")
+    melt()
+
+    x, y, z = flowers[3]
+    g3 = plant(flowers[3])
+    bury()
+    p.pos = [x + 3.5, y + 1.0, z + 0.5]
+    ok = s.place_block(x, y + 1, z, B.bid("cobblestone"), {"k": "b:cobblestone", "n": 1}, p.yaw, 1, actor=("player", p.id), actor_pos=p.pos)
+    check(ok and g3 and w.get(x, y + 1, z) == B.bid("cobblestone") and w.get_tile(x, y + 1, z) is None and dropped(g3, x, y + 1, z),
+          "a block placed into the snow over a planted flower knocks the flower out (genes and all) and keeps no trace of it")
+    melt()
+
+    x, y, z = flowers[4]
+    g4 = plant(flowers[4])
+    p.pos = [x + 3.5, y + 1.0, z + 0.5]
+    ok = s.place_block(x, y + 1, z, B.bid("cobblestone"), {"k": "b:cobblestone", "n": 1}, p.yaw, 1, actor=("player", p.id), actor_pos=p.pos)
+    check(ok and g4 and dropped(g4, x, y + 1, z), "so does one placed where a planted flower stands in the open")
+
+    # ---- 3. nobody is shut in by ice
+    px_, py_, pz_ = pond_at
+    stone = B.bid("stone")
+    for a in range(-2, 3):
+        for b in range(-2, 3):
+            for yy in (py_ - 2, py_ - 1, py_):
+                w.set(px_ + a, yy, pz_ + b, W.WATER, 0, ("player", "test"))           # a pond 5 x 5, 3 deep
+            w.set(px_ + a, py_ - 3, pz_ + b, stone, 0, ("player", "test"))
+    pond = [(px_ + a, py_, pz_ + b) for a in range(-2, 3) for b in range(-2, 3)]
+    pkeys = {(c[0] >> 4, c[2] >> 4) for c in pond}
+    it.fluid_q.clear()
+    it.fluid_set.clear()
+
+    def resync_pond():
+        for k in pkeys:
+            wx._synced.pop(k, None)
+        for _ in range(80):
+            s.tick_n += 1
+            wx._lay_snow()
+            if all(k in wx._synced for k in pkeys):
+                break
+
+    def frozen(c):
+        return w.get(*c) == W.ICE
+
+    def freeze(f):
+        wx.frost = [f] * n
+        sync_all_now()
+
+    # treading water at the west edge, a fish at the east corner, a person swimming at the south-east corner
+    p.pos = [px_ - 2 + 0.5, py_ + 0.25, pz_ + 0.5]
+    fish = s.creatures.add("fish", [px_ + 2.5, py_ + 0.2, pz_ - 1.5])
+    fish.pos = [px_ + 2.5, py_ + 0.2, pz_ - 1.5]
+    swimmer = types.SimpleNamespace(id="swimmer", pos=[px_ + 2.5, py_ + 0.3, pz_ + 2.5], alive=True, state="active")
+    s.npcs.active["swimmer"] = swimmer
+    try:
+        resync_pond()
+        wx.frost = [3.0] * n
+        resync_pond()
+        ice = [c for c in pond if frozen(c)]
+        open_ = [c for c in pond if not frozen(c)]
+        held = (px_ - 2, py_, pz_) not in ice and (px_ + 2, py_, pz_ - 2) not in ice and (px_ + 2, py_, pz_ + 2) not in ice
+        check(len(ice) >= 12 and held and not nav.collides(w, p.pos) and any(wx._synced.get(k, (1,))[0] is None for k in pkeys),
+              "still water freezes round the player treading water, a fish and a person swimming, never into them (%d frozen, "
+              "%d left open; the chunk is looked at again)" % (len(ice), len(open_)))
+        # all of them gone: it freezes over
+        p.pos = [px_ + 6.5, py_ + 1.0, pz_ + 0.5]
+        s.creatures._leave_herd(fish)
+        s.creatures.items.pop(fish.id, None)
+        s.npcs.active.pop("swimmer", None)
+        for _ in range(400):
+            s.tick_n += 1
+            wx._lay_snow()
+            if all(frozen(c) for c in pond):
+                break
+        check(all(frozen(c) for c in pond), "once they have gone it freezes over (%d of %d)" % (sum(frozen(c) for c in pond), len(pond)))
+        # a diver at the bottom: the surface over their head stays open
+        freeze(0.0)
+        p.pos = [px_ + 0.5, py_ - 2.0, pz_ + 0.5]
+        freeze(3.0)
+        check(not frozen((px_, py_, pz_)) and frozen((px_ + 2, py_, pz_ + 2)),
+              "the surface over someone swimming under it stays open (the rest freezes)")
+        # a chunk coming back from disk while the player treads water in it: laid with its ice round them, not into them
+        freeze(0.0)
+        wx.frost = [3.0] * n
+        p.pos = [px_ + 0.5, py_ + 0.25, pz_ + 0.5]
+        unload_all(s)
+        load_area(s, px_, pz_, 1)
+        check(not frozen((px_, py_, pz_)) and frozen((px_ + 2, py_, pz_ - 2)) and not nav.collides(w, p.pos),
+              "a chunk read back while someone is swimming in it is laid with its ice round them, never into them")
+    finally:
+        s.npcs.active.pop("swimmer", None)
+        if fish.id in s.creatures.items:
+            s.creatures._leave_herd(fish)
+            s.creatures.items.pop(fish.id, None)
+    load_area(s, start[0], start[2], 3)
+
+    # ---- 4. ice never wakes the water
+    p.pos = [px_ + 6.5, py_ + 1.0, pz_ + 0.5]
+    it.fluid_q.clear()
+    it.fluid_set.clear()
+    freeze(3.0)
+    q1 = len(it.fluid_q)
+    freeze(0.0)
+    q2 = len(it.fluid_q)
+    check(q1 == 0 and q2 == 0 and not any(frozen(c) for c in pond), "freezing and thawing a pond queues no water to move (%d, %d)" % (q1, q2))
+    # the weather's ice that water has run over (a bucket, or a world from before this) thaws all the same
+    w.set(px_, py_, pz_, W.ICE, W.WEATHER_ICE, ("player", "test"))
+    w.set(px_, py_ + 1, pz_, W.WATER, 1, ("player", "test"))
+    it.fluid_q.clear()
+    it.fluid_set.clear()
+    freeze(0.0)
+    check(w.get(px_, py_, pz_) == W.WATER, "the weather's ice under water that ran over it thaws")
+    w.set(px_, py_ + 1, pz_, 0, 0, ("player", "test"))
+    # the river's falls (generated still water that is not at rest under the fluid rules): a winter changes nothing
+    falls = (1330, 1158)
+    p.pos = [falls[0] + 0.5, 120.0, falls[1] + 0.5]
+    load_area(s, falls[0], falls[1], 3)
+
+    def census():
+        src = flow = wice = 0
+        for xx in range(falls[0] - 40, falls[0] + 40):
+            for zz in range(falls[1] - 40, falls[1] + 40):
+                c = w.chunks.get((xx >> 4, zz >> 4))
+                if c is None:
+                    continue
+                base = (((xx & 15) << 4) | (zz & 15)) * 128
+                for yy in range(40, 110):
+                    b_ = c.ids[base + yy]
+                    if b_ == W.WATER:
+                        if c.meta[base + yy] & 15:
+                            flow += 1
+                        else:
+                            src += 1
+                    elif b_ == W.ICE and c.meta[base + yy] == W.WEATHER_ICE:
+                        wice += 1
+        return src, flow, wice
+    it.fluid_q.clear()
+    it.fluid_set.clear()
+    c0 = census()
+    freeze(3.0)
+    c1 = census()
+    queued = len(it.fluid_q)
+    for _ in range(200):
+        it._fluid_step()
+    freeze(0.0)
+    for _ in range(200):
+        it._fluid_step()
+    c2 = census()
+    check(c0[0] > 200 and c1[2] > 50 and queued == 0 and c2 == c0,
+          "a winter over the river's falls: %d still-water blocks freeze and thaw, nothing flows (sources %d -> %d, flowing %d -> %d)"
+          % (c1[2], c0[0], c2[0], c0[1], c2[1]))
+    p.pos = list(start)
+    load_area(s, start[0], start[2], 3)
+
+    # ---- 5. snow a roof is built over goes
+    rx_, ry_, rz_ = roof_at
+    bury()
+    ground = [(rx_ + a, ry_ + 1, rz_ + b) for a in range(-1, 2) for b in range(-1, 2)]
+    snowed = sum(w.get(*c) == W.SNOW for c in ground)
+    p.pos = [rx_ + 6.5, ry_ + 1.0, rz_ + 0.5]
+    for a in range(-1, 2):
+        for b in range(-1, 2):
+            w.set(rx_ + a, ry_ + 4, rz_ + b, stone, 0, ("player", p.id))
+    s.tick_n += 1
+    wx._lay_snow()                                           # the next tick
+    under = sum(w.get(*c) == W.SNOW for c in ground)
+    sync_all_now()
+    on_top = sum(w.get(rx_ + a, ry_ + 5, rz_ + b) == W.SNOW for a in range(-1, 2) for b in range(-1, 2))
+    check(snowed == 9 and under == 0 and on_top >= 7, "snow on the ground goes the tick a roof is built over it (%d of 9 under it, then %d; "
+          "%d of 9 on the roof)" % (snowed, under, on_top))
+    # snow under a roof written straight into a chunk (a building replayed into it, or an older save): the next sync
+    c = w.chunks[(rx_ >> 4, rz_ >> 4)]
+    c.set(rx_ & 15, ry_ + 1, rz_ & 15, W.SNOW, 2)
+    wx.sync_chunk(c)
+    check(w.get(rx_, ry_ + 1, rz_) == 0, "snow found under a roof by the sync goes too (a replayed building, an older save)")
+    # snow under something that does not keep the sky off (a fence post set on it) stays while it is snowy, then melts
+    fx_, fz_ = rx_ + 2, rz_
+    fence = next(b_["id"] for b_ in B.BLOCKS if b_["shape"] == "fence")
+    had = w.get(fx_, ry_ + 1, fz_) == W.SNOW
+    w.set(fx_, ry_ + 2, fz_, fence, 0, ("player", p.id))
+    sync_all_now()
+    kept = w.get(fx_, ry_ + 1, fz_) == W.SNOW
+    melt()
+    check(had and kept and w.get(fx_, ry_ + 1, fz_) == 0, "snow under a fence post stays while it is snowy and melts with the rest")
+    for a in range(-1, 2):
+        for b in range(-1, 2):
+            w.set(rx_ + a, ry_ + 4, rz_ + b, 0, 0, ("player", p.id))
+    w.set(fx_, ry_ + 2, fz_, 0, 0, ("player", p.id))
+
+    # ---- 6. a town's house built while the snow lies, and houses finished while their chunks were away
+    lots = []
+    for t in s.towns:
+        for e in reg.buildings.get(t["id"], []):
+            if e["status"] in ("lot", "ruin") and e.get("kind") not in ("mega", "plaza", "graveyard"):
+                lots.append(((e["x0"] - start[0]) ** 2 + (e["z0"] - start[2]) ** 2, t["id"], e["key"]))
+    lots.sort()
+    picked, near = [], []
+    for d2, tid, k in lots:
+        e = reg.by_key[k]
+        if all(abs(e["x0"] - reg.by_key[q]["x0"]) > 80 or abs(e["z0"] - reg.by_key[q]["z0"]) > 80 for _, q in picked):
+            picked.append((tid, k))
+        if len(picked) >= 3:
+            break
+    check(len(picked) >= 3, "found three free lots in the towns for the builders (%s)" % [k for _, k in picked])
+
+    def build(tid, k, between=None):
+        proj = reg.commission(tid, k, None, tier=1)
+        if proj is None:
+            check(False, "the town takes a commission for lot %s" % k)
+            return {"plot": {"x0": 0, "x1": -1, "z0": 0, "z1": -1, "rot": 0}, "y": 0}, [], None
+        st_ = reg.state[tid]
+        order, bp = reg.project_order(proj)
+        for (_, _, _, bid, _) in order:
+            r_ = BM.material_of(bid) if bid else None
+            if r_:
+                st_["stock"][r_] = 1e9
+        for i in range(400):
+            if proj not in st_["projects"]:
+                break
+            if between:
+                between(i)
+            reg.advance_project(tid, proj, 30, place=True)
+        return proj, order, bp
+
+    def present(proj, order, bp):
+        if bp is None:
+            return 0, 1
+        plot, y0 = proj["plot"], proj["y"]
+        have = want = 0
+        for (x, yy, z, bid, meta) in order:
+            if bid:
+                rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
+                want += 1
+                have += w.get(plot["x0"] + rx, y0 + yy, plot["z0"] + rz) in reg._accepted(bid, proj)
+        return have, want
+
+    def mid(k):
+        e = reg.by_key[k]
+        return (e["x0"] + e["x1"]) // 2, (e["z0"] + e["z1"]) // 2
+
+    if len(picked) >= 3:
+        # the builders raise a house on a snowy lot, floors first, the roof last: no snow is left inside it
+        tid, k = picked[0]
+        mx, mz = mid(k)
+        load_area(s, mx, mz, 2)
+        p.pos = [mx - 30.5, 120.0, mz - 30.5]
+        site = [(cx, cz) for cx in range((mx >> 4) - 1, (mx >> 4) + 2) for cz in range((mz >> 4) - 1, (mz >> 4) + 2)]
+
+        def snowing(i):
+            wx.snow = [2.0 + 0.05 * (i % 2)] * n
+            for kk in site:
+                if kk in w.chunks:
+                    wx.sync_chunk(w.chunks[kk])
+        proj, order, bp = build(tid, k, snowing)
+        plot = proj["plot"]
+
+        def inside():
+            out = 0
+            for x in range(plot["x0"], plot["x1"] + 1):
+                for z in range(plot["z0"], plot["z1"] + 1):
+                    top = w.surface_y(x, z)
+                    for yy in range(proj["y"], top):
+                        if w.get(x, yy, z) == W.SNOW and any(W.ROOF[w.get(x, y2, z)] for y2 in range(yy + 1, top + 1)):
+                            out += 1
+            return out
+        snow_in = inside()
+        roof_snow = sum(1 for x in range(plot["x0"], plot["x1"] + 1) for z in range(plot["z0"], plot["z1"] + 1)
+                        if w.get(x, w.surface_y(x, z), z) == W.SNOW)
+        check(proj not in reg.state[tid]["projects"] and snow_in == 0 and roof_snow > 0,
+              "a house the builders raise while the snow lies has none inside it (%d snow layers under its roof; %d on top)"
+              % (snow_in, roof_snow))
+        melt()
+        # a lot the snow lay on (its chunks never touched), its house finished while the player was away: there on return
+        tid, k = picked[1]
+        mx, mz = mid(k)
+        p.pos = [mx + 0.5, 120.0, mz + 0.5]
+        keys = load_area(s, mx, mz, 2)
+        bury()
+        snow_untouched = not any(w.chunks[kk].touched for kk in keys)
+        unload_all(s)
+        p.pos = [mx + 900.5, 120.0, mz + 0.5]
+        proj, order, bp = build(tid, k)
+        p.pos = [mx + 0.5, 120.0, mz + 0.5]
+        load_area(s, mx, mz, 2)
+        have, want = present(proj, order, bp)
+        beds = [a for a in reg.by_key[k].get("anchors", []) if a["k"] == "bed"]
+        beds_ok = sum(1 for a in beds if B.FURNITURE[w.get(*a["p"]) or 0] == "bed")
+        check(snow_untouched and proj not in reg.state[tid]["projects"] and have == want and beds and beds_ok == len(beds),
+              "a house finished while its snowed-on lot was away is there on return (%d of %d blocks, %d of %d beds)"
+              % (have, want, beds_ok, len(beds)))
+        melt()
+        # the same where its chunks were saved for a real edit (a block of the player's in each): written in once, and the
+        # browsers are told
+        tid, k = picked[2]
+        mx, mz = mid(k)
+        p.pos = [mx + 0.5, 120.0, mz + 0.5]
+        keys = load_area(s, mx, mz, 2)
+        for (cx, cz) in keys:
+            x, z = cx * 16 + 3, cz * 16 + 3
+            w.set(x, w.surface_y(x, z) + 1, z, B.bid("cobblestone"), 0, ("player", p.id))
+        unload_all(s)
+        p.pos = [mx + 900.5, 120.0, mz + 0.5]
+        proj, order, bp = build(tid, k)
+        rec = [r_ for r_ in reg.state[tid].get("replay", []) if r_.get("key") == k]
+        s.outbox_blocks = []
+        p.pos = [mx + 0.5, 120.0, mz + 0.5]
+        load_area(s, mx, mz, 2)
+        have, want = present(proj, order, bp)
+        told = len(s.outbox_blocks)
+        left = [r_ for r_ in reg.state[tid].get("replay", []) if r_.get("key") == k]
+        check(rec and have == want and told >= want and not left,
+              "a house finished while its chunks lay saved on disk is written into them when they load, once (%d of %d blocks, "
+              "%d edits sent to the browsers)" % (have, want, told))
+        p.pos = list(start)
+        load_area(s, start[0], start[2], 3)
+
+    # ---- 7. a planted flower under the snow through Save & quit
+    x, y, z = flowers[5]
+    key = "%d,%d,%d" % (x, y + 1, z)
+    g5 = plant(flowers[5])
+    bury()
+    p.pos = list(start)
+    s, conn = reopen(app)
+    wx, w, it = s.weather, s.world, s.interact
+    load_area(s, x, z, 1)
+    tl = w.get_tile(x, y + 1, z) or {}
+    under = w.get(x, y + 1, z) == W.SNOW and (tl.get("t") or {}).get("genome") == g5 and key in it.growth
+    wx.snow = [0.0] * n
+    sum(wx.sync_chunk(c) for c in list(w.chunks.values()))
+    it._grow_step()
+    check(g5 and under and w.get(x, y + 1, z) == B.bid("flower") and (w.get_tile(x, y + 1, z) or {}).get("genome") == g5
+          and key in it.growth, "a planted flower buried through Save & quit is still under the snow after it, and comes back "
+          "with its genes and its growth entry when the snow melts")
+
+
+def reopen(app):
+    """Save & quit, then load the world again without its game loop running."""
+    from sentient.sim.session import Session
+    app.unload()
+    start = Session.start
+    Session.start = lambda self: None
+    try:
+        app.load_world("Snow")
+        while not (app.job.get("done") or app.job.get("error")):
+            time.sleep(0.2)
+    finally:
+        Session.start = start
+    return join(app)
 
 
 NODE_JS = r"""

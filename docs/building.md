@@ -10,7 +10,7 @@ The same project goes on in the background when nobody is near, and every step s
 | File | What it holds |
 |------|---------------|
 | `sentient/ai/buildmind.py` | The guild's mind: materials (`material_of`, `bill`, `substitute`), the PlannerNet and StyleNet, `design()`, reach (`eye_dist`, `clear_line`, `can_reach`, `work_spots`), scaffolding (`scaffold_column`, `ground_ok`), the fallbacks' reach (`REACH_POLE`, `REACH_ANY`, `SITE_R`), additions, `why_joined` |
-| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `order_of`, `claim_slice`/`renew_claim`/`release_slice`, `_unstick_front`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `project_tops`/`closed_over`, `_site_shape` (perches, the attic and the blocks that seal it), `depot`, `put_scaffold`, `scaffold_columns`, `_clear_site`/`_clearing_step` (taking the site down, never from under anybody), `_set_down`, `apply_constructions` (chunks arriving: progress made meanwhile and site work left for them), `advance_project` (background), `_complete`, `_word_signs`, `upgrade_cost`/`upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
+| `sentient/sim/towns.py` | Projects: `_maybe_start_project`, `_start_addition`, `order_of`, `claim_slice`/`renew_claim`/`release_slice`, `_unstick_front`, `place_index`, `_materials` (waiting and substitution), `satisfied`, `dig_through`, `project_tops`/`closed_over`, `_site_shape` (perches, the attic and the blocks that seal it), `depot`, `put_scaffold`, `scaffold_columns`, `_clear_site`/`_clearing_step` (taking the site down, never from under anybody), `_set_down`, `apply_constructions` (chunks arriving: progress made meanwhile, buildings finished while a saved chunk was away - `_replay_later` - and site work left for them; `_tell` sends what it lays to the browsers), `advance_project` (background), `_complete`, `_word_signs`, `upgrade_cost`/`upgrade_station`; persistence of the planner and styles in `towns/buildmind.json` |
 | `sentient/ai/actions.py` | `Build` (the builder's state machine) and `UpgradeStation` |
 | `sentient/ai/brain.py` | When someone answers the call (`swarm_project`) and when an owner improves their profession block |
 | `sentient/sim/npcs.py` | The builder's questions to the world (`build_claim`, `build_spot`, `build_in_reach`, `build_scaffold_plan`, `build_in_the_way`, `build_step_aside`, `build_place`, `build_settle`, `build_renew`, ...), `occupies` (`living=True` for construction) and `move_dead_from`, the fall tracker `_track_fall`, the F10 debug payload `_build_view`, owners wording their shop signs (`word_sign`) |
@@ -159,6 +159,15 @@ nobody is ever shut in by the last roof course.
 An improvement (lamp, bench, flowers) has no plot the chunk generator knows: a block of it laid while its chunk is not
 loaded waits in `state["later"]` and goes in when the chunk is next loaded - never counted as laid and lost.
 
+A chunk nobody saved is generated afresh with the town's overrides, so it shows a building as far as it has got. A chunk
+saved on disk (someone changed something there: a player, people opening doors - not the weather, whose snow and ice
+are laid again from `weather.json`, see weather.md) is read back as it was saved: `apply_constructions` replays into it
+the progress of the projects still under way, and a building finished while such a chunk lay on disk is written into it
+once when it next loads (`_replay_later` keeps the finished project's record and the saved chunks it covers in
+`state["replay"]`; later changes to the building are not undone on later loads). A chunk is served to the browser the
+moment it is read, before the game thread replays anything into it, so every block replayed is sent as an edit
+(`_tell`) and path searches forget what they had cached there.
+
 ### Upgrading profession blocks
 
 An owner whose town has the refined materials (iron, dark planks, nails for tier 2; steel, brass, gears for tier 3)
@@ -219,7 +228,9 @@ substitutes and the scaffolding up. The F7 diagnostics show the planner and stre
 - Never look a substitute up one level deep (`subst[str(bid)]`): use `blueprint.substituted` (or `substitutes` for every
   block a cell may rightly hold), or a chain of substitutes is half applied.
 - Site work in a chunk that is not loaded (`w.get` is None) is not done by skipping it: keep it with the town
-  (`state["clearing"]`, `state["later"]`) for `apply_constructions`.
+  (`state["clearing"]`, `state["later"]`, `state["replay"]`) for `apply_constructions`.
+- Blocks written straight into a chunk (`chunk.set`, as the replay does) reach no World listener: tell the browsers
+  (`_tell`) and drop the chunk's navigation cache, or the browser draws (and collides with) what isn't there.
 - Reach checks must use the same `dig_through` predicate everywhere (spot search, laying, the test), or builders
   stand where they cannot work.
 - `npc.clinging` must be cleared when the action stops, or the person floats.
