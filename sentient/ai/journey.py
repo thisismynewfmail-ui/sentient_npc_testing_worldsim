@@ -41,13 +41,14 @@ def _exp(ctx, act):
 
 
 def _cell(world, p, r=3):
-    """A standable feet cell at or near a route point (its height read off the world where the chunk is loaded)."""
-    x, z = int(math.floor(p[0])), int(math.floor(p[2]))
-    top = world.surface_y(x, z)
-    y = (top + 1) if top is not None and 0 < top < 250 else int(math.floor(p[1]))
-    c = nav.nearest_standable(world, x, y, z, r)
+    """A place to stand on the ground at or near a route point, read off the world where the chunk is loaded - never up
+    in a tree's crown (the top of the column often is), on a trunk, in the water or under a roof (nav.nearest_ground;
+    the point's own height, the land's by the map, chooses between a ledge and the ground under it).  A little farther
+    afield if there is none that near; None if there is none at all (on to the next waypoint)."""
+    y_ref = p[1] if len(p) > 1 and isinstance(p[1], (int, float)) else None
+    c = nav.nearest_ground(world, p[0], p[2], y_ref, radius=r)
     if c is None and r < 6:
-        c = nav.nearest_standable(world, x, y, z, 6)
+        c = nav.nearest_ground(world, p[0], p[2], y_ref, radius=6)
     return c
 
 
@@ -218,7 +219,7 @@ class Trek(A.Action):
             else:
                 self.no_progress = getattr(self, "no_progress", 0.0) + dt
             if (r == "stuck" and d > 20) or (self.no_progress > 9.0 and d > 14) or d > 40:
-                ctx.teleport_near(npc, lead.pos)          # caught up out of sight
+                ctx.teleport_near(npc, lead.pos, ground=True)     # caught up out of sight (on the ground, never up a tree)
                 self.best_d, self.no_progress = None, 0.0
                 self.mover = self.search = None
         else:
@@ -479,15 +480,18 @@ class CampOut(A.Action):
         the night keep away from whoever is in the light; see sim/creatures.py and perception.light_at, which looks
         for lights an even number of steps away), else anywhere near."""
         w = ctx.world
+        reg = ctx.s.townreg
         base = fire or [int(npc.pos[0]), int(npc.pos[1]), int(npc.pos[2])]
         k = hash(npc.id) % 8
         taken = {tuple(getattr(o, "camp_spot", None) or ()) for o in ctx.active.values() if o is not npc}
         for radius in (0, 1):
             for j in range(8):
                 ox, oz = self.RING[(k + j) % 8]
-                c = nav.nearest_standable(w, base[0] + ox, base[1], base[2] + oz, radius)
+                c = nav.nearest_standable(w, base[0] + ox, base[1], base[2] + oz, radius, ground=True)
                 if c and fire is not None and not fire[1] - 2 <= c[1] <= fire[1]:
                     continue                          # (not up on a bank above the fire, nor down a hollow)
+                if c and reg.building_at(c[0], c[2]) is not None:
+                    continue                          # (by the fire - not in the house beside a camp at a town's edge)
                 if c and (fire is None or (c[0], c[2]) != (fire[0], fire[2])) and w.get(*c) != B.BEDROLL and tuple(c) not in taken:
                     npc.camp_spot = tuple(c)          # (others look for a spot of their own)
                     return c
@@ -657,7 +661,7 @@ class RelieveOutdoors(A.Action):
         best = None
         for k in range(10):
             ang = k * math.pi / 5 + random.uniform(-0.2, 0.2)
-            c = nav.nearest_standable(ctx.world, int(base[0] + math.cos(ang) * 8), base[1], int(base[2] + math.sin(ang) * 8), 2)
+            c = nav.nearest_standable(ctx.world, int(base[0] + math.cos(ang) * 8), base[1], int(base[2] + math.sin(ang) * 8), 2, ground=True)
             if not c:
                 continue
             gap = min([math.dist(c, o) for o in others] or [99.0])

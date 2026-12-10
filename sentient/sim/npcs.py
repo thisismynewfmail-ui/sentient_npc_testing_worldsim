@@ -741,7 +741,10 @@ class NPCManager:
             seen.add(nid)
             self.activate(nid)
 
-    def activate(self, nid, at=None):
+    def activate(self, nid, at=None, ground=False):
+        """Bring someone into the world: where they were when last seen (exactly), at `at`, or where their background
+        life puts them - on the nearest safe place to stand (ground: only on the ground itself, never up a tree or in
+        the water - an expedition's people out in the wild, see sim/explorers.py)."""
         sm = self.index.get(nid)
         if sm is None or nid in self.active or (sm.get("state") == "capsule" and at is None):
             return None
@@ -777,7 +780,8 @@ class NPCManager:
         resting = bool(ctx and (ctx.get("sleeping") or ctx.get("sitting")))
         # land on a safe standable cell - unless this is exactly where they stood (or lay) when last seen
         if not exact or (not resting and nav.embedded(self.s.world, pos)):
-            cell = nav.nearest_standable(self.s.world, int(math.floor(pos[0])), int(math.floor(pos[1])), int(math.floor(pos[2])), 3)
+            cell = nav.nearest_standable(self.s.world, int(math.floor(pos[0])), int(math.floor(pos[1])), int(math.floor(pos[2])), 3,
+                                         ground=ground)
             if cell:
                 pos = [cell[0] + 0.5, (nav.surface(self.s.world, *cell) or cell[1]) + 0.01, cell[2] + 0.5]
         npc.pos = pos
@@ -4601,8 +4605,10 @@ class NPCManager:
         if sm is not None:
             sm["loc"] = {"kind": "travel", "key": None}
 
-    def teleport_near(self, n, pos):
-        cell = nav.nearest_standable(self.s.world, int(pos[0]), int(pos[1]), int(pos[2]), 3)
+    def teleport_near(self, n, pos, ground=False):
+        """Put someone at the nearest place to stand by pos (out of sight: catching up).  ground: only on the ground
+        itself, never up a tree or in the water (nav.on_ground) - out in the wild, after an expedition's leader."""
+        cell = nav.nearest_standable(self.s.world, int(pos[0]), int(pos[1]), int(pos[2]), 3, ground=ground)
         if cell:
             n.pos = [cell[0] + 0.5, cell[1] + 0.02, cell[2] + 0.5]
 
