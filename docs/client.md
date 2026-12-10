@@ -216,7 +216,9 @@ loaded and meshed (`World.readyAround`), then fades out. Lightning is not shown 
 
 ## Things on the ground (`entities.js`)
 
-Dropped items are entities in the `ents` snapshots: one missing from a snapshot leaves the map and the scene
+Dropped items are entities in the `ents` snapshots (with `v`, their velocity in blocks/s, while they fly or slide;
+on the server `ItemEntity.step` falls them under gravity 22 and sets them down on the top of what they hit, a slab's or
+a step's included, in the tick they hit it): one missing from a snapshot leaves the map and the scene
 (`Entities.forget`: out of the map and the group first, the model freed afterwards and guarded - a model that fails to
 free can't keep it drawn, nor stop the next ones going), and a `pickup` message takes it away at once. Items are not
 picked by the crosshair (`Entities.pick` skips them): they are walked over, never clicked, and must not stand between
