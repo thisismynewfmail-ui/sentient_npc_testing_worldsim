@@ -1,11 +1,50 @@
-// Environment: sky dome, sun, moon, stars, blocky clouds, rain and snow, lightning, fog and
-// the uniforms that make the voxel world follow time of day, season and weather.
+// Environment: sky dome, sun, moon, stars, blocky clouds, rain and snow, lightning, haze and fog, ambient particles
+// and lamp glow, and the uniforms that make the voxel world follow time of day, season and weather (light, snow
+// cover and wet ground from the server's weather, cloud shadows).
 import { PERSON_LIGHT } from './person.js';
 import * as THREE from 'three';
 import { clamp, lerp, rng } from './util.js';
+import { Clouds } from './clouds.js';
+import { Particles } from './particles.js';
+import { Glow } from './glow.js';
+import { SunShadows } from './shadows.js';
+import { SKY_GLSL, skyUniforms } from './skyshade.js';
 
 const SEASON_GRASS = { spring: [0.96, 1.04, 0.88], summer: [1.0, 1.0, 0.86], autumn: [1.2, 0.97, 0.62], winter: [0.92, 0.9, 0.84] };
 const SEASON_LEAF = { spring: [0.95, 1.1, 0.9], summer: [0.92, 1.0, 0.88], autumn: [1.55, 0.92, 0.42], winter: [0.82, 0.8, 0.74] };
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+// sky colours: overhead and at the horizon, by day, at golden hour and by night
+const C = (r, g, b) => new THREE.Color(r, g, b);
+const DAY_TOP = C(0.2, 0.42, 0.84), DAY_HOR = C(0.62, 0.78, 0.95);
+const DUSK_TOP = C(0.26, 0.3, 0.58), DUSK_HOR = C(1.0, 0.56, 0.3), DUSK_BAND = C(1.0, 0.5, 0.24);
+const NIGHT_TOP = C(0.012, 0.02, 0.06), NIGHT_HOR = C(0.04, 0.055, 0.11);
+const GREY = C(0.56, 0.59, 0.64), STORM_GREY = C(0.3, 0.32, 0.36);
+
+const SKY_VERT = `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`;
+const SKY_FRAG = `${SKY_GLSL}
+uniform vec3 uMoonDir;
+uniform float uFlash, uNight;
+varying vec3 vDir;
+void main(){
+  vec3 d = normalize(vDir);
+  vec3 c = skyColor(d);
+  // the sun's bright core, a soft halo round the moon, lightning
+  c += uSunGlow * pow(max(0.0, dot(d, uSunDir)), 320.0) * 0.7;
+  float m = max(0.0, dot(d, uMoonDir));
+  c += vec3(0.45, 0.52, 0.7) * pow(m, 48.0) * 0.22 * uNight * (1.0 - uOvercast);
+  c += vec3(0.6, 0.65, 0.8) * uFlash;
+  gl_FragColor = vec4(c, 1.0);
+}`;
+// stars: twinkling points that fade toward the horizon and in the afterglow round the sun
+const STAR_VERT = `attribute float aSize; attribute vec3 aCol; attribute float aPhase; uniform float uTime; uniform vec3 uSunDir;
+varying vec3 vCol; varying float vTw; varying float vY; varying float vSun;
+void main(){ vCol = aCol; vTw = 0.7 + 0.3 * sin(uTime * (1.3 + fract(aPhase * 7.1) * 2.0) + aPhase * 40.0);
+  vec3 wd = normalize(mat3(modelMatrix) * position); vY = wd.y; vSun = dot(wd, uSunDir);
+  vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; gl_PointSize = aSize; }`;
+const STAR_FRAG = `uniform float uOpacity; varying vec3 vCol; varying float vTw; varying float vY; varying float vSun;
+void main(){ vec2 q = abs(gl_PointCoord - 0.5) * 2.0; float a = max(0.0, 1.0 - max(q.x, q.y) * 0.85);
+  gl_FragColor = vec4(vCol * vTw, a * uOpacity * smoothstep(0.02, 0.22, vY) * (1.0 - smoothstep(0.35, 0.9, vSun))); }`;
 
 export class Environment {
   constructor(game) {
@@ -13,76 +52,95 @@ export class Environment {
     this.clock = null;
     this.weather = null;
     this.daylight = 1;
-    this.target = { light: 1, cloud: 0.3, rain: 0, snow: 0, wind: 0.3, windDir: [1, 0], fog: 0, storm: 0, temp: 15 };
-    this.cur = { cloud: 0.3, rain: 0, snow: 0, wind: 0.3, fog: 0, storm: 0, snowCover: 0, wet: 0 };
-    this.cloudOffset = new THREE.Vector2(0, 0);
+    this.target = { light: 1, cloud: 0.3, rain: 0, snow: 0, wind: 0.3, windDir: [1, 0], fog: 0, storm: 0, temp: 15, depth: 0, wet: 0 };
+    this.cur = { cloud: 0.3, rain: 0, snow: 0, wind: 0.3, fog: 0, storm: 0, snowCover: 0, wet: 0, depth: 0 };
     this.flash = 0;
+    this.flashK = 1;            // how much of a flash reaches the ground (a flash inside the clouds less)
+    this.flashPos = [0, 0];
     this.time = 0;
     this.season = 'spring';
     this.seasonP = 0.5;
+    // the server's regional snow depth round the player (4 x 4 weather cells), eased toward each update
+    this.snowWin = null;
+    this.snowField = new Float32Array(16);
+    this.snowTarget = new Float32Array(16);
+    this.gen = 2;
+    // reused every frame (no allocation in update)
+    this._v = { sun: new THREE.Vector3(), top: new THREE.Color(), hor: new THREE.Color(), fog: new THREE.Color(), tmp: new THREE.Color(),
+      sunTint: new THREE.Color(), skyTint: new THREE.Color(), moon: new THREE.Vector3(), lightDir: new THREE.Vector3(),
+      cAmb: new THREE.Color(), cSun: new THREE.Color(), cAlb: new THREE.Color(), haze: new THREE.Color(), at: new THREE.Vector3() };
+    this._cw = { cover: 0.4, thick: 16, base: 156, scale: 4.5, lift: 10, albedo: null, amb: null, sun: null, sunDir: null, rim: 0, rimCol: C(1.0, 0.56, 0.3),
+      wind: [1, 0], speed: 2, flash: 0, flashPos: [0, 0], high: 0 };
+    this._pe = { wind: [1, 0], windSpeed: 1, wind01: 0.3, daylight: 1, night: 0, season: 'spring', temp: 15, raining: 0, density: 1 };
   }
 
   init(scene, camera) {
     this.scene = scene;
     this.camera = camera;
-    // ---- sky dome
-    const skyGeo = new THREE.SphereGeometry(900, 32, 16);
+    // ---- sky dome (its colour function and uniforms are shared with the clouds)
+    this.skyU = skyUniforms();
+    this.skyU.uDuskCol.value.copy(DUSK_BAND);
+    const skyGeo = new THREE.SphereGeometry(900, 48, 24);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() },
-        uSunDir: { value: new THREE.Vector3() }, uSunGlow: { value: new THREE.Color() }, uFlash: { value: 0 } },
-      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
-      fragmentShader: `uniform vec3 uTop, uHorizon, uBottom, uSunGlow; uniform vec3 uSunDir; uniform float uFlash; varying vec3 vDir;
-        void main(){ float h = vDir.y; vec3 c = h > 0.0 ? mix(uHorizon, uTop, pow(clamp(h,0.0,1.0), 0.55)) : mix(uHorizon, uBottom, clamp(-h*3.0,0.0,1.0));
-          float s = max(0.0, dot(vDir, uSunDir)); c += uSunGlow * (pow(s, 8.0) * 0.45 + pow(s, 64.0) * 0.6);
-          c += vec3(0.6,0.65,0.8) * uFlash; gl_FragColor = vec4(c, 1.0); }`,
+      uniforms: Object.assign(this.skyU, { uMoonDir: { value: new THREE.Vector3() }, uFlash: { value: 0 }, uNight: { value: 0 } }),
+      vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
     });
     this.sky = new THREE.Mesh(skyGeo, this.skyMat);
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     scene.add(this.sky);
-    // ---- sun and moon (blocky squares, like everything else)
+    // ---- sun and moon (blocky squares, like everything else), with soft halos
     const sunTex = this._discTex('#fff4c8', '#ffd27a', true), moonTex = this._discTex('#e8eef8', '#9aa6b8', false);
     this.sun = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), new THREE.MeshBasicMaterial({ map: sunTex, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
     this.moon = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), new THREE.MeshBasicMaterial({ map: moonTex, transparent: true, depthWrite: false, fog: false }));
     for (const m of [this.sun, this.moon]) { m.renderOrder = -9; m.frustumCulled = false; scene.add(m); }
-    // ---- stars
+    // ---- stars: a few thousand points of different sizes and tints that twinkle
     const r = rng('stars');
-    const pts = [];
-    for (let i = 0; i < 1600; i++) {
+    const pts = [], sizes = [], cols = [], phases = [];
+    for (let i = 0; i < 2600; i++) {
       const u = r() * 2 - 1, th = r() * Math.PI * 2, s = Math.sqrt(1 - u * u);
       if (u < -0.05) continue;
       pts.push(s * Math.cos(th) * 850, u * 850, s * Math.sin(th) * 850);
+      const big = r();
+      sizes.push(big > 0.985 ? 3.2 : big > 0.9 ? 2.2 : 1.4);
+      const tint = r();
+      cols.push(tint < 0.15 ? 1.0 : tint > 0.85 ? 0.8 : 0.95, tint > 0.85 ? 0.88 : 0.95, tint < 0.15 ? 0.78 : 1.0);
+      phases.push(r());
     }
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    this.starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false });
+    sg.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+    sg.setAttribute('aCol', new THREE.Float32BufferAttribute(cols, 3));
+    sg.setAttribute('aPhase', new THREE.Float32BufferAttribute(phases, 1));
+    this.starMat = new THREE.ShaderMaterial({ uniforms: { uOpacity: { value: 0 }, uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) } },
+      vertexShader: STAR_VERT, fragmentShader: STAR_FRAG,
+      transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending });
     this.stars = new THREE.Points(sg, this.starMat);
     this.stars.renderOrder = -9;
     this.stars.frustumCulled = false;
     scene.add(this.stars);
-    // ---- clouds: instanced blocks on a grid that drifts with the wind
-    this.cloudCell = 12;
-    this.cloudN = 56;
-    const cg = new THREE.BoxGeometry(this.cloudCell, 4, this.cloudCell);
-    this.cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, depthWrite: false, emissive: 0x222222 });
-    this.clouds = new THREE.InstancedMesh(cg, this.cloudMat, this.cloudN * this.cloudN);
-    this.clouds.frustumCulled = false;
-    this.clouds.renderOrder = 5;
-    scene.add(this.clouds);
-    this.cloudHash = rng('clouds');
-    this.cloudKey = '';
+    // ---- clouds (their field is shared with the world shader for cloud shadows)
+    const sh = this.game.world.materials.shared;
+    this.clouds = new Clouds(scene, { uCloudOff: sh.uCloudOff, uCloudCell: sh.uCloudCell, uCloudCover: sh.uCloudCover, uCloudScale: sh.uCloudScale,
+      uCloudEvo: sh.uCloudEvo, uCloudBase: sh.uCloudBase, uCloudShadow: sh.uCloudShadow }, this.skyU);
+    const cw = this._cw, v = this._v;
+    cw.albedo = v.cAlb; cw.amb = v.cAmb; cw.sun = v.cSun; cw.sunDir = v.lightDir;
     // ---- lights used by entities (Lambert materials)
     this.ambient = new THREE.AmbientLight(0xffffff, 0.6);
     this.sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
     this.hemi = new THREE.HemisphereLight(0xdde8ff, 0x6a5a48, 0.35);
     scene.add(this.ambient, this.sunLight, this.sunLight.target, this.hemi);
-    // ---- precipitation
+    // ---- precipitation, ambient particles, lamp glow
     this._initRain();
+    this.particles = new Particles(this.game, scene);
+    this.glow = new Glow(this.game, scene);
+    this.shadows = new SunShadows(this.game);
     // ---- lightning bolt
     this.boltMat = new THREE.LineBasicMaterial({ color: 0xe8f0ff, transparent: true, opacity: 0 });
     this.bolt = new THREE.Line(new THREE.BufferGeometry(), this.boltMat);
     this.bolt.frustumCulled = false;
+    this.bolt.userData.keepInShots = true;
     scene.add(this.bolt);
   }
 
@@ -96,8 +154,11 @@ export class Environment {
       g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
       g.fillStyle = c1; g.fillRect(20, 20, 24, 24);
     } else {
-      g.fillStyle = c1; g.fillRect(16, 16, 32, 32);
-      g.fillStyle = c2; g.fillRect(22, 22, 6, 6); g.fillRect(34, 30, 8, 8); g.fillRect(24, 38, 5, 5);
+      const gr = g.createRadialGradient(32, 32, 14, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(200,215,255,0.35)'); gr.addColorStop(1, 'rgba(200,215,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+      g.fillStyle = c1; g.fillRect(18, 18, 28, 28);
+      g.fillStyle = c2; g.fillRect(23, 23, 5, 5); g.fillRect(33, 30, 7, 7); g.fillRect(24, 37, 4, 4);
     }
     const t = new THREE.CanvasTexture(c);
     t.magFilter = THREE.NearestFilter;
@@ -113,6 +174,7 @@ export class Environment {
     this.rainMat = new THREE.LineBasicMaterial({ color: 0xaac4e8, transparent: true, opacity: 0.5, depthWrite: false });
     this.rain = new THREE.LineSegments(g, this.rainMat);
     this.rain.frustumCulled = false;
+    this.rain.userData.keepInShots = true;
     this.scene.add(this.rain);
     this.drops = new Float32Array(N * 4); // x, y, z, speed
     const sg = new THREE.BufferGeometry();
@@ -136,6 +198,7 @@ export class Environment {
   }
 
   setWeather(w) {
+    const first = !this.weather;
     this.weather = w;
     if (!w) return;
     const t = this.target;
@@ -152,17 +215,40 @@ export class Environment {
     t.storm = clamp(w.storm ?? 0);
     t.temp = w.temp ?? 12;
     t.blizzard = !!w.blizzard;
+    // what lies on the ground: snow depth and wetness from the server's weather
+    if (w.snow !== undefined) t.depth = w.snow;
+    if (w.wet !== undefined) t.wet = w.wet;
+    const f = w.snowf;
+    if (f && Array.isArray(f.v) && f.v.length === 16) {
+      const moved = !this.snowWin || this.snowWin.x0 !== f.x0 || this.snowWin.z0 !== f.z0;
+      this.snowWin = { x0: f.x0, z0: f.z0, G: f.G || 16, cell: f.cell || 128 };
+      for (let i = 0; i < 16; i++) { this.snowTarget[i] = f.v[i]; if (moved) this.snowField[i] = f.v[i]; }
+      if (f.gen) this.gen = f.gen;
+    }
+    if (first) this.settle();          // joining a world: its weather is there at once, not eased in from clear
   }
 
-  lightning(m) {
-    this.flash = 1.0;
+  // jump the eased weather (sky, clouds, rain, snow cover, wet ground) straight to what the server last sent
+  settle() {
+    const c = this.cur, t = this.target;
+    for (const key of ['cloud', 'rain', 'snow', 'wind', 'fog', 'storm', 'depth', 'wet']) c[key] = t[key];
+    c.snowCover = clamp(c.depth);
+    this.snowField.set(this.snowTarget);
+  }
+
+  lightning(m, sheet) {
+    this.flash = sheet ? 0.6 : 1.0;
+    this.flashK = sheet ? 0.3 : 1.0;
     const p = this.game.player ? this.game.player.pos : [0, 70, 0];
     const x = m && m.x !== undefined ? m.x : p[0] + (Math.random() - 0.5) * 200;
     const z = m && m.z !== undefined ? m.z : p[2] + (Math.random() - 0.5) * 200;
+    this.flashPos[0] = x; this.flashPos[1] = z;
+    if (sheet) return;          // a flash inside the clouds, no bolt
     const gy = Math.max(1, this.game.world.rainHeight(Math.floor(x), Math.floor(z)) || 60);
     const pts = [];
     let cx = x, cz = z;
-    for (let y = 150; y > gy; y -= 6) { pts.push(new THREE.Vector3(cx, y, cz)); cx += (Math.random() - 0.5) * 6; cz += (Math.random() - 0.5) * 6; }
+    const top = this.clouds ? this.clouds.u.uCloudBase.value : 150;
+    for (let y = top; y > gy; y -= 6) { pts.push(new THREE.Vector3(cx, y, cz)); cx += (Math.random() - 0.5) * 6; cz += (Math.random() - 0.5) * 6; }
     pts.push(new THREE.Vector3(x, gy, z));
     this.bolt.geometry.dispose();
     this.bolt.geometry = new THREE.BufferGeometry().setFromPoints(pts);
@@ -174,92 +260,123 @@ export class Environment {
   // ------------------------------------------------------------------ per frame
   update(dt, camPos) {
     this.time += dt;
-    const c = this.cur, t = this.target;
+    const c = this.cur, t = this.target, v = this._v;
+    const gs = (this.game.settings && this.game.settings.graphics) || {};
     const k = 1 - Math.exp(-dt * 0.5);
     for (const key of ['cloud', 'rain', 'snow', 'wind', 'fog', 'storm']) c[key] = lerp(c[key], t[key], k);
-    // snow settles while it falls and melts in warm air; surfaces get wet in rain and dry slowly
-    const gameRate = this.clock ? (this.clock.paused ? 0 : Math.min(40, this.clock.scale || 1)) : 1;
-    if (c.snow > 0.05) c.snowCover = clamp(c.snowCover + c.snow * 0.012 * dt * gameRate);
-    else if (t.temp > 0.5) c.snowCover = clamp(c.snowCover - 0.0015 * dt * gameRate * Math.min(8, t.temp));
-    if (this.season === 'winter' && t.temp < -2 && c.snowCover < 0.25) c.snowCover = clamp(c.snowCover + 0.002 * dt * gameRate);
-    if (c.rain > 0.05) c.wet = clamp(c.wet + c.rain * 0.08 * dt);
-    else c.wet = clamp(c.wet - 0.004 * dt * gameRate * (0.5 + this.daylight));
+    // snow and wet ground follow the server (eased so nothing jumps)
+    const ks = 1 - Math.exp(-dt * 0.8);
+    c.depth = lerp(c.depth, t.depth, ks);
+    c.wet = lerp(c.wet, t.wet, ks);
+    c.snowCover = clamp(c.depth);
+    for (let i = 0; i < 16; i++) this.snowField[i] = lerp(this.snowField[i], this.snowTarget[i], ks);
     // time of day, extrapolated between server updates
-    let tod = 0.3, scale = 1, bright = false;
+    let tod = 0.3, bright = false;
     if (this.clock) {
-      scale = this.clock.paused ? 0 : (this.clock.scale || 1);
+      const scale = this.clock.paused ? 0 : (this.clock.scale || 1);
       tod = (this.clock.tod + (performance.now() - this.clockAt) / 1000 * scale / 1200) % 1;
       bright = this.clock.bright_night;
     }
     this.tod = tod;
     const ang = (tod - 0.25) * Math.PI * 2;
     const sunY = Math.sin(ang), sunX = Math.cos(ang);
-    const sunDir = new THREE.Vector3(sunX, sunY, 0.25).normalize();
+    const sunDir = v.sun.set(sunX, sunY, 0.25).normalize();
+    v.moon.copy(sunDir).negate();
     let day = clamp((sunY + 0.12) / 0.4);
     if (bright) day = Math.max(day, 0.78);
-    const overcast = c.cloud * 0.35 + c.storm * 0.35 + c.rain * 0.15;
+    const precip = c.rain + c.snow;
+    // how closed the cloud deck is overhead: a full deck takes the direct sun away
+    const deckK = smoothstep(0.72, 0.97, c.cloud);
+    const overcast = clamp(Math.max(c.cloud * 0.35, deckK * 0.46) + c.storm * 0.35 + c.rain * 0.15 + c.snow * 0.1);
     this.daylight = day * (1 - overcast);
-    // colours
-    const dusk = clamp(1 - Math.abs(sunY) / 0.25) * (sunY > -0.2 ? 1 : 0);
-    const nightTop = new THREE.Color(0.02, 0.03, 0.08), dayTop = new THREE.Color(0.24, 0.47, 0.86);
-    const nightHor = new THREE.Color(0.05, 0.06, 0.1), dayHor = new THREE.Color(0.64, 0.78, 0.92), duskHor = new THREE.Color(0.95, 0.52, 0.3);
-    const grey = new THREE.Color(0.52, 0.55, 0.6);
-    const top = nightTop.clone().lerp(dayTop, day).lerp(grey.clone().multiplyScalar(day * 0.8 + 0.05), overcast * 1.2);
-    const hor = nightHor.clone().lerp(dayHor, day).lerp(duskHor, dusk * 0.7 * (1 - overcast)).lerp(grey.clone().multiplyScalar(day * 0.9 + 0.06), overcast);
-    // fog colour follows the horizon
-    const fogCol = hor.clone().lerp(new THREE.Color(0.75, 0.78, 0.82).multiplyScalar(day * 0.9 + 0.1), c.fog * 0.6);
-    if (this.game.underwater) { fogCol.setRGB(0.05, 0.16, 0.3); }
-    this.skyMat.uniforms.uTop.value.copy(top);
-    this.skyMat.uniforms.uHorizon.value.copy(hor);
-    this.skyMat.uniforms.uBottom.value.copy(hor.clone().multiplyScalar(0.6));
-    this.skyMat.uniforms.uSunDir.value.copy(sunDir);
-    this.skyMat.uniforms.uSunGlow.value.setRGB(1.0, 0.8, 0.5).multiplyScalar(clamp(sunY + 0.3) * (1 - overcast));
-    this.skyMat.uniforms.uFlash.value = this.flash;
+    const night = clamp(1 - day * 1.6);
+    // golden hour: strongest with the sun just above the horizon, gone by mid-morning
+    const dusk = clamp(1 - Math.abs(sunY + 0.02) / 0.3) * (sunY > -0.18 ? 1 : 0);
+    // ---- sky colours: blue by day, warm at golden hour, deep blue at night, grey under a deck of cloud
+    const greyK = clamp(smoothstep(0.45, 0.95, c.cloud) * 0.85 + c.storm * 0.4 + precip * 0.35);
+    const grey = v.tmp.copy(GREY).lerp(STORM_GREY, c.storm).multiplyScalar(day * 0.85 + 0.05);
+    const top = v.top.copy(NIGHT_TOP).lerp(DAY_TOP, day).lerp(DUSK_TOP, dusk * 0.45 * (1 - greyK)).lerp(grey, greyK);
+    const hor = v.hor.copy(NIGHT_HOR).lerp(DAY_HOR, day).lerp(DUSK_HOR, dusk * 0.7 * (1 - greyK));
+    hor.lerp(grey.multiplyScalar(1.12), greyK);
+    // the haze is the colour of the horizon, paler in fog (darker in a storm); the sky's horizon is the same colour, so
+    // the faded edge of the world, the sky and far clouds meet without a seam
+    const fogCol = v.fog.copy(hor).lerp(v.tmp.setRGB(0.76, 0.79, 0.83).multiplyScalar((day * 0.9 + 0.1) * (1 - c.storm * 0.5) * (1 - clamp(precip) * 0.15)), c.fog * 0.6);
+    if (this.game.underwater) fogCol.setRGB(0.05, 0.16, 0.3);
+    const su = this.skyMat.uniforms;
+    su.uTop.value.copy(top);
+    su.uHorizon.value.copy(fogCol);
+    su.uBottom.value.copy(fogCol).multiplyScalar(0.97);
+    su.uSunDir.value.copy(sunDir);
+    su.uMoonDir.value.copy(v.moon);
+    su.uSunGlow.value.setRGB(1.0, 0.8, 0.52).multiplyScalar(clamp(sunY + 0.3) * (1 - overcast) * (1 + dusk * 0.6));
+    su.uFlash.value = this.flash * this.flashK;
+    su.uDusk.value = dusk;
+    su.uNight.value = night;
+    su.uOvercast.value = Math.max(overcast, greyK);
     this.sky.position.copy(camPos);
     this.stars.position.copy(camPos);
     this.stars.rotation.x = ang * 0.5;
-    this.starMat.opacity = clamp(1 - day * 1.6) * (1 - c.cloud * 0.8);
+    this.starMat.uniforms.uOpacity.value = clamp(1 - day * 1.6) * (1 - c.cloud * 0.85);
+    this.starMat.uniforms.uTime.value = this.time;
+    this.starMat.uniforms.uSunDir.value.copy(sunDir);
     this.sun.position.set(camPos.x + sunDir.x * 800, camPos.y + sunDir.y * 800, camPos.z + sunDir.z * 800);
     this.sun.lookAt(camPos);
     this.sun.material.opacity = clamp(1 - overcast * 1.4);
     this.moon.position.set(camPos.x - sunDir.x * 800, camPos.y - sunDir.y * 800, camPos.z - sunDir.z * 800);
     this.moon.lookAt(camPos);
     this.moon.material.opacity = clamp(1 - c.cloud) * 0.95;
-    // world shader uniforms
+    // ---- world shader uniforms
     const sh = this.game.world.materials.shared;
     sh.uDaylight.value = 0.12 + this.daylight * 0.98;
-    sh.uSkyColor.value.setRGB(1, 1, 1).lerp(new THREE.Color(1.0, 0.82, 0.68), dusk * 0.5).lerp(new THREE.Color(0.55, 0.6, 0.85), clamp(1 - day));
+    sh.uSkyColor.value.setRGB(1, 1, 1).lerp(v.tmp.setRGB(1.0, 0.82, 0.68), dusk * 0.5).lerp(v.tmp.setRGB(0.55, 0.6, 0.85), clamp(1 - day));
     sh.uMinLight.value = bright ? 0.32 : 0.035;
     sh.uFogColor.value.copy(fogCol);
+    // haze: gentle with distance, thick in fog, heavier in rain and snow; warm toward a low sun
+    const fogOn = gs.fog !== false;
     const vd = this.game.world.viewDist * 16;
-    let far = vd * (1 - c.fog * 0.65) * (1 - c.snow * 0.45) * (1 - c.rain * 0.18);
-    let near = far * 0.55;
-    if (this.game.underwater) { near = 2; far = 22; }
+    let far = vd * (1 - c.fog * 0.45) * (1 - c.snow * 0.3) * (1 - c.rain * 0.12);
+    let near = far * 0.74;
+    let haze = 0.0016 + c.fog * 0.022 + c.rain * 0.004 + c.snow * 0.009 + overcast * 0.0012;
+    if (!fogOn) { haze = 0; far = vd * 1.02; near = vd * 0.9; }
+    if (this.game.underwater) { near = 2; far = 22; haze = 0.08; }
     sh.uFogNear.value = near;
     sh.uFogFar.value = far;
-    sh.uSunDir.value.copy(sunDir.y > 0 ? sunDir : sunDir.clone().negate());
+    sh.uHaze.value = haze;
+    sh.uFogSun.value.setRGB(0.55, 0.36, 0.16).multiplyScalar((0.25 + dusk * 0.9) * clamp(sunY + 0.15) * (1 - overcast) * (fogOn ? 1 : 0));
+    sh.uHazeDir.value.copy(sunDir);
+    sh.uSunDir.value.copy(sunDir.y > 0 ? sunDir : v.moon);
+    this.particles.setFog(fogCol, near, far, haze);
+    this.glow.setFog(near, far, haze);
     // sun (or moon) and sky light, shared by the world and every person so they are lit as one scene:
-    // warm direct sun with cool sky fill by day, golden at dusk, soft and flat under cloud, blue moonlight at night
-    {
-      const up = sunDir.y > 0;
-      const direct = up ? clamp(day * 1.15) * clamp(1 - overcast * 1.5) : clamp(-sunY * 3) * 0.4 * clamp(1 - c.cloud * 1.2);
-      const sunTint = up ? new THREE.Color(1.0, 0.95, 0.86).lerp(new THREE.Color(1.0, 0.64, 0.4), dusk * 0.85) : new THREE.Color(0.68, 0.76, 1.0);
-      const skyTint = new THREE.Color(0.58, 0.66, 1.0).lerp(new THREE.Color(0.86, 0.91, 1.0), day).lerp(new THREE.Color(0.95, 0.85, 0.88), dusk * 0.4)
-        .lerp(new THREE.Color(0.9, 0.92, 0.95), overcast * 0.8);
-      const ambI = 0.5 + overcast * 0.28 + (bright ? 0.2 : 0), sunI = 0.6 * direct;
-      sh.uAmbColor.value.copy(skyTint).multiplyScalar(ambI);
-      sh.uSunColor.value.copy(sunTint).multiplyScalar(sunI);
-      PERSON_LIGHT.uSunDir.value.copy(sh.uSunDir.value);
-      PERSON_LIGHT.uSunColor.value.copy(sunTint);
-      PERSON_LIGHT.uAmbColor.value.copy(skyTint);
-      PERSON_LIGHT.uDirect.value = direct;
-    }
+    // warm direct sun with cool sky fill by day, golden and strong low over the horizon, soft and flat under cloud,
+    // blue moonlight at night
+    const up = sunDir.y > 0;
+    const direct = up ? clamp((sunY + 0.04) / 0.2) * clamp(1 - overcast * 1.5) * (1 - deckK * 0.85) : clamp(-sunY * 3) * 0.4 * clamp(1 - c.cloud * 1.2);
+    const sunTint = up ? v.sunTint.setRGB(1.0, 0.95, 0.86).lerp(v.tmp.setRGB(1.0, 0.6, 0.32), dusk * 0.9) : v.sunTint.setRGB(0.68, 0.76, 1.0);
+    const skyTint = v.skyTint.setRGB(0.58, 0.66, 1.0).lerp(v.tmp.setRGB(0.86, 0.91, 1.0), day).lerp(v.tmp.setRGB(0.95, 0.82, 0.86), dusk * 0.45)
+      .lerp(v.tmp.setRGB(0.9, 0.92, 0.95), overcast * 0.8);
+    const ambI = 0.5 + overcast * 0.28 + (bright ? 0.2 : 0) - dusk * 0.06 * (1 - overcast), sunI = 0.6 * direct * (1 + 0.3 * dusk);
+    sh.uAmbColor.value.copy(skyTint).multiplyScalar(ambI);
+    sh.uSunColor.value.copy(sunTint).multiplyScalar(sunI);
+    PERSON_LIGHT.uSunDir.value.copy(sh.uSunDir.value);
+    PERSON_LIGHT.uSunColor.value.copy(sunTint);
+    PERSON_LIGHT.uAmbColor.value.copy(skyTint);
+    PERSON_LIGHT.uDirect.value = direct;
     sh.uTime.value = this.time;
     sh.uWind.value = c.wind + c.storm * 0.6;
     sh.uWindDir.value.set(t.windDir[0], t.windDir[1]);
+    // snow cover and wet ground (the server's regional depth, eased) and biome colours
     sh.uSnow.value = c.snowCover;
     sh.uWet.value = c.wet;
-    sh.uFlash.value = this.flash;
+    sh.uSnowField.value.set(this.snowField);
+    let smax = 0;
+    for (let i = 0; i < 16; i++) if (this.snowField[i] > smax) smax = this.snowField[i];
+    sh.uSnowMax.value = smax;
+    if (this.snowWin) sh.uSnowWin.value.set(this.snowWin.x0, this.snowWin.z0, this.snowWin.G, this.snowWin.cell);
+    sh.uAltSnowY.value = this.gen === 1 ? 86 : 96;
+    sh.uGroundFx.value = gs.ground_fx === false ? 0 : 1;
+    sh.uTintOn.value = gs.biome_colors === false ? 0 : 1;
+    sh.uFlash.value = this.flash * this.flashK;
     const sp = this.seasonP;
     const seasons = ['spring', 'summer', 'autumn', 'winter'];
     const si = seasons.indexOf(this.season);
@@ -271,67 +388,67 @@ export class Environment {
     sh.uLeaf.value.setRGB(lerp(lA[0], lB[0], blend), lerp(lA[1], lB[1], blend), lerp(lA[2], lB[2], blend));
     // scene lights for entities
     this.ambient.intensity = 0.5 + this.daylight * 0.45 + (bright ? 0.25 : 0);
-    this.ambient.color.copy(top).lerp(new THREE.Color(1, 0.98, 0.95), 0.88);
+    this.ambient.color.copy(top).lerp(v.tmp.setRGB(1, 0.98, 0.95), 0.88);
     this.hemi.intensity = 0.15 + this.daylight * 0.35;
     this.sunLight.intensity = Math.max(0, sunY) * (1 - overcast) * 1.1;
     this.sunLight.position.set(camPos.x + sunDir.x * 50, camPos.y + Math.abs(sunDir.y) * 50, camPos.z + sunDir.z * 50);
     this.sunLight.target.position.copy(camPos);
-    // lightning fades; storms make their own
+    // lightning fades; storms make their own - bolts now and then, and flashes inside the clouds more often
     this.flash = Math.max(0, this.flash - dt * 2.5);
     this.boltMat.opacity = Math.max(0, this.boltMat.opacity - dt * 3);
     if (c.storm > 0.5 && Math.random() < dt * 0.04 * c.storm) this.lightning(null);
-    this._clouds(dt, camPos, day, overcast);
+    else if (c.storm > 0.3 && Math.random() < dt * 0.16 * c.storm) this.lightning(null, true);
+    // ---- clouds
+    const cloudsOn = gs.clouds !== false;
+    this.clouds.visible = cloudsOn;
+    this._clouds(dt, camPos, day, overcast, dusk, night, sunDir, sunTint, skyTint, direct, precip);
+    sh.uCloudShadow.value = cloudsOn && gs.cloud_shadows !== false ? 0.55 * clamp((sunY - 0.02) / 0.15) * (1 - smoothstep(0.82, 1.02, sh.uCloudCover.value)) : 0;
+    // ---- rain and snow, ambient particles, lamp glow; the wind and rain heard, muffled under a roof
     this._precip(dt, camPos);
+    const audio = this.game.audio;
+    if (audio && audio.updateAmbience) audio.updateAmbience(this, this.game.world.rainHeight(Math.floor(camPos.x), Math.floor(camPos.z)) > camPos.y + 0.5);
+    const pe = this._pe;
+    pe.wind[0] = t.windDir[0]; pe.wind[1] = t.windDir[1];
+    pe.windSpeed = 0.6 + c.wind * 4 + c.storm * 3;
+    pe.wind01 = clamp(c.wind + c.storm * 0.5);
+    pe.daylight = 0.12 + this.daylight * 0.9;
+    pe.night = night;
+    pe.season = this.season;
+    pe.temp = t.temp;
+    pe.raining = precip;
+    pe.density = 1;
+    this.particles.update(dt, camPos, pe);
+    const pp = this.game.player && this.game.player.pos;
+    this.shadows.update(dt, sunDir, pp && !(this.game.admin && this.game.admin.active) ? v.at.set(pp[0], pp[1], pp[2]) : camPos);
+    this.glow.update(dt, camPos, clamp(1 - this.daylight * 1.25 + overcast * 0.2));
   }
 
-  _clouds(dt, camPos, day, overcast) {
-    const c = this.cur, t = this.target;
-    this.cloudOffset.x += t.windDir[0] * (1.5 + c.wind * 6) * dt;
-    this.cloudOffset.y += t.windDir[1] * (1.5 + c.wind * 6) * dt;
-    const cell = this.cloudCell, N = this.cloudN;
-    const ox = Math.floor((camPos.x - this.cloudOffset.x) / cell) - (N >> 1);
-    const oz = Math.floor((camPos.z - this.cloudOffset.y) / cell) - (N >> 1);
-    const cover = Math.round((0.15 + c.cloud * 0.75 + c.storm * 0.15) * 40);
-    const key = ox + ',' + oz + ',' + cover;
-    if (key !== this.cloudKey) {
-      this.cloudKey = key;
-      const m = new THREE.Matrix4();
-      let n = 0;
-      const thr = cover / 40;
-      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-        const gx = ox + i, gz = oz + j;
-        const v = this._cloudNoise(gx, gz);
-        if (v < thr) {
-          const thick = v < thr - 0.25 ? 2 : 1;
-          m.makeScale(1, thick, 1);
-          m.setPosition(gx * cell + cell / 2, 0, gz * cell + cell / 2);
-          this.clouds.setMatrixAt(n++, m);
-        }
-      }
-      this.clouds.count = n;
-      this.clouds.instanceMatrix.needsUpdate = true;
-    }
-    this.clouds.position.set(this.cloudOffset.x, 142, this.cloudOffset.y);
-    const g = 0.35 + day * 0.65;
-    const dark = 1 - c.storm * 0.55 - c.rain * 0.2;
-    this.cloudMat.color.setRGB(g * dark, g * dark, g * dark * 1.03);
-    this.cloudMat.emissive.setRGB(0.08 * g + this.flash * 0.6, 0.08 * g + this.flash * 0.6, 0.1 * g + this.flash * 0.7);
-    this.cloudMat.opacity = 0.7 + overcast * 0.25;
-  }
-
-  _cloudNoise(x, z) {
-    // value noise of two octaves on the cloud grid
-    const v = (a, b) => {
-      let h = Math.imul(a, 374761393) + Math.imul(b, 668265263) | 0;
-      h = Math.imul(h ^ (h >>> 13), 1274126177);
-      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-    };
-    const smoothN = (x, z, s) => {
-      const fx = x / s, fz = z / s, ix = Math.floor(fx), iz = Math.floor(fz), tx = fx - ix, tz = fz - iz;
-      const u = tx * tx * (3 - 2 * tx), w = tz * tz * (3 - 2 * tz);
-      return lerp(lerp(v(ix, iz), v(ix + 1, iz), u), lerp(v(ix, iz + 1), v(ix + 1, iz + 1), u), w);
-    };
-    return smoothN(x, z, 6) * 0.65 + smoothN(x + 100, z - 50, 2.5) * 0.35;
+  _clouds(dt, camPos, day, overcast, dusk, night, sunDir, sunTint, skyTint, direct, precip) {
+    const c = this.cur, t = this.target, w = this._cw, v = this._v;
+    // coverage, thickness, height and darkness by the weather: scattered heaps when fair, a grey deck when
+    // overcast, a low soft ceiling in rain and snow, thick dark cloud in a storm
+    const cover = clamp(0.3 + c.cloud * 0.74 + c.storm * 0.2 + precip * 0.22, 0, 1.06);
+    const deck = smoothstep(0.72, 1.0, cover);
+    w.cover = cover;
+    w.scale = lerp(4.6, 7.5, deck);
+    w.thick = lerp(18, 10, deck) + c.storm * 30 + precip * 5;
+    w.base = 160 - c.storm * 30 - clamp(precip) * 16 - deck * 6;
+    w.lift = 14 * (1 - deck);
+    const g = lerp(1.0, 0.74, deck) * (1 - clamp(precip) * 0.24) * (1 - c.storm * 0.55);
+    w.albedo.setRGB(g, g, g * 1.02);
+    // light on the clouds: the sun (golden when low) or the moon, and the sky
+    const up = sunDir.y > -0.05;
+    w.sunDir.copy(up ? sunDir : v.moon);
+    if (up) w.sun.copy(sunTint).multiplyScalar(0.72 * clamp((sunDir.y + 0.08) / 0.25) * (1 - overcast * 0.7));
+    else w.sun.setRGB(0.1, 0.12, 0.18).multiplyScalar(1 - c.cloud * 0.6);
+    w.amb.copy(skyTint).multiplyScalar(0.2 + day * 0.78).lerp(v.tmp.setRGB(0.05, 0.06, 0.1), night * 0.6);
+    w.rim = dusk * (1 - overcast * 0.85) * 0.85;
+    w.wind[0] = t.windDir[0]; w.wind[1] = t.windDir[1];
+    w.speed = 1.6 + c.wind * 6 + c.storm * 5;
+    w.flash = this.flash;
+    w.flashPos[0] = this.flashPos[0]; w.flashPos[1] = this.flashPos[1];
+    w.high = clamp(1 - deck * 1.4 - c.storm) * clamp(0.3 + c.cloud);
+    this.clouds.update(dt, camPos, w);
   }
 
   _precip(dt, camPos) {
@@ -342,7 +459,8 @@ export class Environment {
     const rainN = Math.floor(this.rainN * clamp(c.rain * 1.3));
     const snowN = Math.floor(this.rainN * clamp(c.snow * 1.3));
     const enabled = this.game.settings ? this.game.settings.graphics.weather_particles !== false : true;
-    // rain
+    // drops and flakes fall until they reach the highest block that keeps rain off (world.rainHeight: roofs, leaves,
+    // water) - never into a building or under a roof - and start again round the camera above it
     const rp = this.rain.geometry.attributes.position.array;
     const d = this.drops;
     for (let i = 0; i < this.rainN; i++) {
