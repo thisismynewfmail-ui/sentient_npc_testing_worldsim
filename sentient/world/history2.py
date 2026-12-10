@@ -183,6 +183,8 @@ class History2(History):
         eid = super().log(year, etype, text, civs, towns, persons, imp)
         if any(c in self._hidden_civs for c in civs) or any(t in self._hidden_towns for t in towns):
             self.events[eid]["secret"] = True
+        elif getattr(self, "_held", None) is not None and imp >= 2:
+            self._held.append((year, text))           # the first peoples rising: told after the chronicle's opening line
         elif self._progress is not None and imp >= 2 and year >= START_YEAR and year - self._last_told >= 6:
             self._last_told = year
             try:
@@ -208,9 +210,13 @@ class History2(History):
             for pc in self.precursors:
                 progress("Before memory: %s, %d to %d, ended by %s" % (pc["name"], pc["start"], pc["end"], pc["fate"]), 0.0)
         self._found_hidden()
+        self._held = [] if progress else None
         self._found_civs()
+        held, self._held = self._held or [], None
         if progress:
             progress("The chronicle begins: %d peoples in the year %d" % (len([c for c in self.civs if not c.get("hidden")]), START_YEAR), 0.0)
+            for (year, text) in held[:12]:
+                progress("Year %d: %s" % (year, text), 0.0)
         for y in range(START_YEAR, START_YEAR + self.years):
             self._year(y)
             if progress and (y - START_YEAR) % 25 == 0 and y - self._last_told >= 25:

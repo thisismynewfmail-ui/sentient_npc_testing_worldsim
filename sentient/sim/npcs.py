@@ -1105,12 +1105,18 @@ class NPCManager:
             br.step(self, dt)
         if br.current is None or (br.current and br.current.mover is None and br.current.name not in ("sleep", "sit")):
             # gravity when standing still
-            if not n.sitting and not n.sleeping:
+            if not n.sitting and not n.sleeping and getattr(n, "clinging", False):
+                n.vel = [0.0, 0.0, 0.0]          # holding on up a scaffold or a ladder (a builder at work up there)
+                n.fall_start = None
+            elif not n.sitting and not n.sleeping:
                 n.vel[0] *= 0.5
                 n.vel[2] *= 0.5
                 p, v, og, _ = nav.move_entity(self.s.world, n.pos, n.vel, dt, h=nav.DUCK_H if n.crouch else nav.STAND_H)
                 if og and n.fall_start is not None:
                     self._landed(n)
+                if not og and nav.is_ladder(self.s.world, int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))):
+                    v[1] = max(v[1], -0.9)        # on a ladder or scaffolding people climb down; they don't fall
+                    n.fall_start = None
                 n.pos, n.vel, n.on_ground = p, v, og
         if not n.on_ground and n.fall_start is None and n.vel[1] < -1:
             n.fall_start = n.pos[1]
@@ -3593,16 +3599,235 @@ class NPCManager:
             self.hear_noise(n.pos, 0.5, "break", n.id)
         return placed
 
+    # -- building v2 (ai/buildmind.py, actions.Build): the questions a builder asks about the site ---------------
+    def build_claim(self, n, tid, proj):
+        c = self.s.townreg.claim_slice(tid, proj, n.id)
+        if c:
+            d = n.d.setdefault("bld", {})
+            d["slice"] = [c["a"], c["b"]]
+            crew = [nid for nid in (proj.get("claims") or {}) if nid != n.id]
+            d["crew"] = crew[:6]
+        return c
+
+    def build_open_indices(self, tid, proj, a, b):
+        return self.s.townreg.open_indices(proj, a, b)
+
+    def build_cell(self, tid, proj, i):
+        return self.s.townreg.world_cell(tid, proj, i)
+
+    def build_block_of(self, tid, proj, i):
+        """The block that goes at index i (after the crew's substitutes), or 0."""
+        order, _ = self.s.townreg.project_order(proj)
+        if i >= len(order):
+            return 0
+        bid = order[i][3]
+        sub = (proj.get("subst") or {}).get(str(bid))
+        return int(sub or 0) if sub is not None else bid
+
+    def build_needs_material(self, proj, i):
+        return self.s.townreg.needs_material(proj, i)
+
+    def build_depot(self, tid, proj):
+        return self.s.townreg.depot(tid, proj)
+
+    def build_in_reach(self, n, cell, far=0, inside_ok=False, tid=None, proj=None):
+        """Can they lay block `cell` from where they are?  Arm's reach from the eyes, with a clear line to the block
+        (never through a wall - only through the old ground their own design replaces); far=1: a long pole (further,
+        over obstacles); far=2: any way at all.  Nobody lays a block into the space they stand in, except scaffolding
+        (inside_ok)."""
+        from ..ai import buildmind as BM
+        if cell is None:
+            return False
+        # their body (0.6 wide, 1.8 tall) must not reach into the block's space: nobody walls themselves in
+        inside = abs(n.pos[0] - (cell[0] + 0.5)) < 0.8 and abs(n.pos[2] - (cell[2] + 0.5)) < 0.8 and n.pos[1] - 0.1 < cell[1] + 1 \
+            and n.pos[1] + 1.8 > cell[1]
+        if inside and not inside_ok:
+            return False
+        if far >= 2:
+            return True
+        if far == 1:
+            return BM.can_reach(self.s.world, n.pos, cell, None, reach=BM.REACH_POLE, los=False)
+        dig = self.s.townreg.dig_through(tid, proj) if proj is not None else None
+        return BM.can_reach(self.s.world, n.pos, cell, lambda b_: bool(B.SOLID[b_]), passable=dig)
+
+    @staticmethod
+    def _work_node(world, x, y, z):
+        """A cell to work from: somewhere to stand, or a section of scaffolding to cling to."""
+        ok = nav.node_ok(world, x, y, z)
+        if ok:
+            return ok
+        v = world.get(x, y, z)
+        if v and B.SHAPE[v] == "scaffold":
+            above = world.get(x, y + 1, z)
+            if above is not None and not (above and B.SOLID[above]):
+                return (float(y), nav.STAND_H)
+        return None
+
+    def build_spot(self, n, tid, proj, cell, far=0, avoid=(), also=(), no_perch=False):
+        """Where to stand to reach `cell`: standable (or on scaffolding already up), within reach with a clear line
+        to it, never where the building's own blocks will go (feet or head), and the nearest such spot to the
+        builder, weighing the walk against how comfortably the block is reached."""
+        from ..ai import buildmind as BM
+        cells, _ = self.s.townreg.project_cells(tid, proj)
+        taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
+                 for o in self.active.values() if o is not n}
+        p = self.s.player.pos
+        taken.add((int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2]))))
+        taken.update(avoid)                                  # spots this builder found no way to
+        solid = (lambda b_: bool(B.SOLID[b_])) if far == 0 else None
+        also = [oc for oc in also if oc]
+        floors = self.s.townreg.project_floors(tid, proj)
+
+        def key(c):
+            # the walk, how comfortably the block is reached, how many of the next blocks are reached from there too - and
+            # whether it is a floor to stand on (the ground, a slab, the stairs) or the top of a wall or roof going up,
+            # which nobody can get to without scaffolding
+            below = (c[0], c[1] - 1, c[2])
+            perch = (60.0 if no_perch else 6.0) if (below in cells and below not in floors) else 0.0
+            return math.dist(c, n.pos) * 0.6 + BM.eye_dist(c, cell) + perch - 1.2 * sum(1 for oc in also if BM.eye_dist(c, oc) <= BM.REACH - 0.3)
+        spots = BM.work_spots(self.s.world, cell, self._work_node, avoid=cells | taken, radius=4 if far == 0 else 6, solid=solid,
+                              key=key, want=1, reach=BM.REACH if far == 0 else BM.REACH_POLE, passable=self.s.townreg.dig_through(tid, proj))
+        return spots[0] if spots else None
+
+    def build_is_perch(self, tid, proj, spot):
+        """Is this spot up on the building itself - the top of a wall or roof going up, not a floor, the ground or
+        scaffolding - which nobody can get to without scaffolding?"""
+        if spot is None:
+            return False
+        cells, _ = self.s.townreg.project_cells(tid, proj)
+        below = (spot[0], spot[1] - 1, spot[2])
+        at = self.s.world.get(*spot)
+        if at and B.SHAPE[at] == "scaffold":
+            return False
+        return below in cells and below not in self.s.townreg.project_floors(tid, proj)
+
+    def build_spot_near(self, n, cell):
+        return nav.nearest_standable(self.s.world, int(cell[0]), int(cell[1]), int(cell[2]), 3)
+
+    def build_in_the_way(self, n, tid, proj):
+        """Is this builder standing where a block of the building is still to go (their feet or head)?"""
+        cells, _ = self.s.townreg.project_cells(tid, proj)
+        x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
+        w = self.s.world
+        for c in ((x, y, z), (x, y + 1, z)):
+            if c in cells:
+                cur = w.get(*c)
+                if not (cur and B.SOLID[cur]):
+                    return True
+        return False
+
+    def build_step_aside(self, n, tid, proj):
+        """The nearest place to stand that no block of the building will take (same level first)."""
+        cells, _ = self.s.townreg.project_cells(tid, proj)
+        x, y, z = int(math.floor(n.pos[0])), int(math.floor(n.pos[1] + 0.05)), int(math.floor(n.pos[2]))
+        w = self.s.world
+        taken = {(int(math.floor(o.pos[0])), int(math.floor(o.pos[1] + 0.05)), int(math.floor(o.pos[2])))
+                 for o in self.active.values() if o is not n}
+        best = None
+        for dy in (0, 1, -1, 2, -2, 3, -3, 4, -4):
+            for dx in range(-3, 4):
+                for dz in range(-3, 4):
+                    c = (x + dx, y + dy, z + dz)
+                    if c in cells or (c[0], c[1] + 1, c[2]) in cells or c in taken:
+                        continue
+                    ok = nav.node_ok(w, *c)
+                    if ok and ok[1] >= nav.STAND_H:
+                        d = dx * dx + dz * dz + dy * dy * 3
+                        if best is None or d < best[0]:
+                            best = (d, c)
+        return best[1] if best else None
+
+    def build_scaffold_plan(self, n, tid, proj, cell, avoid_cols=()):
+        """Scaffolding that would let them reach `cell`: a column outside the building, bottom up (or None)."""
+        from ..ai import buildmind as BM
+        _, foot = self.s.townreg.project_cells(tid, proj)
+        y = proj.get("y") or int(n.pos[1])
+        return BM.scaffold_column(self.s.world, cell, foot, y, lambda b_: bool(B.SOLID[b_]), passable=self.s.townreg.dig_through(tid, proj),
+                                  avoid_cols=avoid_cols)
+
+    def build_scaffold_block(self, n, tid, proj, cell):
+        ok = self.s.townreg.put_scaffold(tid, proj, cell)
+        if ok:
+            self.hear_noise(n.pos, 0.4, "break", n.id)
+        return ok
+
+    def build_place(self, n, tid, proj, i):
+        r = self.s.townreg.place_index(tid, proj, i, place=True)
+        if r is False:
+            # someone in the way: a crewmate standing there is asked to step aside (and the debug view says who)
+            c = self.s.townreg.world_cell(tid, proj, i)
+            d = n.d.setdefault("bld", {})
+            d["blocked_by"] = None
+            for o in self.active.values():
+                if o is not n and c and abs(o.pos[0] - (c[0] + 0.5)) < 0.8 and abs(o.pos[2] - (c[2] + 0.5)) < 0.8 \
+                        and o.pos[1] - 0.1 < c[1] + 1 and o.pos[1] + 1.8 > c[1]:
+                    d["blocked_by"] = o.name.split(" ")[0]
+                    if o.d.get("bld"):
+                        o.d["bld"]["nudge"] = True
+            pp = self.s.player.pos
+            if c and d["blocked_by"] is None and abs(pp[0] - (c[0] + 0.5)) < 0.8 and abs(pp[2] - (c[2] + 0.5)) < 0.8 \
+                    and pp[1] - 0.1 < c[1] + 1 and pp[1] + 1.8 > c[1]:
+                d["blocked_by"] = "you"
+        if r:
+            self.swarm.deposit(tid, n.pos, "build", 0.35)
+            self.hear_noise(n.pos, 0.5, "break", n.id)
+            d = n.d.setdefault("bld", {})
+            d["last"] = list(r[:3])
+            d["state"] = "laying"
+        return r
+
+    def build_settle(self, n, tid, proj, i):
+        """Tick off block i if it is already as designed (nothing to lay there); True if it was."""
+        reg = self.s.townreg
+        if reg.satisfied(tid, proj, i):
+            reg.place_index(tid, proj, i, place=True)
+            return True
+        return False
+
+    def build_release(self, n, tid, proj):
+        self.s.townreg.release_slice(proj, n.id)
+
+    def build_signal(self, n, tid, kind):
+        self.swarm.deposit(tid, n.pos, kind, 1.5)
+
+    def upgrade_station(self, n, a):
+        return self.s.townreg.upgrade_station(a, n.id)
+
+    def station_to_upgrade(self, n):
+        """A store owner's profession block that the town's stock could now raise a tier (or None)."""
+        job = n.d.get("job") or {}
+        if not job.get("key") or not job.get("anchor"):
+            return None
+        e = self.s.townreg.by_key.get(job["key"])
+        if not e or e.get("owner") != n.id:
+            return None
+        from ..items import crafting as K
+        st = self.s.townreg.state.get(n.town) or {}
+        for a in e.get("anchors", []):
+            if a.get("k") == "station" and list(a.get("p", [])) == list(job["anchor"]):
+                tier = int(a.get("tier", 1) or 1)
+                if tier >= 3 or not K.UPGRADES.get((a.get("station"), tier + 1)):
+                    return None
+                if st.get("stock", {}).get("ore", 0) < 6 or st.get("treasury", 0) < 150 + 200 * tier:
+                    return None
+                return a
+        return None
+
     def projects(self, tid):
         return self.s.townreg.state.get(tid, {}).get("projects", [])
 
     def swarm_project(self, n):
+        """A project this person would answer the call of: their trade, or a strong enough building signal nearby
+        (the swarm field; ai/swarm.py).  Children, the very old and anyone in a bad way don't answer."""
         projs = self.projects(n.town)
-        if not projs:
+        if not projs or n.age < 16 or n.age > 72 or n.body.health() < 0.5:
             return None
         s, where = self.swarm.sense(n.town, n.pos, "build", 40)
+        n.d["build_signal"] = round(s, 3)
         if n.profession in ("builder", "mason", "carpenter", "laborer") or s > 0.2:
-            return (n.town, projs[0])
+            # the project with the fewest hands first, so crews spread over the sites
+            proj = min(projs, key=lambda p_: len(p_.get("claims") or {}))
+            return (n.town, proj)
         return None
 
     def willing(self, n, kind):
@@ -3719,6 +3944,35 @@ class NPCManager:
                                      % ("book" if out == "book" else "note", title, topic)}], cb, max_tokens=260)
             return body
         return body
+
+    def word_sign(self, owner_id, pos, name, label, town):
+        """The owner of a new building writes the line under its name on the sign over the door (language model;
+        nothing happens without one, or when the owner is not about)."""
+        n = self.active.get(owner_id)
+        if n is None or not self.llm_ok():
+            return False
+        self.stats["llm"] = self.stats.get("llm", 0) + 1
+
+        def cb(res, pos=list(pos), name=name):
+            line = (res or {}).get("text") or ""
+            self.s.inbox.put((None, {"t": "_sign_text", "pos": pos, "name": name, "line": line}))
+        self.s.app.llm.request([{"role": "system", "content": SOC.persona_prompt(n, self, "no one")},
+                                {"role": "user", "content": "You have just opened your new %s, %s, in %s. Write the one short line "
+                                 "that goes on the sign over the door, under its name - an invitation or a promise in your own "
+                                 "words, at most eight words. Reply with that line only." % (label.lower(), name, (town or {}).get("name", "town"))}],
+                               cb, max_tokens=40)
+        return True
+
+    @staticmethod
+    def sign_line(text):
+        """A model's reply made fit for a sign: the first real line, no quotes or labels, at most 60 characters."""
+        for ln in str(text or "").replace("\r", "").split("\n"):
+            ln = ln.strip().strip('"\'*`').strip()
+            if ln.lower().startswith(("sign:", "line:")):
+                ln = ln.split(":", 1)[1].strip().strip('"\'')
+            if ln:
+                return ln[:60]
+        return ""
 
     # -- speech, conversation ---------------------------------------------------------
     def say(self, n, text):
@@ -4550,7 +4804,41 @@ class NPCManager:
                 "light": n.debug.get("light"), "touch": n.debug.get("last_touch"),
                 "pc": [[pc.get("id"), pc.get("kind")] for pc in n.percepts if pc.get("kind") in ("person", "creature", "weapon_aimed", "corpse")][:8],
                 "stress": round(n.mind.stress, 2), "drive": n.d.get("moral_last"), "paused": bool(n.d.get("paused")),
-                "held": self._held_view(n)}
+                "held": self._held_view(n), "bld": self._build_view(n, br)}
+
+    def _build_view(self, n, br):
+        """F10: a builder's plan - the next blocks they mean to lay, where they stand, their crew and why they joined,
+        what they wait for and what the crew is substituting."""
+        d = n.d.get("bld")
+        act = br.current if br else None
+        if not d or not act or getattr(act, "name", None) != "build":
+            return None
+        tid, proj = getattr(act, "tid", None), getattr(act, "proj", None)
+        if not proj or not tid:
+            return None
+        reg = self.s.townreg
+        nxt = []
+        for i in (getattr(act, "queue", None) or [])[:8]:
+            c = reg.world_cell(tid, proj, i)
+            if c:
+                order, _ = reg.project_order(proj)
+                bid = order[i][3]
+                bid = int((proj.get("subst") or {}).get(str(bid), bid))
+                nxt.append([c[0], c[1], c[2], B.BLOCKS[bid]["name"] if bid else "air"])
+        crew = []
+        for nid in (proj.get("claims") or {}):
+            if nid == n.id:
+                continue
+            o = self.active.get(nid)
+            if o is not None:
+                crew.append([nid, o.name.split(" ")[0], round(o.pos[0], 1), round(o.pos[1], 1), round(o.pos[2], 1)])
+        order_len = len(reg.project_order(proj)[0])
+        return {"proj": proj.get("key"), "kind": (proj.get("spec") or {}).get("kind") or proj.get("kind"), "state": d.get("state"),
+                "next": nxt, "spot": d.get("spot"), "depot": proj.get("depot"), "crew": crew[:6], "why": d.get("why"),
+                "wait": (proj.get("wait") or {}).get("res"), "subst": {B.BLOCKS[int(k)]["name"]: B.BLOCKS[v]["name"] if v else "nothing"
+                                                                       for k, v in (proj.get("subst") or {}).items()},
+                "done": [proj.get("progress", 0), order_len], "plan": proj.get("reason"), "carry": getattr(act, "carry", 0),
+                "scaffold": len(proj.get("scaffold") or [])}
 
     def _held_view(self, n):
         """F10: what they make of their situation - held? how frantic? shut in how small a space?"""
@@ -4600,6 +4888,16 @@ class NPCManager:
             n = self.active.get(msg["id"])
             if n and hasattr(n, "_pending_apply"):
                 n._pending_apply(msg.get("res"))
+            return True
+        if t == "_sign_text":
+            line = self.sign_line(msg.get("line"))
+            pos = msg.get("pos") or []
+            tile = self.s.world.get_tile(*pos) if len(pos) == 3 else None
+            if line and tile and tile.get("type") == "sign" and (tile.get("text") or "").startswith(msg.get("name") or "\0"):
+                tile = dict(tile)
+                tile["text"] = "%s\n%s" % (msg["name"], line)
+                tile["by"] = "owner"
+                self.s.world.set_tile(pos[0], pos[1], pos[2], tile)
             return True
         if t == "_moral":
             try:

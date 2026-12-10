@@ -167,6 +167,7 @@ class TownPlanner:
         else:
             self._plan_grid()
         self._lamps()
+        self._water()
         self._streetscape()
         return self.result()
 
@@ -1124,6 +1125,32 @@ class TownPlanner:
                 continue
             self.features.append({"type": kind, "x": x, "z": z})
             taken.setdefault((x // spacing, z // spacing), []).append((x, z))
+
+    def _water(self):
+        """Every town draws its water somewhere everyone knows: wells in the street (public fountains in modern towns,
+        among the Prefectures and in the halls of the Remnant) near the centre, one for every forty blocks of radius
+        - a plaza's fountain counts - on the edge of a street, never in a lane or before a door."""
+        if self.ruined or self.type in ("camp",):
+            return
+        kind = "fountain" if (self.tech > 0.8 or self.culture in ("neo", "elder")) else "well"
+        have = [(f["x"], f["z"]) for f in self.features if f.get("type") in ("well", "fountain")]
+        have += [((pl["x0"] + pl["x1"]) // 2, (pl["z0"] + pl["z1"]) // 2) for pl in self.plots
+                 if (pl.get("spec") or {}).get("kind") == "plaza"]
+        want = max(1, int(self.R / 40))
+        if len(have) >= want:
+            return
+        taken = {(f["x"], f["z"]) for f in self.features}
+        spacing = max(20.0, self.R * 0.6)
+        for (x, z, edge, lvl) in sorted(self._street_edges(), key=lambda e: (e[0] - self.cx) ** 2 + (e[1] - self.cz) ** 2):
+            if len(have) >= want:
+                break
+            if any(abs(x - a) + abs(z - c) < 3 for (a, c) in taken):
+                continue
+            if any((x - a) ** 2 + (z - c) ** 2 < spacing ** 2 for (a, c) in have):
+                continue
+            self.features.append({"type": kind, "x": x, "z": z})
+            have.append((x, z))
+            taken.add((x, z))
 
     # ------------------------------------------------------------------ street furniture (generation 2)
     def _street_edges(self, min_level=1):

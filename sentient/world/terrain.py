@@ -752,7 +752,7 @@ def _towns(ctx, ch, x0, z0):
             if wb[0] > x1 or wb[3] < x0 or wb[2] > z1 or wb[5] < z0:
                 continue
             progress = pl.get("progress")
-            _stamp(ch, bp, pl["x0"], y, pl["z0"], pl["rot"], x0, z0, progress, owner_key=pl["key"])
+            _stamp(ch, bp, pl["x0"], y, pl["z0"], pl["rot"], x0, z0, progress, owner_key=pl["key"], subst=pl.get("subst"))
         # features
         for f in plan["features"]:
             fx, fz = f["x"] - x0, f["z"] - z0
@@ -770,12 +770,16 @@ def _towns(ctx, ch, x0, z0):
                 ch.set(fx, y + 1, fz, WELL)
 
 
-def _stamp(ch, bp, ox, oy, oz, rot, x0, z0, progress=None, owner_key=None):
-    """Write the part of a rotated blueprint that falls inside this chunk."""
+def _stamp(ch, bp, ox, oy, oz, rot, x0, z0, progress=None, owner_key=None, subst=None):
+    """Write the part of a rotated blueprint that falls inside this chunk (a building under construction: as far as
+    it has got, with the materials its builders substituted - subst {str(block): block})."""
     items = bp.ordered() if progress is not None else None
     if items is not None:
         items = items[:max(0, int(progress))]
-        it = ((x, y, z, bid, meta) for (x, y, z, bid, meta) in items)
+        if subst:
+            it = ((x, y, z, (int(subst[str(bid)] or 0) if bid and str(bid) in subst else bid), meta) for (x, y, z, bid, meta) in items)
+        else:
+            it = ((x, y, z, bid, meta) for (x, y, z, bid, meta) in items)
     else:
         it = ((x, y, z, v[0], v[1]) for (x, y, z), v in bp.blocks.items())
     w, d = bp.w, bp.d

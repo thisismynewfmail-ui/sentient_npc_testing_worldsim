@@ -110,6 +110,9 @@ class MegaBase(Furnisher, Interiors):
         bp.meta.update(meta)
         if self.spec.get("ruined"):
             ruin_blueprint(bp, self.rng)
+        if self.spec.get("gen", 2) >= 2:
+            bp.meta["order"] = "storey"
+            bp._ordered = None
         return bp
 
     def sign(self, x, y, z, text, face=N_):
@@ -216,11 +219,12 @@ class TowerBuilder(MegaBase):
                         bp.set(w - 1, y, z, b("glass_tinted") if glass_curtain else win)
         # main entrance
         self.door(self.door_x, 1, 0, N_, main=True, door=B.DOOR["glass"] if modern else p["door"])
-        bp.phase = PH_INTERIOR
+        bp.phase = PH_WALL                      # the stairwell rises with the storeys (builders climb it)
         # stairwell
         stair_shaft_walls(bp, sx, zc, 1, top - 1, B.CONCRETE["gray"] if modern else b("stone_bricks"))
         for k in range(floors - 1):
             stair_flight(bp, sx, zc, k * STOREY, step, landing)
+        bp.phase = PH_INTERIOR
         # top floor: rail across the open shaft cells so nobody walks into them
         yt = (floors - 1) * STOREY + 1
         if floors > 1:

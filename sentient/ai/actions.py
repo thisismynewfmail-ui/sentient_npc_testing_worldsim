@@ -1202,46 +1202,395 @@ class Gather(Action):
 
 @register
 class Build(Action):
-    """Lay blocks of the town's construction project (swarm builders cooperate on the same site)."""
+    """Raise the town's construction project with the crew (ai/buildmind.py): claim a stretch of the work, fetch
+    materials from the site's depot, walk to a spot to stand within arm's reach of the next block - with a clear
+    line to it, never through a wall - and lay it: a slab before the walls on it, the stairs before the storey above.
+    Where nothing reaches, put up scaffolding a section at a time, climbing it as it rises, and work from the top,
+    holding on.  A block nobody can get near after several tries is laid with a long pole, and in the end from
+    wherever they stand, so no site ever stalls.  Every block laid leaves a building signal on the swarm field, so
+    willing neighbours who sense it come and take the next stretch."""
     name = "build"
     label = "building"
     group = "work"
+    CARRY = 16                                   # blocks' worth of material a builder carries from the depot (a hod, a barrow)
+    MOVING = ("go", "fetch_go", "scaffold_go", "climb", "aside")
 
     def start(self, npc, ctx):
         self.proj = self.kw.get("project")
         self.tid = self.kw.get("town")
-        if not self.proj or "plot" not in self.proj:
+        if not self.proj or not self.tid:
             return False
-        p = self.proj["plot"]
-        cx, cz = (p["x0"] + p["x1"]) // 2, (p["z0"] + p["z1"]) // 2
-        site = nav.nearest_standable(ctx.world, p["x0"] - 1, int(npc.pos[1]), cz, 4) or nav.nearest_standable(ctx.world, cx, int(npc.pos[1]), p["z0"] - 2, 5)
-        if not site:
-            return False
-        return self.go(npc, ctx, site, near=2.0, max_nodes=4000)
+        self.carry = 0
+        self.slice = None
+        self.queue = []
+        self.target = None                       # (index, world cell)
+        self.phase = "plan"
+        self.waits = 0
+        self.laid = 0
+        self.fails = 0
+        self.scaffold = None                     # sections still to put up, bottom first
+        self.scaffold_up = []                    # sections up so far (what they climb)
+        self.scaffold_top = None
+        self.spot = None                         # where they are going to stand for the target
+        self.bad_spots = set()                   # spots they found no way to (not tried again)
+        self.bad_cols = set()                    # scaffolding columns whose foot they found no way to
+        self.spot_fails = {}                     # target index -> spots that came to nothing
+        npc.d["bld"] = {"proj": self.proj.get("key"), "kind": self.proj.get("kind"), "why": self.kw.get("joined"), "state": "planning"}
+        return True
+
+    def _dbg(self, npc, **kw):
+        d = npc.d.setdefault("bld", {})
+        d.update(kw)
+
+    def _cling(self, npc, ctx):
+        """Up on scaffolding (or a ladder) a builder holds on while they work, instead of sliding down it."""
+        c = ctx.world.get(int(math.floor(npc.pos[0])), int(math.floor(npc.pos[1] + 0.05)), int(math.floor(npc.pos[2])))
+        npc.clinging = bool(c) and bool(B.CLIMB[c]) and not npc.on_ground
+        if npc.clinging:
+            npc.vel[0] = npc.vel[1] = npc.vel[2] = 0.0
+
+    def _hard(self, i):
+        """How stubborn block i has been: 0 - lay it from arm's reach; 1 - with a long pole; 2 - from wherever we are."""
+        from . import buildmind as BM
+        n = int((self.proj.get("hard") or {}).get(str(i), 0))
+        return 2 if n >= BM.HARD_ANY else (1 if n >= BM.HARD_POLE else 0)
+
+    def _count(self, npc, what):
+        """Tallies of how a builder's time goes (shown in the debug view): spots tried and failed, scaffolds, fetches."""
+        c = npc.d.setdefault("bld", {}).setdefault("n", {})
+        c[what] = c.get(what, 0) + 1
+
+    def _mark_hard(self, i):
+        h = self.proj.setdefault("hard", {})
+        h[str(i)] = int(h.get(str(i), 0)) + 1
+
+    def _requeue(self, i):
+        self.queue = [q for q in self.queue if q != i] + [i]
+        self.target = None
+
+    def _spot_failed(self, i):
+        self.spot_fail_n = getattr(self, "spot_fail_n", 0) + 1
+        if getattr(self, "_npc", None) is not None:
+            self._count(self._npc, "spot_fail")
+        if self.spot is not None:
+            self.bad_spots.add(tuple(self.spot))
+        self.spot_fails[i] = self.spot_fails.get(i, 0) + 1
+        if self.spot_fails[i] % 2 == 0:
+            self._mark_hard(i)                   # every way tried counts: a block nobody gets to ends with a pole, then any way
+        self.spot = None
 
     def step(self, npc, ctx, dt):
-        if self.phase == "go":
+        if self.proj not in ctx.projects(self.tid):
+            return "done"
+        self._npc = npc
+        if self.phase != getattr(self, "_ph", None):
+            self._ph, self.move_t, self.best_d = self.phase, 0.0, 1e9
+        if self.phase in self.MOVING:
+            npc.clinging = False
+        else:
+            self._cling(npc, ctx)
+            # never stand where the building's next blocks go: step aside first
+            self.way_t = getattr(self, "way_t", 0.0) + dt
+            nudged = bool((npc.d.get("bld") or {}).pop("nudge", False))
+            if (self.way_t > 1.0 or nudged) and not npc.clinging:
+                self.way_t = 0.0
+                if nudged or ctx.build_in_the_way(npc, self.tid, self.proj):
+                    spot = ctx.build_step_aside(npc, self.tid, self.proj)
+                    if spot and self.go(npc, ctx, spot, near=0.0, max_nodes=600):
+                        self.phase = "aside"
+                        self._dbg(npc, state="stepping out of the way", spot=list(spot))
+                        return "run"
+        if self.phase == "plan":
+            return self._plan(npc, ctx)
+        if self.phase in self.MOVING:
             r = self.move(npc, ctx, dt)
+            self.move_t += dt
+            if self.goal is not None:
+                d = math.dist((npc.pos[0] - 0.5, npc.pos[1], npc.pos[2] - 0.5), self.goal)
+                if d < getattr(self, "best_d", 1e9) - 1.0:
+                    self.best_d, self.move_t = d, 0.0           # getting closer: keep going, however long the way
+            if r != "arrived" and self.move_t > 25.0:
+                r = "stuck"                      # no closer for a long while: there is no way there
+            elif r == "moving" and self.search is None and self.mover is not None and self.goal is not None and self.mover.path \
+                    and math.dist(npc.pos, self.goal) < 30.0:
+                end = math.dist(self.mover.path[-1][:3], self.goal)
+                if end > max(1.5, getattr(self, "near", 0.0) + 1.0) and end >= math.dist(self.mover.path[0][:3], self.goal) - 1.0:
+                    r = "stuck"                  # the best way found gets no nearer the spot: there is no way there
             if r == "stuck":
-                return "fail"
+                self.mover, self.search = None, None
+                npc.vel[0] = npc.vel[2] = 0.0
+            if r == "stuck" and self.phase == "aside":
+                self.phase = "plan"
+                return "run"
+            if r == "stuck" and self.phase in ("scaffold_go", "climb") and getattr(self, "scaffold_col", None) is not None:
+                self.bad_cols.add(self.scaffold_col)    # no way to that column's foot (or up it): another one, or a pole
+                self.scaffold, self.scaffold_col = None, None
+                self._count(npc, "scaffold_fail")
+                if self.target:
+                    self._mark_hard(self.target[0])
+                    self._spot_failed(self.target[0])
+                self.phase = "plan"
+                return "run"
+            if r == "stuck" and self.phase == "fetch_go":
+                self.carry = self.CARRY          # no way down to the depot: the crew passes materials up by hand
+                self.phase = "plan"
+                self._dbg(npc, state="materials passed up by hand")
+                return "run"
+            if r == "stuck":
+                if self.phase == "go" and self.spot is not None and self.target:
+                    self._spot_failed(self.target[0])          # no way to that spot: another, or scaffolding
+                    self.phase = "plan"
+                    return "run"
+                if self.target:
+                    self._mark_hard(self.target[0])
+                ctx.build_release(npc, self.tid, self.proj)
+                self.queue = []
+                self.phase = "plan"
+                self.fails += 1
+                return "fail" if self.fails > 4 else "run"
             if r == "arrived":
-                self.phase = "do"
-                npc.anim = "build"
-                npc.held = "iron_hammer"
+                if self.phase == "fetch_go":
+                    self.phase, self.t = "fetch", 0.0
+                elif self.phase == "aside":
+                    self.phase, self.t = "plan", 0.0
+                elif self.phase in ("scaffold_go", "climb"):
+                    self.phase, self.t = "scaffold", 0.0
+                else:
+                    self.phase, self.t = "lay", 0.0
+                    # settle in the middle of the spot (so their body stays clear of the blocks beside it)
+                    cxp, czp = math.floor(npc.pos[0]) + 0.5, math.floor(npc.pos[2]) + 0.5
+                    if math.hypot(cxp - npc.pos[0], czp - npc.pos[2]) < 0.45 and not nav.embedded(ctx.world, [cxp, npc.pos[1], czp]):
+                        npc.pos[0], npc.pos[2] = cxp, czp
+                    if self.target and self.spot is not None and not ctx.build_in_reach(npc, self.target[1], far=self._hard(self.target[0]), tid=self.tid, proj=self.proj):
+                        self._spot_failed(self.target[0])      # got only part of the way: that spot is out
+                        self.phase = "plan"
+                npc.vel[0] = npc.vel[2] = 0.0
+                self._cling(npc, ctx)
             return "run"
         self.t += dt
-        if self.t >= 0.7:
-            self.t = 0.0
-            placed = ctx.build_step(npc, self.tid, self.proj, 2)
-            if placed:
-                x, y, z, bid = placed[-1]
-                npc.look = ("pos", (x + 0.5, y + 0.5, z + 0.5))
-            npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + 0.004)
-            if self.proj.get("progress", 0) >= self.proj.get("total", 1e9) or self.proj not in ctx.projects(self.tid):
-                return "done"
-            if random.random() < 0.01:
-                return "done"
+        if self.phase == "fetch":
+            npc.anim = "work"
+            if self.t > 2.0:
+                # a full load for the climb when the work is a storey or more above the depot
+                dep = ctx.build_depot(self.tid, self.proj)
+                up = self.target is not None and dep is not None and self.target[1][1] - dep[1] >= 3
+                self.carry = self.CARRY * (2 if up else 1)
+                self._dbg(npc, state="carrying materials")
+                self.phase = "plan"
+                # they walk back with what the next block is made of in their arms
+                bid = ctx.build_block_of(self.tid, self.proj, self.target[0]) if self.target else 0
+                npc.held = I.block_item(bid) if bid else None
+            return "run"
+        if self.phase == "scaffold":
+            return self._scaffold(npc, ctx)
+        if self.phase == "lay":
+            return self._lay(npc, ctx)
         return "run"
+
+    def _scaffold(self, npc, ctx):
+        """Put the scaffolding up a section at a time; climb what is up to reach the next; then climb to the top."""
+        npc.anim = "build"
+        npc.held = "iron_hammer"
+        if self.t < 0.6:
+            return "run"
+        self.t = 0.0
+        sc = B.bid("scaffolding")
+        while self.scaffold and ctx.world.get(*self.scaffold[0]) == sc:
+            self.scaffold_up.append(self.scaffold.pop(0))          # already up (another builder's column): climb on
+        if self.scaffold:
+            cell = self.scaffold[0]
+            if not ctx.build_in_reach(npc, cell, inside_ok=True, tid=self.tid, proj=self.proj):
+                # out of reach from here: climb the sections already up, then carry on
+                if self.scaffold_up and self.go(npc, ctx, self.scaffold_up[-1], near=0.0, max_nodes=800):
+                    self.phase = "climb"
+                    self._dbg(npc, state="climbing the scaffolding")
+                    return "run"
+                if self.target:
+                    self._mark_hard(self.target[0])
+                self.scaffold = None
+                self.phase = "plan"
+                return "run"
+            self.scaffold.pop(0)
+            if ctx.build_scaffold_block(npc, self.tid, self.proj, cell) or ctx.world.get(*cell) == sc:
+                self.scaffold_up.append(cell)
+            npc.look = ("pos", (cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5))
+            self._dbg(npc, state="putting up scaffolding (%d to go)" % len(self.scaffold))
+            return "run"
+        # the column is up: climb to the top of it, beside the work
+        self.phase = "go"
+        self._dbg(npc, state="climbing to the work", spot=list(self.scaffold_top))
+        if not self.go(npc, ctx, self.scaffold_top, near=0.0, max_nodes=1200):
+            if self.target:
+                self._mark_hard(self.target[0])
+            self.phase = "plan"
+        return "run"
+
+    def _lay(self, npc, ctx):
+        npc.anim = "build"
+        npc.held = "iron_hammer"
+        if self.t < 0.55:
+            return "run"
+        self.t = 0.0
+        if not self.target:
+            self.phase = "plan"
+            return "run"
+        i, cell = self.target
+        if not ctx.build_in_reach(npc, cell, far=self._hard(i), tid=self.tid, proj=self.proj):
+            self.phase = "plan"                  # moved off, or the spot was taken: find another
+            return "run"
+        r = ctx.build_place(npc, self.tid, self.proj, i)
+        if r is False:
+            self.waits += 1
+            w = (self.proj.get("wait") or {}).get("res")
+            who = (npc.d.get("bld") or {}).get("blocked_by")
+            self._dbg(npc, state=("waiting for %s" % w) if w else ("waiting for %s to step aside" % (who or "someone")), wait=w)
+            if self.waits == 1 and w:
+                npc.mind.think(ctx.now(), "We're out of %s. Someone needs to bring more." % w)
+                ctx.build_signal(npc, self.tid, "help")
+            if self.waits > 8:
+                ctx.build_release(npc, self.tid, self.proj)
+                return "done"                    # (the crew's patience decides when something else will do)
+            return "run"
+        self.waits = 0
+        if r:
+            x, y, z, bid = r
+            npc.look = ("pos", (x + 0.5, y + 0.5, z + 0.5))
+            if bid:
+                self.carry = max(0, self.carry - 1)
+            self.laid += 1
+            npc.mind.needs["purpose"] = min(1.0, npc.mind.needs["purpose"] + 0.003)
+        self.queue = [q for q in self.queue if q != i]
+        self.target = None
+        nxt = self._next_target(ctx)
+        if nxt and ctx.build_in_reach(npc, nxt[1], far=self._hard(nxt[0]), tid=self.tid, proj=self.proj) and \
+                (self.carry > 0 or not ctx.build_needs_material(self.proj, nxt[0])):
+            self.target = nxt                    # the next block is within reach from here too
+        else:
+            self.phase = "plan"
+        if self.laid > 160 or random.random() < 0.004:
+            ctx.build_release(npc, self.tid, self.proj)
+            return "done"                        # a break: others carry on, they may come back
+        return "run"
+
+    def _next_target(self, ctx):
+        settled = 0
+        while self.queue:
+            i = self.queue[0]
+            cell = ctx.build_cell(self.tid, self.proj, i)
+            if cell is None or i < self.proj.get("progress", 0) or i in set(self.proj.get("ahead") or ()):
+                self.queue.pop(0)                # past the end, or someone else laid it meanwhile
+                continue
+            if settled < 64 and ctx.build_settle(None, self.tid, self.proj, i):
+                self.queue.pop(0)                # already as designed (empty air to clear, say): nothing to do
+                settled += 1
+                if self.proj not in ctx.projects(self.tid):
+                    return None
+                continue
+            return (i, cell)
+        return None
+
+    def _plan(self, npc, ctx):
+        if not self.queue:
+            c = ctx.build_claim(npc, self.tid, self.proj)
+            if not c:
+                return "done"
+            self.slice = c
+            self.queue = ctx.build_open_indices(self.tid, self.proj, c["a"], c["b"])
+            if not self.queue:
+                ctx.build_release(npc, self.tid, self.proj)
+                return "run"
+        nxt = self._next_target(ctx)
+        if not nxt:
+            return "run"
+        i, cell = nxt
+        self.target = nxt
+        if self.carry <= 0 and ctx.build_needs_material(self.proj, i):
+            depot = ctx.build_depot(self.tid, self.proj)
+            if depot:
+                self._count(npc, "fetch")
+                self._dbg(npc, state="fetching materials", depot=list(depot))
+                self.phase = "fetch_go"
+                if not self.go(npc, ctx, depot, near=1.5, max_nodes=6000):
+                    self.carry = self.CARRY          # no way to the depot: work from what is to hand
+                    self.phase = "plan"
+                return "run"
+            self.carry = self.CARRY
+        hard = self._hard(i)
+        if ctx.build_in_reach(npc, cell, far=hard, tid=self.tid, proj=self.proj):
+            self.phase, self.t = "lay", 0.0
+            self._dbg(npc, state="laying" if not hard else ("laying with a long pole" if hard == 1 else "laying it any way we can"),
+                      spot=[int(math.floor(npc.pos[0])), int(math.floor(npc.pos[1] + 0.05)), int(math.floor(npc.pos[2]))])
+            return "run"
+        nexts = [ctx.build_cell(self.tid, self.proj, j) for j in self.queue[1:7]]
+        spot = ctx.build_spot(npc, self.tid, self.proj, cell, far=hard, avoid=self.bad_spots, also=nexts, no_perch=hard > 0) \
+            if self.spot_fails.get(i, 0) < 5 else None
+        if spot and hard == 0 and ctx.build_is_perch(self.tid, self.proj, spot):
+            # the only spots are up on the walls or the roof: scaffolding gets them there (and serves the next blocks)
+            col = ctx.build_scaffold_plan(npc, self.tid, self.proj, cell, avoid_cols=self.bad_cols)
+            if col:
+                spot = None
+        if spot:
+            self.spot = tuple(spot)
+            self._count(npc, "spot")
+            self._dbg(npc, state="moving to work", spot=list(spot))
+            self.phase = "go"
+            if not self.go(npc, ctx, spot, near=0.0, max_nodes=6000):
+                self.phase = "plan"
+                self._spot_failed(i)
+            return "run"
+        self.spot = None
+        col = ctx.build_scaffold_plan(npc, self.tid, self.proj, cell, avoid_cols=self.bad_cols)
+        if col:
+            self._count(npc, "scaffold")
+            self.scaffold_col = (col[0][0], col[0][2])
+            self.scaffold = list(col)
+            self.scaffold_up = []
+            self.scaffold_top = col[-1]
+            base = ctx.build_spot_near(npc, col[0]) or col[0]
+            self._dbg(npc, state="going to put up scaffolding", spot=list(col[-1]))
+            self.phase = "scaffold_go"
+            if not self.go(npc, ctx, base, near=1.5, max_nodes=3000):
+                self.phase = "plan"
+                self._mark_hard(i)
+                self._requeue(i)
+            return "run"
+        # out of reach from anywhere we can stand: leave it for later (it gets a pole, in the end any way at all)
+        self._count(npc, "nowhere")
+        self._mark_hard(i)
+        self._requeue(i)
+        self.fails += 1
+        if self.fails > 12:
+            ctx.build_release(npc, self.tid, self.proj)
+            return "fail"
+        return "run"
+
+    def stop(self, npc, ctx):
+        super().stop(npc, ctx)
+        npc.held = None
+        npc.clinging = False                     # (off a scaffold they climb down; see the NPC manager)
+        npc.d.pop("bld", None)
+
+
+@register
+class UpgradeStation(AtAnchor):
+    """A store owner improves their profession block with refined materials from the town's stock (better tools,
+    fuller shelves): iron and dark planks for the second tier, steel, brass and gears for the third."""
+    name = "upgrade_station"
+    label = "upgrading the workbench"
+    group = "work"
+    use_anim = "build"
+    dur = (14.0, 22.0)
+
+    def perform(self, npc, ctx, dt):
+        npc.held = "iron_hammer"
+        if self.t < self.d:
+            return "run"
+        ok = ctx.upgrade_station(npc, self.a)
+        if ok:
+            npc.mind.feel("pride", 0.4, None, "upgraded my %s" % (self.a.get("station") or "station").replace("_", " "), None, ctx.now())
+            npc.mind.think(ctx.now(), "That's better. The new %s will serve us well." % (self.a.get("station") or "station").replace("_", " "))
+        npc.held = None
+        return "done"
 
 
 @register

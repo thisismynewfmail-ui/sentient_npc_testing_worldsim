@@ -249,8 +249,19 @@ class Brain:
         proj = ctx.swarm_project(n)
         if proj and n.age >= 16:
             willing = ctx.willing(n, "build")
-            add(willing * 0.6 + (0.3 if n.profession in ("builder", "mason", "carpenter", "laborer") and sch["working"] else 0),
-                A.Build, "The town needs hands on the new %s" % proj[1].get("kind", "building"), project=proj[1], town=proj[0])
+            trade = n.profession in ("builder", "mason", "carpenter", "laborer")
+            from . import buildmind as BM
+            joined = BM.why_joined(n, willing, n.d.get("build_signal", 0.0))
+            kind = (proj[1].get("spec") or {}).get("kind") or proj[1].get("kind", "building")
+            add(willing * 0.6 + (0.3 if trade and sch["working"] else 0), A.Build,
+                ("The town needs hands on the new %s" % kind) if proj[1].get("kind") != "addition" else "Let's brighten up the street",
+                project=proj[1], town=proj[0], joined=joined)
+        # a store owner whose town now has the refined materials improves their profession block
+        if job and n.age >= 18 and sch["working"] and hasattr(ctx, "station_to_upgrade"):
+            sta = ctx.station_to_upgrade(n)
+            if sta:
+                add(0.55 + n.tags.get("ambitious", 0) * 0.3 + n.tags.get("hardworking", 0) * 0.2, A.UpgradeStation,
+                    "My %s could be so much better" % sta.get("station", "station").replace("_", " "), anchor=sta)
         # --- feelings the body has to let out (more for the expressive, less for the composed) ----------------
         expressive = 0.6 + n.tags.get("impulsive", 0) * 0.4 + n.tags.get("outgoing", 0) * 0.2 + n.tags.get("anxious", 0) * 0.2 \
             - n.tags.get("disciplined", 0) * 0.3 - n.tags.get("calm", 0) * 0.2

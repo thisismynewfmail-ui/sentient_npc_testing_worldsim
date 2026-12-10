@@ -461,6 +461,9 @@ class HouseEngine(Furnisher, Interiors):
         bp.meta.update({"floors": self.floors, "top": top, "door": (self.door_x, self.base + 1, 0), "kind": self.kind,
                         "tier": self.tier, "culture": self.cult, "base": self.base, "beds": self.beds_placed,
                         "storey_h": storey_h, "name": self.spec.get("name")})
+        if self.spec.get("gen", 2) >= 2:
+            bp.meta["order"] = "storey"          # how NPC builders raise it (blueprint.ordered)
+            bp._ordered = None
         return bp
 
     # ------------------------------------------------------------------
@@ -870,7 +873,7 @@ class HouseEngine(Furnisher, Interiors):
                 # building too narrow: stop adding storeys here
                 self.floors = k + 1
                 break
-            bp.phase = PH_INTERIOR
+            bp.phase = PH_WALL              # the stairs go up with their storey: builders climb them to the next one
             for i, x in enumerate(xs):
                 bp.set(x, f + 1 + i, zr, st, face)
                 for yy in range(f + 1, f + 1 + i):
@@ -903,6 +906,7 @@ class HouseEngine(Furnisher, Interiors):
             ax, az = s["approach_lower"]
             bp.anchor("stairs", xs[0], f + 1, zr, face=face, stand=(ax, f + 1, az), top=(xs[3], f + storey_h + 1, zr),
                       floor=k)
+        bp.phase = PH_INTERIOR
 
     # ------------------------------------------------------------------
     def _choose_cut(self, plan, ideal, lo, hi, horizontal, x0, z0, x1, z1):

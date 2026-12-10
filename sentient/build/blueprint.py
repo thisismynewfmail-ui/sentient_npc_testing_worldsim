@@ -146,12 +146,77 @@ class Blueprint:
 
     # -- ordering ---------------------------------------------------------
     def ordered(self):
-        """Blocks in construction order: list of (x, y, z, id, meta)."""
+        """Blocks in construction order: list of (x, y, z, id, meta).
+
+        Default (generation 1): phase by phase - every foundation, then every floor slab, then the walls...
+        meta["order"] == "storey" (generation 2, what NPC builders follow): the site is cleared, then the structure
+        goes up layer by layer (slab, walls, the stairs to the next storey, openings), so the floor a builder stands
+        on and the stairs they climb exist before the work above them; roofs follow, interiors and furniture last."""
         if self._ordered is None:
-            items = [(v[2], y, x, z, v[0], v[1]) for (x, y, z), v in self.blocks.items()]
-            items.sort()
-            self._ordered = [(x, y, z, b, m) for (ph, y, x, z, b, m) in items]
+            if self.meta.get("order") == "storey":
+                def stage(ph, bid):
+                    if ph == PH_CLEAR:
+                        return 0
+                    if ph in (PH_FOUND, PH_FLOOR, PH_WALL, PH_UPPER, PH_OPEN):
+                        return 1
+                    if ph == PH_ROOF:
+                        return 2
+                    return 3
+                # (the site is cleared from the top down - dug, not tunnelled; everything else goes up from the bottom)
+                items = []
+                for (x, y, z), v in self.blocks.items():
+                    st = stage(v[2], v[0])
+                    items.append((st, -y if st == 0 else y, v[2], x, z, v[0], v[1], y))
+                items.sort()
+                self._ordered = self._supported([(x, y, z, b, m) for (st, yk, ph, x, z, b, m, y) in items],
+                                                [(st, yk) for (st, yk, ph, x, z, b, m, y) in items])
+            else:
+                items = [(v[2], y, x, z, v[0], v[1]) for (x, y, z), v in self.blocks.items()]
+                items.sort()
+                self._ordered = [(x, y, z, b, m) for (ph, y, x, z, b, m) in items]
         return self._ordered
+
+    @staticmethod
+    def _supported(order, layers):
+        """Within each layer of the storey order, lay every block only once it touches something already there (the
+        ground - blueprint layers 0 and 1 stand on it -, the layer below, a neighbour laid before it): a corner of
+        the eaves waits for the eave beside it, so nothing ever hangs in the air while the building goes up.  Roof
+        courses of stairs rest on the course below along an edge.  Blocks that only something later will hold go
+        last in their layer."""
+        have = set()
+        out = []
+        i = 0
+        n = len(order)
+        edges = ((1, -1, 0), (-1, -1, 0), (0, -1, 1), (0, -1, -1), (1, 1, 0), (-1, 1, 0), (0, 1, 1), (0, 1, -1),
+                 (1, 0, 1), (1, 0, -1), (-1, 0, 1), (-1, 0, -1))
+        while i < n:
+            j = i
+            while j < n and layers[j] == layers[i]:
+                j += 1
+            pending = order[i:j]
+            roof = layers[i][0] == 2                 # roof courses of stairs hold each other along their edges
+            while pending:
+                rest = []
+                for it in pending:
+                    x, y, z, bid, meta = it
+                    if bid == 0:
+                        have.discard((x, y, z))
+                        out.append(it)
+                    elif y <= 1 or (x, y - 1, z) in have or (x, y + 1, z) in have or (x - 1, y, z) in have or \
+                            (x + 1, y, z) in have or (x, y, z - 1) in have or (x, y, z + 1) in have or \
+                            (roof and any((x + a, y + b_, z + c) in have for (a, b_, c) in edges)):
+                        have.add((x, y, z))
+                        out.append(it)
+                    else:
+                        rest.append(it)
+                if len(rest) == len(pending):
+                    for it in rest:
+                        have.add((it[0], it[1], it[2]))
+                    out.extend(rest)
+                    break
+                pending = rest
+            i = j
+        return out
 
     def count_solid(self):
         return sum(1 for v in self.blocks.values() if v[0])

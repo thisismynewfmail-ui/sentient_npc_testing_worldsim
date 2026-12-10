@@ -75,9 +75,15 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   streets and plots by culture, wealth and technology; a house engine builds every home and store
   room by room with navigable stairs and 3-block ceilings; megastructures (towers, halls, mines,
   docks, mills, lighthouses, cathedrals…). Stores exist where there is demand; a building with a
-  door and a profession block *is* that kind of store. Towns collect resources, develop, start
-  construction projects designed by NPC architects and scored by a beauty neural network, and grow
-  faster when you donate. Buy a vacant house or commission one from the town's builders. Any building
+  door and a profession block *is* that kind of store. Towns collect resources, develop and decide what
+  to build next with a small planner network that learns from what each finished building did for the town;
+  designs are chosen by beauty, fit with the street (a style network trained on the town's own buildings) and
+  cost. The townspeople raise them block by block, storey by storey: crews claim stretches of the work, fetch
+  materials from the site's depot, lay only what they can reach from where they stand, put up scaffolding and
+  climb it, make do with other materials when one runs out, and take the scaffolding down when the building
+  stands (F10 shows each builder's plan). Owners upgrade their profession blocks with refined materials and
+  word the signs over their new shops. Towns grow faster when you donate. Buy a vacant house or commission one
+  from the town's builders. Any building
   with a door and a profession block is that kind of store: put a butcher's block into a house, or into
   a room you built yourself (walls, roof, door), and it opens as a butchery with someone from town hired
   to run it; take the block out and it closes. Chests, profession blocks, beds and the like are used

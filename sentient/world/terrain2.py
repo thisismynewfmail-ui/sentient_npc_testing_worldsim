@@ -814,7 +814,7 @@ def _towns(ctx, ch, x0, z0):
             wb = bp.meta["wbox"]
             if wb[0] > x1 or wb[3] < x0 or wb[2] > z1 or wb[5] < z0:
                 continue
-            T1._stamp(ch, bp, pl["x0"], y, pl["z0"], pl["rot"], x0, z0, pl.get("progress"), owner_key=pl["key"])
+            T1._stamp(ch, bp, pl["x0"], y, pl["z0"], pl["rot"], x0, z0, pl.get("progress"), owner_key=pl["key"], subst=pl.get("subst"))
         for f in plan["features"]:
             if f["x"] < x0 - 8 or f["x"] > x1 + 8 or f["z"] < z0 - 8 or f["z"] > z1 + 8:
                 continue
@@ -847,6 +847,8 @@ def _town_feature(ch, x0, z0, y, f):
         put(fx, y + 3, fz, B.bid("rune_lamp"))
     elif k == "well":
         put(fx, y + 1, fz, B.bid("well"))
+    elif k == "fountain":
+        put(fx, y + 1, fz, B.bid("fountain"))
     elif k == "bench":
         put(fx, y + 1, fz, B.bid("bench"), f.get("face", 0))
     elif k == "vending":
