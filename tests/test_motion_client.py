@@ -221,6 +221,37 @@ try {
   out.stall = { mean: +mu.toFixed(3), cv: +(Math.sqrt(v.reduce((a, b) => a + (b - mu) ** 2, 0) / v.length) / mu).toFixed(3), minRate: +minRate.toFixed(3) };
 } catch (e) { out.stallError = String(e.stack || e); }
 
+// a janky browser (a 1-2 s frame every few seconds, messages read only between frames) and a link that holds the
+// snapshots back for 2.5 s now and then, then delivers them all at once: the learnt rate stays near the server's (it
+// went down to 0.4-0.6 in the browser probe - slow motion, then the clock jumping on)
+try {
+  const jank = (rate, stall, hold) => {
+    NOW = 0; seed = 11;
+    const E = new Entities(mkGame());
+    E.labels = new El();
+    E.onApps({ w: { who: 'w' } });
+    const packets = [];
+    for (let k = 0, real = 0; real < 60; k++) {
+      real += 0.05 / rate * (0.8 + rnd() * 0.4);
+      if (k % 2) continue;
+      let at = real + 0.01 + rnd() * 0.03;
+      if (hold) { const h0 = Math.floor(at / 8) * 8 + 4; if (at > h0 && at < h0 + hold) at = h0 + hold; }
+      packets.push({ at, m: { t: 'ents', tick: k, list: [{ id: 'w', type: 'npc', p: [1.8 * k * 0.05, 60, 0], yaw: 0, anim: 'walk' }] } });
+    }
+    let pi = 0, next = 4, lo = 9, hi = 0;
+    while (NOW < 60) {
+      let fd = 0.06 * (0.7 + rnd() * 0.6);
+      if (stall && NOW > next) { fd = stall * (0.6 + rnd() * 0.8); next += 5 * (0.6 + rnd() * 0.8); }
+      NOW += fd;
+      while (pi < packets.length && packets[pi].at <= NOW) E.onSnapshot(packets[pi++].m);
+      E.update(Math.min(0.1, fd), cam);
+      if (NOW > 10) { lo = Math.min(lo, E.rate); hi = Math.max(hi, E.rate); }
+    }
+    return [+lo.toFixed(3), +hi.toFixed(3)];
+  };
+  out.jank = { frames90: jank(0.9, 1.5, 0), frames100: jank(1, 2, 0), hold90: jank(0.9, 0, 2.5), hold100: jank(1, 0, 2.5) };
+} catch (e) { out.jankError = String(e.stack || e); }
+
 // the predicted item lands where the server's does: on the top of a bottom slab, on a full block, after a long fall
 try {
   const { ItemSim } = await import('./entities.mjs');
@@ -367,6 +398,13 @@ def main():
         check(abs(st["mean"] - 1.8) < 0.05 and st["cv"] < 0.1 and st["minRate"] > 0.95,
               "a 3 s stall of the server: from a second after it the walker is drawn at its own speed again (%.2f m/s, "
               "spread %.3f) and the clock keeps the server's rate (lowest %.3f)" % (st["mean"], st["cv"], st["minRate"]))
+    if res.get("jankError"):
+        check(False, "janky browser run (%s)" % res["jankError"][:800])
+    else:
+        jk = res["jank"]
+        ok = all(abs(v - r) < 0.06 for key, r in (("frames90", 0.9), ("frames100", 1), ("hold90", 0.9), ("hold100", 1)) for v in jk[key])
+        check(ok, "a janky browser (1-2 s frames) or snapshots held back 2.5 s then all at once: the learnt rate stays near "
+              "the server's (lowest, highest: %s)" % jk)
     if res.get("simError"):
         check(False, "item landing run (%s)" % res["simError"][:800])
     else:

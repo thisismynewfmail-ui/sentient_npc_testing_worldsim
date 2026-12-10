@@ -27,17 +27,20 @@ down gently to hold it.
 * **The server's rate.** The server's game time does not always run at real speed: with many people about (or on a
   slower machine) its ticks take longer than 50 ms and the game runs at, say, 85%. `_clock` learns that rate as well
   as the offset, from the fastest deliveries: local time minus server time has a lower edge that is a straight line,
-  and its slope is how much slower the server runs (`drift`, `rate = 1 - drift`, kept within 0.4-1.1): the middle one
-  of the slopes between the fastest delivery of each second of the last 6 s and the next. A step in that edge - the
-  game thread held up for over half a second (a long save, a fast-travel arrival), whose lost ticks are never made up -
-  tilts one of those slopes, not the estimate (taken from the two halves of the window, a 3 s stall read as a server at
-  40% and everyone walked in slow motion for seconds after). The edge's height is the fastest delivery of the last
-  second carried forward along it; it follows deliveries that come later only slowly (12% a packet), unless every
-  delivery of that second came over 0.3 s late - a stall's step - and then at once. `serverNow(now)` is the server time the
+  and its slope is how much slower the server runs (`drift`, `rate = 1 - drift`, kept within 0.5-1.1): from the fastest
+  delivery of the older and of the newer half of the last 6 s, learnt over about a second of time (a clump of packets
+  read after a long frame counts once, and a delivery that comes over 0.4 s late teaches nothing). The edge's height is
+  the fastest delivery of the last second carried forward along it; it follows deliveries that come later only slowly
+  (12% a packet). A step in that edge is not a new rate: the game thread held up for over half a second (a long save, a
+  fast-travel arrival) loses that time for good, so when every delivery of over half a second comes more than 0.4 s
+  later (or earlier) than the clock's course, the clock goes with it at once and the older deliveries are moved by the
+  step, so the edge the rate is read from runs on unbroken. (Taken over the window, a 3 s stall read as a server at
+  40-55%: everyone walked in slow motion for seconds afterwards, then the clock jumped.) `serverNow(now)` is the server time the
   freshest delivery would carry now, and `_tickClock` advances `rt` at that rate. (It used to advance at real speed:
   with the server at 85-87% it ran into the extrapolation cap and sat there - 46-82% of frames - so everyone was pushed
   ahead, frozen until the next packet, then hurried on: stop-and-go, legs still.)
-* **The clock step.** Each frame `rt` moves on by the frame's real time times the rate, plus a share
+* **The clock step.** Each frame `rt` moves on by the frame's real time (all of it, up to 2 s: a long frame - a busy
+  browser - is not followed by a hurry to catch up) times the rate, plus a share
   (`1 - e^(-2.5 dt)`) of the way to its target, both taken at this moment and kept within 0.6-1.6x the rate. (The error
   used to be measured against where the clock was a frame ago: after a long frame - a busy browser - it overshot by
   a lot and then crawled, a swing in everyone's speed.) Past the newest snapshot (a late one) it slows down into the
@@ -47,7 +50,8 @@ down gently to hold it.
   already drawn (it came late and the entity was carried on past it), the difference is not jumped at once but blended
   out over 0.08 s (`_place`, `corr`): nobody snaps sideways or back. Teleports (more than 4 m in one step) snap.
 * **The gait follows what is drawn.** `e.speed` - what drives the walk and run cycle (`person.js`: moving above 0.25 m/s,
-  running above 3.2) - is the ground speed actually drawn this frame, smoothed over 0.12 s. Legs move when, and as fast
+  running above 3.2) - is the ground speed actually drawn this frame, smoothed over 0.12 s (more than 10 m/s is a jump, not a step - but a
+  runner over a long frame is still running). Legs move when, and as fast
   as, the body does: nobody slides along with still legs, nobody walks on the spot. (It used to come from the
   snapshot step speed, which read 0 at the extrapolation cap while the body still jumped on.) A person far off (over
   36 m) or out of view (not within 4 m) is posed only every third or fourth frame - with all the time gone since they

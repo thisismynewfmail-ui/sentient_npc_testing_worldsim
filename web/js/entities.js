@@ -21,7 +21,8 @@ const EXTRAP = 0.2;     // an entity may be drawn at most this far past its newe
 const KEEP = 30;        // snapshots kept per entity (3 s: the render clock never falls off the back of them)
 const CLOCK_WIN = 6;    // seconds of deliveries the server clock's rate is learnt from
 const OFF_WIN = 1.0;    // ... and its offset (the fastest of the last few deliveries)
-const RATE_MIN = 0.4, RATE_MAX = 1.1;   // the server's game time runs at this share of real time, at least / at most
+const RATE_MIN = 0.5, RATE_MAX = 1.1;   // the server's game time runs at this share of real time, at least / at most
+const STEP = 0.4;       // the edge moved this far at once (all deliveries of the last moments): a step, not a new rate
 // The walk cycle follows the motion actually drawn (smoothed over GAIT_TAU): legs move when, and as fast as, the body
 // does - nobody slides along with still legs, nobody walks on the spot.
 const GAIT_TAU = 0.12;
@@ -100,7 +101,7 @@ export class Entities {
 
   _resetClock() {
     this.clockOff = undefined; this.clockAt = undefined; this.offs = []; this.lastST = undefined; this.rt = undefined;
-    this.delay = undefined; this.drift = 0; this.rate = 1;
+    this.delay = undefined; this.drift = 0; this.rate = 1; this.driftAt = undefined;
   }
 
   // server clock bookkeeping for one snapshot packet; returns its server time
@@ -115,47 +116,55 @@ export class Entities {
     const offs = this.offs;
     offs.push([now, now - st]);
     while (offs.length > 2 && (now - offs[0][0] > CLOCK_WIN || offs.length > 150)) offs.shift();
-    // the rate: the slope of that lower edge - the fastest delivery of each second of the window, and the middle one
-    // of the slopes from each such second to the next. A late packet or two cannot tilt it, and nor can a step: the
-    // server's game thread held up for a second or more (a long save, a fast-travel arrival) loses that time for good,
-    // the edge jumps up once, and taken over the whole window that jump read as a server running at half speed - the
-    // people on screen walked in slow motion for seconds afterwards.
-    if (now - offs[0][0] > 3) {
-      const bins = [];
-      for (const o of offs) {
-        const k = Math.floor((now - o[0]) / 1.0);
-        if (!bins[k] || o[1] < bins[k][1]) bins[k] = o;
-      }
-      const sl = [];
-      for (let k = bins.length - 1; k > 0; k--) {
-        const a = bins[k], b = bins[k - 1];
-        if (a && b && b[0] - a[0] > 0.5) sl.push((b[1] - a[1]) / (b[0] - a[0]));
-      }
-      if (sl.length >= 3) {
-        sl.sort((x, y) => x - y);
-        const d = clamp(sl.length % 2 ? sl[sl.length >> 1] : (sl[sl.length / 2 - 1] + sl[sl.length / 2]) / 2, 1 - RATE_MAX, 1 - RATE_MIN);
-        this.drift += (d - this.drift) * 0.15;
-      }
-    }
-    const drift = this.drift;
-    this.rate = 1 - drift;
-    // the edge's height now: the lowest offset of the last moments carried forward along that slope (only the last
+    let drift = this.drift;
+    // the edge's height now: the lowest offset of the last moments carried forward along its slope (only the last
     // OFF_WIN s, at least a few deliveries: while the slope is still being learnt - the server has just slowed down -
     // an old delivery carried forward would put the clock ahead of the snapshots)
-    let lo = Infinity;
+    let lo = Infinity, iLo = offs.length;
     for (let i = offs.length - 1; i >= 0; i--) {
       const o = offs[i];
       if (now - o[0] > OFF_WIN && offs.length - i > 6) break;
       lo = Math.min(lo, o[1] + drift * (now - o[0]));
+      iLo = i;
     }
+    let suspect = false;
     if (this.clockOff === undefined) this.clockOff = lo;
     else {
-      // (late deliveries raise it only slowly - unless every delivery of the last moments came that late: then the
-      // server's time stepped back (a stall, see above) and the clock goes with it at once, instead of running ahead
-      // of the snapshots, everyone pushed on and stopped, for a second or two)
       const cur = this.clockOff + drift * (now - this.clockAt);
-      this.clockOff = cur + (lo - cur) * (lo < cur ? 0.5 : lo - cur > 0.3 ? 1 : 0.12);
+      suspect = now - st - cur > STEP;     // (this one came that late: a step may be starting - nothing learnt from it)
+      if (Math.abs(lo - cur) > STEP && now - offs[iLo][0] > 0.5) {     // (over half a second of deliveries, not one clump)
+        // every delivery of the last moments came that much later (or earlier) than the clock's course: a step, not a
+        // change of rate - the server's game thread held up for over half a second (a long save, a fast-travel
+        // arrival) loses that time for good; or the deliveries were held up for seconds and then came all at once.
+        // The clock goes with it at once (it used to follow late deliveries at 12% a packet: for seconds it ran ahead
+        // of the snapshots, everyone pushed on and stopped), and the older deliveries are moved by the step, so the
+        // edge the rate is read from runs on unbroken (taken over the window, a step read as a server at half speed -
+        // everyone walked in slow motion for seconds afterwards - or a burst as one far too fast)
+        let before = Infinity;                // (the edge just before those: the step is from there to here)
+        for (let i = iLo - 1; i >= 0 && i >= iLo - 10; i--) before = Math.min(before, offs[i][1] + drift * (now - offs[i][0]));
+        const jump = before < Infinity ? lo - before : lo - cur;
+        for (let i = 0; i < iLo; i++) offs[i][1] += jump;
+        this.clockOff = lo;
+      } else this.clockOff = cur + (lo - cur) * (lo < cur ? 0.5 : 0.12);   // (late ones raise it only slowly)
     }
+    // the rate: the slope of that lower edge, from the fastest delivery of the older and of the newer half of the
+    // window (each half a few seconds long: a late packet or two, or a clump read after a long frame, cannot tilt it),
+    // learnt over a second or so of time (not per packet: a clump of packets read at once counts once)
+    const t0 = offs[0][0];
+    if (now - t0 > 3 && !suspect) {
+      const mid = (t0 + now) / 2;
+      let a = null, b = null;
+      for (const o of offs) {
+        if (o[0] < mid) { if (!a || o[1] < a[1]) a = o; } else if (!b || o[1] < b[1]) b = o;
+      }
+      if (a && b && b[0] - a[0] > 2) {
+        const d = clamp((b[1] - a[1]) / (b[0] - a[0]), 1 - RATE_MAX, 1 - RATE_MIN);
+        const k = 1 - Math.exp(-Math.min(1, now - (this.driftAt ?? now)) / 0.8);
+        this.drift = drift = drift + (d - drift) * k;
+      }
+    }
+    this.driftAt = now;
+    this.rate = 1 - drift;
     this.clockAt = now;
     // jitter buffer: cover ~90% of late deliveries (a busy browser or network delivers packets in clumps); one
     // snapshot step (0.1 s of server time) plus how late they come, in server time
@@ -174,7 +183,7 @@ export class Entities {
   // advance the render clock once per frame (by real elapsed time - the frame dt is capped for physics - times the
   // rate the server's time runs at)
   _tickClock(now) {
-    const dt = Math.min(0.5, Math.max(0, now - (this._clockNow ?? now)));
+    const dt = Math.min(2, Math.max(0, now - (this._clockNow ?? now)));   // (a long frame moves it on by all of its time)
     this._clockNow = now;
     if (this.clockOff === undefined) return;
     const target = this.serverNow(now) - (this.delay ?? DELAY_MIN);
@@ -641,7 +650,7 @@ export class Entities {
     let gv = 0;
     if (prev && !st.jump) {
       const d = Math.hypot(st.pos[0] - prev[0], st.pos[2] - prev[1]);
-      if (d < 3) gv = d / rdt;
+      if (d < Math.max(3, 10 * rdt)) gv = d / rdt;     // (more is a jump, not a step: a long frame - a busy browser - still is a step)
     }
     e.drawnAt = [st.pos[0], st.pos[2]];
     e.speed = e.speed === undefined ? 0 : e.speed + (gv - e.speed) * (1 - Math.exp(-rdt / GAIT_TAU));
