@@ -1,76 +1,96 @@
 """Creatures: wildlife, livestock, pets, and the things that come out at night.
 
-Wildlife spawns from chunk generation by biome (deer, wolves, bears, boars,
-camels, crocodiles...), pets follow their owners, and at night the dead rise
-near graveyards and crypts while creatures of the night prowl the dark;
-crawlers lurk in the deep caverns.  Every animal carries a genome (coat,
-size, temper, speed, yield) so animals can be bred like plants and people.
+Every species is described by data in sentient/world/fauna.py (body, diet, social life, waking hours, habitat, senses,
+temper, drops, whether it can be kept); the generators place groups of them by biome.  The wild ones live in groups
+with home ranges and regional populations (sentient/sim/ecology.py) and behave by sentient/sim/wildlife.py: herds
+graze and move together, packs stalk and chase their prey, prey see and hear what hunts them - people too - and
+run as one, everything rests at its own hours in cover, drinks at water and keeps off cliffs, lava and deep water.
+Pets follow their owners; at night the dead rise near graveyards and crypts (with the setting on) while creatures
+of the night prowl the dark, and crawlers lurk in the deep caverns.  Every animal carries a genome (coat, size,
+temper, speed, yield) so animals can be bred like plants and people.
+
+Keeping the tick cheap: animals near the player (NEAR_R) think a few times a second and move every tick; farther
+ones move every fourth tick and sense rarely; whole groups beyond FOLD_R are folded into summaries that cost nothing
+and unfold again within LIVE_R.  A spatial grid (GRID blocks to a cell) answers "who is near" for animals and NPCs.
+
+Saving: creatures.json holds the regions (which chunks' animals were taken, capacities, places), every group (with
+the folded ones' animals) and every live wild or kept animal - position, genome, group, needs, injuries.  A world
+saved before this keeps working: its pets come back beside the player and its land is stocked as it loads.
 """
-import itertools
 import math
+import os
+import json
 import random
 
 from ..core.rng import hash64, clamp
 from ..world import blocks as B
+from ..world import fauna as FA
 from ..life.body import Body
 from ..life.genome import random_animal, animal_phenotype, Genome
 from ..items import items as I
 from ..ai import nav
-from ..ai import perception as P
+from ..persist import writer
+from . import ecology as ECO
+from .clock import DAY_SECONDS
+from .wildlife import WildMind
 
-_ids = itertools.count(1)
-
-SPECIES = {
-    # name: size (half width, height), speed, hp mass, damage, temper (prey/neutral/predator/hostile/undead), model, base colour, drops
-    "deer": (0.45, 1.4, 4.2, 70, 3, "prey", "quadruped", (150, 110, 70), [("raw_venison", 2), ("hide", 1)]),
-    "rabbit": (0.2, 0.45, 4.8, 3, 0, "prey", "small", (170, 150, 120), [("raw_rabbit", 1)]),
-    "horse": (0.55, 1.7, 5.5, 400, 4, "neutral", "quadruped", (110, 80, 50), [("hide", 2)]),
-    "boar": (0.45, 0.95, 3.8, 90, 6, "neutral", "quadruped", (90, 70, 60), [("raw_pork", 2), ("hide", 1)]),
-    "wolf": (0.35, 0.9, 5.0, 40, 7, "predator", "quadruped", (120, 120, 120), [("fur", 1), ("bone", 1)]),
-    "fox": (0.25, 0.6, 5.0, 8, 3, "prey", "quadruped", (200, 110, 50), [("fur", 1)]),
-    "bear": (0.6, 1.5, 4.0, 250, 14, "predator", "quadruped", (80, 60, 40), [("fur", 2), ("raw_beef", 2)]),
-    "polar_bear": (0.65, 1.6, 4.0, 300, 16, "predator", "quadruped", (235, 235, 230), [("fur", 3)]),
-    "goat": (0.35, 0.9, 4.0, 40, 3, "neutral", "quadruped", (210, 200, 180), [("raw_mutton", 1), ("milk", 1)]),
-    "camel": (0.55, 2.0, 3.5, 450, 3, "neutral", "quadruped", (200, 170, 110), [("hide", 2)]),
-    "scorpion": (0.3, 0.35, 3.0, 2, 5, "predator", "insect", (40, 30, 20), [("snake_venom", 1)]),
-    "vulture": (0.3, 0.7, 4.5, 8, 2, "neutral", "bird", (60, 50, 50), [("feather", 2)]),
-    "lion": (0.5, 1.2, 5.5, 180, 15, "predator", "quadruped", (200, 160, 90), [("fur", 2)]),
-    "parrot": (0.15, 0.4, 4.0, 1, 0, "prey", "bird", (40, 180, 60), [("feather", 2)]),
-    "jaguar": (0.45, 0.9, 6.0, 90, 12, "predator", "quadruped", (190, 150, 60), [("fur", 2)]),
-    "frog": (0.15, 0.25, 3.0, 1, 0, "prey", "small", (60, 140, 60), []),
-    "crocodile": (0.6, 0.6, 3.0, 300, 16, "predator", "reptile", (70, 90, 50), [("leather", 2)]),
-    "rad_hound": (0.4, 0.9, 5.5, 45, 9, "hostile", "quadruped", (120, 90, 80), [("bone", 2), ("scrap_metal", 1)]),
-    "scavenger_rat": (0.25, 0.4, 4.5, 3, 3, "hostile", "small", (90, 80, 70), []),
-    "crab": (0.25, 0.3, 2.5, 2, 2, "neutral", "insect", (200, 90, 50), []),
-    "fish": (0.25, 0.3, 3.0, 2, 0, "prey", "fish", (120, 150, 170), [("raw_trout", 1)]),
-    "bee": (0.1, 0.15, 3.0, 0.1, 1, "neutral", "insect", (230, 190, 40), []),
-    "spider": (0.5, 0.7, 4.5, 25, 6, "predator", "insect", (40, 40, 50), [("thread", 3)]),
-    "cow": (0.55, 1.4, 2.5, 500, 3, "neutral", "quadruped", (120, 100, 90), [("raw_beef", 3), ("hide", 1)]),
-    "sheep": (0.45, 1.1, 2.8, 70, 1, "prey", "quadruped", (235, 235, 225), [("raw_mutton", 2), ("wool", 2)]),
-    "pig": (0.45, 0.9, 2.8, 100, 2, "neutral", "quadruped", (230, 160, 160), [("raw_pork", 2)]),
-    "chicken": (0.2, 0.5, 3.0, 2, 0, "prey", "bird", (240, 240, 230), [("raw_chicken", 1), ("feather", 1), ("egg", 1)]),
-    "dog": (0.3, 0.75, 5.5, 25, 6, "pet", "quadruped", (150, 110, 70), []),
-    "cat": (0.2, 0.45, 5.0, 4, 3, "pet", "quadruped", (120, 120, 120), []),
-    # the dead and the things of the night and the depths
-    "risen_dead": (0.3, 1.8, 2.4, 60, 7, "undead", "biped", (110, 130, 100), [("bone", 2)]),
-    "skeleton": (0.3, 1.8, 3.0, 40, 6, "undead", "biped", (220, 220, 210), [("bone", 3), ("arrow", 2)]),
-    "ghoul": (0.35, 1.7, 4.2, 70, 10, "undead", "biped", (90, 100, 110), [("bone", 2)]),
-    "night_stalker": (0.4, 2.1, 5.2, 90, 13, "hostile", "biped", (30, 30, 40), [("fur", 1)]),
-    "cave_crawler": (0.5, 0.8, 4.6, 60, 9, "hostile", "insect", (70, 60, 80), [("glowcap", 1), ("thread", 2)]),
-}
+# name: size (half width, height), speed, hp mass, damage, temper (prey/neutral/predator/hostile/undead/pet), model,
+# base colour, drops - built from the catalogue (sentient/world/fauna.py), where each species is described in full
+SPECIES = FA.legacy_table()
 NIGHT_KINDS = ["risen_dead", "skeleton", "ghoul", "night_stalker"]
+
+NEAR_R = 64.0          # full behaviour within this distance of the player
+LIVE_R = 96.0          # folded groups unfold within this distance
+FOLD_R = 128.0         # live groups farther than this are folded away
+DROP_R = 140.0         # animals outside the ecology (night things, raiders) are gone beyond this
+MAX_LIVE = 220         # live wild animals at most (the nearest groups first)
+GRID = 32              # spatial grid cell (blocks)
+SAVE_FILE = "creatures.json"
+
+_next = [1]
+
+
+def _new_id():
+    i = _next[0]
+    _next[0] += 1
+    return "c%d" % i
+
+
+def _bump_ids(cid):
+    """Restored ids stay theirs: new animals get numbers above every restored one."""
+    try:
+        n = int(str(cid)[1:])
+    except (TypeError, ValueError):
+        return
+    if n >= _next[0]:
+        _next[0] = n + 1
+
+
+def _coat(base, genome, tint):
+    """The coat colour of one animal: the species colour, varied by its genome as much as the species varies."""
+    vals = []
+    for ch in ("coat_r", "coat_g", "coat_b"):
+        al = genome.loci.get(ch) or [0.5, 0.5]
+        vals.append(sum(al) / 2.0)
+    col = [int(clamp(base[i] / 255.0 * (1.0 - tint) + vals[i] * tint) * 255) for i in range(3)]
+    return "#%02x%02x%02x" % tuple(col)
 
 
 class Creature:
-    def __init__(self, species, pos, genome=None, owner=None, home=None, rng=None):
+    def __init__(self, species, pos, genome=None, owner=None, home=None, rng=None, cid=None):
         rng = rng or random
-        self.id = "c%d" % next(_ids)
+        self.id = cid or _new_id()
         self.species = species
+        self.spec = FA.get(species)
         sp = SPECIES[species]
         self.w, self.h, self.base_speed, mass, self.dmg, self.temper, self.model, self.color, self.drops = sp
         self.genome = genome or random_animal(rng)
         self.phen = animal_phenotype(self.genome, self.color)
-        self.size = self.phen["size"] if species not in NIGHT_KINDS else 1.0
+        self.phen["coat"] = _coat(self.color, self.genome, self.spec["tint"])
+        if self.spec["spots"] is not None:
+            self.phen["spots"] = bool(self.spec["spots"])
+        self.adult = self.phen["size"] if species not in NIGHT_KINDS else 1.0
+        self.size = self.adult
         self.body = Body(mass=mass * self.size, height=self.h * self.size, fitness=0.7, sex=self.genome.sex, age=3, species=species)
         self.pos = list(pos)
         self.vel = [0.0, 0.0, 0.0]
@@ -90,6 +110,45 @@ class Creature:
         self.name = None
         self.tamed = owner is not None
         self.repath = 0.0
+        self.stay = None                 # kept animals: True stay put, False follow, None as their kind does
+        # the life of a wild animal (sentient/sim/wildlife.py)
+        self.herd = None                 # the group it belongs to (sentient/sim/ecology.py)
+        self.born = None                 # clock time of birth (None: grown up when first met)
+        self.hunger = rng.uniform(0.0, 0.3)
+        self.thirst = rng.uniform(0.0, 0.45)
+        self.stamina = self.spec["endurance"]
+        self.alert = 0.0
+        self.seen = None                 # (id, pos, distance, when) of what it last noticed
+        self.wounds = 0.0                # bites taken from other animals (see fauna.kill_wounds)
+        self.air = False                 # flying
+        self.alt = 0.0                   # the height it flies at
+        self.landing = False
+        self.boost = 0.0                 # extra height to clear something in the way
+        self.in_water = False
+        self.shore = None
+        self.shore_t = 0.0
+        self.goal = None
+        self.goal_t = 0.0
+        self.safe = None
+        self.settle = 0.0
+        self.blocked = 0.0
+        self.rest_walk = 0.0
+        self.rest_best = 1e9
+        self.drink_walk = 0.0
+        self.drink_best = 1e9
+        self.drink_try = 0
+        self.drink_stall = 0.0
+        self.warn_until = 0.0
+        self.charge_until = 0.0
+        self.calm_until = 0.0
+        self.given_up = {}
+        self.hunt_t = 0.0
+        self.hunt_best = 1e9
+        self.acc = 0.0
+        self.body_dt = 0.0
+        self.slot = int(hash64(self.id, "slot") % 8)
+        self.transient = False           # outside the ecology and not kept: not saved, gone when far
+        self.eaten_by = None
 
     @property
     def alive(self):
@@ -97,7 +156,15 @@ class Creature:
 
     @property
     def hostile(self):
-        return self.temper in ("hostile", "undead") or (self.temper == "predator" and self.state == "hunt")
+        """Dangerous to people right now: the hostile and the dead always; others while they hunt or charge a person."""
+        if self.temper in ("hostile", "undead"):
+            return True
+        if self.state in ("hunt", "charge", "warn") and self.target is not None:
+            return not str(self.target).startswith("c")
+        return False
+
+    def young(self, now):
+        return self.born is not None and now - self.born < ECO.ADULT_DAYS * DAY_SECONDS
 
     def label(self):
         return self.name or self.species.replace("_", " ")
@@ -107,42 +174,319 @@ class Creature:
         bite = sp[4] if sp else 6
         out = {"id": self.id, "skills": {"unarmed": 0.5}, "stats": {"agility": 0.5 * self.phen.get("speed", 1.0), "strength": 0.6},
                "body": self.body, "outfit": {}, "held": {"k": "_claws"}, "pos": self.pos, "name": "the " + self.label(),
-               "dmg_scale": max(0.1, bite / 6.0) * self.phen.get("size", 1.0)}
+               "dmg_scale": max(0.1, bite / 6.0) * self.size}
         if sp and (sp[6] in ("small", "insect") or sp[1] < 0.5):
             out["parts"] = ["l_shin", "r_shin", "l_foot", "r_foot"] + (["l_thigh", "r_thigh"] if sp[1] >= 0.35 else [])
         return out
 
+    def coat(self, season):
+        c = FA.coat_for(self.species, season)
+        return "#%02x%02x%02x" % tuple(c) if c else self.phen["coat"]
+
+    # -- saving ------------------------------------------------------------------------
+    def to_record(self):
+        d = {"id": self.id, "sp": self.species, "pos": [round(v, 3) for v in self.pos], "yaw": round(self.yaw, 3),
+             "g": self.genome.to_json(), "size": round(self.size, 3), "adult": round(self.adult, 3),
+             "hunger": round(self.hunger, 3), "thirst": round(self.thirst, 3)}
+        for k in ("owner", "name", "home", "herd", "born", "stay"):
+            v = getattr(self, k)
+            if v is not None:
+                d[k] = v
+        if self.tamed:
+            d["tamed"] = True
+        if self.body.health() < 0.995 or self.owner is not None:
+            d["body"] = self.body.to_json()
+        if self.wounds:
+            d["wounds"] = round(self.wounds, 2)
+        return d
+
     def to_json(self):
-        return {"species": self.species, "pos": self.pos, "genome": self.genome.to_json(), "owner": self.owner, "name": self.name,
-                "tamed": self.tamed, "home": self.home}
+        return self.to_record()
+
+    @classmethod
+    def from_record(cls, d, rng=None, pos=None, seed=0):
+        sp = d.get("sp") or d.get("species")
+        if sp not in SPECIES:
+            return None
+        if d.get("g") or d.get("genome"):
+            g = Genome.from_json(d.get("g") or d.get("genome"))
+        else:
+            # an animal of the land nobody had met yet: its genome follows from the world and its id
+            g = random_animal(random.Random(hash64(seed, "animal", d.get("id"))), sex=ECO.record_sex(d) if d.get("sex") else None)
+        c = cls(sp, pos or d.get("pos") or [0.0, 80.0, 0.0], g, d.get("owner"), d.get("home"), rng=rng, cid=d.get("id"))
+        c.yaw = float(d.get("yaw", c.yaw) or 0.0)
+        c.adult = float(d.get("adult", c.adult) or c.adult)
+        c.size = float(d.get("size", c.adult) or c.adult)
+        c.name = d.get("name")
+        c.herd = d.get("herd")
+        c.born = d.get("born")
+        c.stay = d.get("stay")
+        c.tamed = bool(d.get("tamed", c.owner is not None))
+        c.hunger = float(d.get("hunger", c.hunger))
+        c.thirst = float(d.get("thirst", c.thirst))
+        c.wounds = float(d.get("wounds", 0.0) or 0.0)
+        if d.get("body"):
+            try:
+                c.body = Body.from_json(d["body"])
+            except Exception:
+                pass
+        elif c.size != c.adult:
+            c.body = Body(mass=c.spec["mass"] * c.size, height=c.h * c.size, fitness=0.7, sex=c.genome.sex, age=1, species=sp)
+        return c
 
 
 class CreatureManager:
+    NIGHT_KINDS = NIGHT_KINDS
+
     def __init__(self, session):
         self.s = session
         self.items = {}
         self.rng = random.Random(hash64(session.seed, "creatures"))
         self.timer = 0.0
         self.night_timer = 0.0
+        self.tick = 0
+        self.rt = 0.0                    # seconds of play simulated here (behaviour timers run on this)
+        self.eco = ECO.Ecology(self)
+        self.mind = WildMind(self)
+        self.grid = {}
+        self._grid_tick = -1
+        self._light = {}
+        self._light_t = -1
+        self.perf = {"live": 0, "folded": 0, "ms": 0.0}
         session.chunk_hooks.append(self._on_chunk)
         I.ITEMS.setdefault("_claws", {"key": "_claws", "name": "claws", "cat": "weapon", "stack": 1, "value": 0, "weight": 0, "tags": [],
                                       "sprite": {"t": "lump", "c": ["#000"]},
                                       "weapon": {"dmg": 6, "type": "bite", "skill": "unarmed", "reach": 1.8, "speed": 0.9}})
 
+    # ================================================================== the land's animals
     def _on_chunk(self, ch):
-        for sp in ch.spawns:
-            if sp.get("type") == "creature" and len(self.items) < 140:
-                species = sp["species"]
-                if species not in SPECIES:
+        """A chunk arrived: the first time ever, its spawn records become groups of animals (taken once - the
+        records come back every time an untouched chunk is generated again, the animals must not)."""
+        recs = [r for r in ch.spawns if r.get("type") == "creature"]
+        if recs and not self.eco.is_seeded(ch.cx, ch.cz):
+            self.eco.mark_seeded(ch.cx, ch.cz)
+            groups = {}
+            for r in recs:
+                species = r.get("species")
+                spec = FA.get(species)
+                if species not in SPECIES or spec is None or not spec["wild"]:
                     continue
-                self.add(species, (sp["x"], sp["y"], sp["z"]))
-            elif sp.get("type") == "structure" and sp.get("kind") == "crypt":
-                pass
+                key = (str(r.get("group") or "%d,%d" % (ch.cx, ch.cz)), species)
+                groups.setdefault(key, []).append(r)
+            for (gkey, species), lst in sorted(groups.items()):
+                self._seed(species, gkey, lst)
         ch.spawns = []
 
-    def add(self, species, pos, owner=None, genome=None):
+    def _seed(self, species, gkey, recs):
+        n = len(recs)
+        x = sum(r["x"] for r in recs) / n
+        z = sum(r["z"] for r in recs) / n
+        y = max(r["y"] for r in recs)
+        h = ECO.Herd(self.eco.new_id("%s.%s" % (gkey, species)), species, (x, y, z))
+        recs_out = []
+        for i, r in enumerate(recs):
+            sex = "f" if i == 0 else ("m" if i == 1 else self.rng.choice("fm"))
+            recs_out.append({"id": _new_id(), "sp": species, "sex": sex, "pos": [round(r["x"], 2), r["y"], round(r["z"], 2)],
+                             "yaw": round(self.rng.random() * math.tau, 2)})
+        h.dormant = recs_out
+        h.t = self.s.clock.t
+        self.eco.add(h)
+        self.eco.add_capacity(h, n)
+        p = self.s.player.pos
+        if math.hypot(x - p[0], z - p[2]) <= LIVE_R and self.live_count() + n <= MAX_LIVE:
+            self._unfold(h)
+        return h
+
+    def new_herd(self, species, site, n, base="x"):
+        """A group that wandered in (see Ecology._arrive): folded until the player comes near."""
+        h = ECO.Herd(self.eco.new_id(base), species, site)
+        recs = []
+        for i in range(n):
+            sex = "f" if i == 0 else ("m" if i == 1 else self.rng.choice("fm"))
+            a = self.rng.random() * math.tau
+            r = self.rng.uniform(0.0, 3.0)
+            recs.append({"id": _new_id(), "sp": species, "sex": sex,
+                         "pos": [round(site[0] + math.cos(a) * r, 2), site[1], round(site[2] + math.sin(a) * r, 2)], "yaw": round(a, 2)})
+        h.dormant = recs
+        h.t = self.s.clock.t
+        self.eco.add(h)
+        return h
+
+    def birth(self, h):
+        """A young one is born into a group (live: beside its mother; folded: into the summary)."""
+        now = self.s.clock.t
+        rng = self.rng
+        if h.dormant is not None:
+            mothers = [r for r in h.dormant if ECO.record_sex(r) == "f"] or h.dormant
+            mo = rng.choice(mothers)
+            pos = list(mo.get("pos") or h.home)
+            h.dormant.append({"id": _new_id(), "sp": h.species, "sex": rng.choice("fm"),
+                              "pos": [round(pos[0] + rng.uniform(-1, 1), 2), pos[1], round(pos[2] + rng.uniform(-1, 1), 2)],
+                              "born": now, "size": round(0.45 * (1.0 + rng.uniform(-0.05, 0.05)), 3), "yaw": 0.0})
+            return None
+        members = [self.items.get(cid) for cid in h.members]
+        members = [c for c in members if c is not None and c.alive]
+        if not members:
+            return None
+        mothers = [c for c in members if c.genome.sex == "f" and not c.young(now)] or members
+        mo = rng.choice(mothers)
+        fathers = [c for c in members if c.genome.sex == "m" and not c.young(now)]
+        g = mo.genome.cross(rng.choice(fathers).genome, rng) if fathers else random_animal(rng)
+        baby = Creature(h.species, (mo.pos[0] + rng.uniform(-0.6, 0.6), mo.pos[1] + 0.1, mo.pos[2] + rng.uniform(-0.6, 0.6)), g, rng=rng)
+        baby.born = now
+        baby.size = baby.adult * 0.45
+        baby.body = Body(mass=baby.spec["mass"] * baby.size, height=baby.h * baby.size, fitness=0.7, sex=g.sex, age=0.2, species=h.species)
+        baby.herd = h.id
+        self.items[baby.id] = baby
+        h.members.append(baby.id)
+        self._grid_tick = -1
+        return baby
+
+    def live_count(self):
+        return sum(1 for c in self.items.values() if c.herd is not None and c.alive)
+
+    # ================================================================== folding away / back
+    def _fold(self, h):
+        recs = []
+        for cid in h.members:
+            c = self.items.get(cid)
+            if c is None or not c.alive:
+                continue
+            self.items.pop(cid, None)
+            r = c.to_record()
+            r.pop("herd", None)
+            recs.append(r)
+        h.dormant = recs
+        h.members = []
+        h.t = self.s.clock.t
+        self.eco.set_live(h, False)
+        if h.mode == "leave":
+            h.away = self.s.clock.season
+        if h.mode != "hibernate":
+            h.mode = "forage"
+        h.alarm = h.quarry = h.carcass = h.goal = None
+        self._grid_tick = -1
+        if not recs:
+            self.eco.lost(h)
+
+    def _unfold(self, h):
+        """Bring a folded group back: where they were - or, after a long while, about their den or home."""
+        now = self.s.clock.t
+        recs, h.dormant = h.dormant or [], None
+        h.members = []
+        long_gone = (now - h.t > DAY_SECONDS / 24.0 and h.t > 0) or h.returning
+        inactive = not FA.active_at(h.species, self.s.clock.hour) or h.mode == "hibernate"
+        anchor = (h.den if (inactive and h.den and not h.returning) else None) or h.home
+        h.returning = False
+        for i, r in enumerate(recs):
+            pos = r.get("pos") or h.home
+            if long_gone:
+                a = self.rng.random() * math.tau
+                rr = self.rng.uniform(0.0, 2.0 + i * 0.7)
+                pos = [anchor[0] + math.cos(a) * rr, anchor[1], anchor[2] + math.sin(a) * rr]
+            c = Creature.from_record(r, rng=self.rng, pos=self._place(h.spec, pos), seed=self.s.seed)
+            if c is None:
+                continue
+            _bump_ids(c.id)
+            if c.born is not None and not c.young(now) and c.size < c.adult:
+                c.size = c.adult
+            c.herd = h.id
+            c.pos[1] += 0.02
+            if inactive:
+                c.state, c.anim = "sleep", "sleep"
+            self.items[c.id] = c
+            h.members.append(c.id)
+        if h.leader not in h.members:
+            h.leader = h.members[0] if h.members else None
+        h.t = now
+        self.eco.set_live(h, True)
+        self._grid_tick = -1
+        if not h.members:
+            self.eco.lost(h)
+
+    def _place(self, spec, pos):
+        """A good spot for an animal near pos: in water for fish, on safe standable ground (never on lava or in
+        deep water) for the rest; pos itself when the land there isn't loaded yet."""
+        w = self.s.world
+        x, y, z = int(math.floor(pos[0])), int(math.floor(pos[1])), int(math.floor(pos[2]))
+        if w.get_chunk(x >> 4, z >> 4) is None:
+            return list(pos)
+        if spec["move"] == "swim":
+            for dy in (0, -1, 1, -2, 2):
+                if w.get(x, y + dy, z) == B.bid("water"):
+                    return [pos[0], y + dy + 0.2, pos[2]]
+            return list(pos)
+        ok = nav.node_ok(w, x, y, z)
+        if ok is not None and w.get(x, y - 1, z) not in (B.bid("water"), B.bid("lava")):
+            return [pos[0], ok[0], pos[2]]
+        cell = nav.nearest_standable(w, x, y, z, 2)
+        if cell is None:
+            cell = nav.nearest_standable(w, x, y, z, 5)
+        if cell is None:
+            return list(pos)
+        return [cell[0] + 0.5, cell[1], cell[2] + 0.5]
+
+    def _lod(self):
+        """Fold the groups that are far away, unfold the folded ones nearby (nearest first)."""
+        p = self.s.player
+        px, pz = p.pos[0], p.pos[2]
+        season = self.s.clock.season
+        w = self.s.world
+        for gid in list(self.eco.live):
+            h = self.eco.groups.get(gid)
+            if h is None or h.dormant is not None:
+                self.eco.live.discard(gid)
+                continue
+            members = [c for c in (self.items.get(cid) for cid in h.members) if c is not None and c.alive]
+            if not members:
+                self.eco.lost(h)
+                continue
+            dmin = min(math.hypot(c.pos[0] - px, c.pos[2] - pz) for c in members)
+            if dmin > FOLD_R or (h.mode == "leave" and (dmin > 60.0 or self.rt > h.leave_until)):
+                self._fold(h)
+        cand = []
+        prx, prz = ECO.region_of(px, pz)
+        near = []
+        for rx in range(prx - 2, prx + 3):
+            for rz in range(prz - 2, prz + 3):
+                near += self.eco.herds_in((rx, rz))
+        for h in near:
+            if h.dormant is None or h.away or FA.season_mode(h.species, season) == "away":
+                continue
+            # where they will appear: home for migrants coming back, else where they were (the nearest of them)
+            spots = [h.home] if (h.returning or not h.dormant) else [r.get("pos") or h.home for r in h.dormant]
+            d, pos = min((math.hypot(q[0] - px, q[2] - pz), q) for q in spots)
+            if d <= LIVE_R:
+                cand.append((d, h.id, h, pos))
+        if not cand:
+            return
+        cand.sort(key=lambda t: (t[0], t[1]))
+        live = self.live_count()
+        for d, gid, h, pos in cand:
+            if live + len(h.dormant) > MAX_LIVE:
+                break
+            if w.get_chunk(int(math.floor(pos[0])) >> 4, int(math.floor(pos[2])) >> 4) is None:
+                continue
+            live += len(h.dormant)
+            self._unfold(h)
+
+    # ================================================================== adding and removing
+    def add(self, species, pos, owner=None, genome=None, herd=None):
         c = Creature(species, pos, genome, owner, rng=self.rng)
         self.items[c.id] = c
+        self._grid_tick = -1
+        if herd is not None:
+            c.herd = herd.id
+            herd.members.append(c.id)
+        elif owner is None and c.spec["wild"] and c.temper not in ("hostile", "undead"):
+            # an animal set down by hand (the admin panel): a loner whose home is where it stands
+            h = ECO.Herd(self.eco.new_id("a%s" % c.id), species, pos)
+            h.members = [c.id]
+            h.leader = c.id
+            c.herd = h.id
+            self.eco.add(h)
+        else:
+            c.transient = owner is None
         return c
 
     def spawn_pet(self, player, rng):
@@ -154,21 +498,67 @@ class CreatureManager:
     def get(self, cid):
         return self.items.get(cid)
 
-    def near(self, pos, r):
-        out = []
+    def _grid_build(self):
+        g = {}
         for c in self.items.values():
-            if c.alive and math.dist(c.pos, pos) <= r:
-                out.append(c)
+            if c.alive:
+                g.setdefault((int(math.floor(c.pos[0])) // GRID, int(math.floor(c.pos[2])) // GRID), []).append(c)
+        self.grid = g
+        self._grid_tick = self.tick
+
+    def near(self, pos, r):
+        """Living creatures within r of pos (through the spatial grid)."""
+        if self._grid_tick != self.tick:
+            self._grid_build()
+        g = self.grid
+        out = []
+        x0, x1 = int(math.floor(pos[0] - r)) // GRID, int(math.floor(pos[0] + r)) // GRID
+        z0, z1 = int(math.floor(pos[2] - r)) // GRID, int(math.floor(pos[2] + r)) // GRID
+        for gx in range(x0, x1 + 1):
+            for gz in range(z0, z1 + 1):
+                for c in g.get((gx, gz), ()):
+                    if c.alive and math.dist(c.pos, pos) <= r:
+                        out.append(c)
         return out
 
+    def light_cache(self):
+        if self._light_t != self.s.tick_n // 40:
+            self._light, self._light_t = {}, self.s.tick_n // 40
+        return self._light
+
     def kill(self, c, killer=None):
+        if not c.alive and c.anim == "dead":
+            return
         c.body.alive = False
         c.anim = "dead"
-        for k, n in c.drops:
-            if I.get(k):
-                self.s.entities.drop(I.make(k, max(1, int(round(n * c.size)))), (c.pos[0], c.pos[1] + 0.4, c.pos[2]))
-        if c.owner == self.s.player.id:
+        c.state = "dead"
+        c.vel = [0.0, 0.0, 0.0]
+        c.air = False
+        by_animal = killer is not None and killer in self.items
+        if by_animal:
+            c.eaten_by = killer                       # a kill: the hunters eat it (no drops left behind)
+        else:
+            for k, n in c.drops:
+                if I.get(k):
+                    self.s.entities.drop(I.make(k, max(1, int(round(n * c.size)))), (c.pos[0], c.pos[1] + 0.4, c.pos[2]))
+        p = self.s.player
+        if c.owner == p.id:
             self.s.notify("death", "Your %s %s has died." % (c.species, c.name or ""))
+            p.pets = [x for x in p.pets if x.get("id") != c.id]
+        self._leave_herd(c)
+        self._grid_tick = -1
+
+    def _leave_herd(self, c):
+        h = self.eco.groups.get(c.herd) if c.herd else None
+        c.herd = None
+        if h is None:
+            return
+        if c.id in h.members:
+            h.members.remove(c.id)
+        if h.leader == c.id:
+            h.leader = None
+        if not h.members and h.dormant is None:
+            self.eco.lost(h)
 
     def drag(self, cid, pos):
         c = self.items.get(cid)
@@ -176,28 +566,71 @@ class CreatureManager:
             c.pos = [float(pos[0]), float(pos[1]), float(pos[2])]
             c.vel = [0.0, 0.0, 0.0]
             c.mover = None
+            c.air = False
+            c.safe = None
+            if c.state in ("sleep", "walk", "rest"):
+                c.state = "idle"
 
     def breed(self, a, b):
         """Feed two animals of the same species: they produce offspring with a crossed genome."""
         if a.species != b.species or a.genome.sex == b.genome.sex:
             return None
         mother = a if a.genome.sex == "f" else b
-        g = mother.genome.cross(b if mother is a else a, self.rng)
-        baby = self.add(a.species, a.pos, owner=a.owner, genome=g)
+        g = mother.genome.cross((b if mother is a else a).genome, self.rng)
+        baby = self.add(a.species, a.pos, owner=a.owner, genome=g, herd=self.eco.groups.get(a.herd) if a.herd else None)
         baby.size *= 0.5
+        baby.born = self.s.clock.t
+        if a.owner is not None:
+            baby.tamed = True
+            baby.home = list(a.home or a.pos)
         return baby
+
+    def attacked(self, cid, by, res=None):
+        """Someone struck at a creature (sentient/sim/npcs.py attack): it fights back or runs, with its group."""
+        c = self.items.get(cid)
+        if c is not None and c.alive and by != cid:
+            self.mind.on_attacked(c, by)
+
+    def bite(self, c, q):
+        """One animal bites another (hunting, defending): a wound, a squeal everyone near hears, and - bitten
+        enough for its size - the end."""
+        if not q.alive:
+            return
+        dmg = max(0.5, c.dmg * c.size * self.rng.uniform(0.8, 1.3))
+        part = self.rng.choice(["neck", "chest", "abdomen", "back", "l_thigh", "r_thigh"])
+        q.body.hit(part, dmg, "bite", c.id, self.rng)
+        q.wounds += dmg
+        if hasattr(self.s, "npcs"):
+            self.s.npcs.hear_noise((q.pos[0], q.pos[1] + 0.5, q.pos[2]), 0.6, "animal", q.id)
+        if q.wounds >= FA.kill_wounds(q.species, q.size) or not q.body.alive or q.body.health() < 0.2:
+            self.kill(q, c.id)
+        else:
+            self.mind.on_attacked(q, c.id)
 
     def use_item(self, conn, inst, msg):
         if inst["k"] != "animal_feed":
             return False
         p = self.s.player
-        near = [c for c in self.near(p.pos, 4) if c.temper in ("neutral", "prey", "pet") and c.alive]
-        if not near:
-            return False
-        c = min(near, key=lambda c: math.dist(c.pos, p.pos))
+        near = [c for c in self.near(p.pos, 4.5) if c.alive and c.temper in ("neutral", "prey", "pet")]
+        c = self.items.get((msg or {}).get("id")) if msg else None
+        if c is None or c not in near:
+            if not near:
+                return False
+            c = min(near, key=lambda c: math.dist(c.pos, p.pos))
+        if c.spec["tame"] is None and c.owner != p.id:
+            self.s.notify("animal", "The %s won't take food from your hand." % c.label())
+            return True
         c.fed = self.s.clock.t
+        if c.owner is None:
+            self._leave_herd(c)
+            c.owner = p.id
+            c.home = [round(v, 2) for v in c.pos]
+            c.transient = False
+            if not any(x.get("id") == c.id for x in p.pets):
+                p.pets.append({"id": c.id, "species": c.species, "name": c.name, "genome": c.genome.to_json()})
+            self.s.notify("animal", "The %s is yours now." % c.label())
         c.tamed = True
-        c.owner = c.owner or p.id
+        c.state = "idle"
         inst["n"] -= 1
         if inst["n"] <= 0:
             p.inv.slots[p.hotbar] = None
@@ -209,41 +642,79 @@ class CreatureManager:
         self.s.push_inventory(conn)
         return True
 
-    # ------------------------------------------------------------------
+    # ================================================================== the tick
     def step(self, dt):
         s = self.s
         p = s.player
+        self.tick += 1
+        self.rt += dt
         self.timer += dt
         self.night_timer += dt
         if self.night_timer > 6.0:
             self.night_timer = 0.0
             self._night_spawns()
+        now = s.clock.t
+        if self.tick % 20 == 0:
+            self._lod()
+        if self.tick % 100 == 50:
+            self.eco.update()
+            self._grow(now)
+        mind = self.mind
+        mind.begin_tick()
+        tick = self.tick
+        for gid in list(self.eco.live):
+            h = self.eco.groups.get(gid)
+            if h is not None and h.dormant is None and h.members and (tick + (hash(gid) & 15)) % 10 == 0:
+                mind.herd_think(h)
         dead = []
-        for c in self.items.values():
+        w = s.world
+        px, pz = p.pos[0], p.pos[2]
+        for c in list(self.items.values()):
             if not c.alive:
                 c.age_t += dt
                 if c.age_t > 120:
                     dead.append(c.id)
                 continue
-            d = math.dist(c.pos, p.pos)
-            if d > 140 and c.owner != p.id:
+            d = math.hypot(c.pos[0] - px, c.pos[2] - pz)
+            if c.transient and d > DROP_R:
                 dead.append(c.id)
                 continue
-            if s.world.get_chunk(int(c.pos[0]) >> 4, int(c.pos[2]) >> 4) is None:
+            if w.get_chunk(int(math.floor(c.pos[0])) >> 4, int(math.floor(c.pos[2])) >> 4) is None:
                 continue
-            if c.temper == "undead" and not s.clock.is_night() and s.weather.env_at(c.pos).get("sheltered") is False:
-                c.body.hit("chest", 4 * dt, "burn")  # the dead burn in daylight
-            self._think(c, dt, d)
-            self._move(c, dt)
-            if c.body.tick(dt, {"temp_c": 15}, dt / 50.0):
-                if not c.body.alive:
-                    self.kill(c)
+            if c.temper == "undead" and (tick + c.slot) % 10 == 0 and not s.clock.is_night() \
+                    and s.weather.env_at(c.pos).get("sheltered") is False:
+                c.body.hit("chest", 4 * dt * 10, "burn")      # the dead burn in daylight
+            mind.update(c, dt, 0 if d <= NEAR_R else 1)
+            c.body_dt += dt
+            if c.body_dt >= (1.0 if d <= NEAR_R else 3.0):
+                bdt, c.body_dt = c.body_dt, 0.0
+                b = c.body
+                if b.tick(bdt, {"temp_c": 15}, bdt / 50.0):
+                    if not b.alive:
+                        self.kill(c)
+                        continue
+                # an animal's hunger and thirst are its own (see wildlife.py); the body only keeps its wounds
+                b.hunger = b.thirst = b.dehyd = b.starve = 0.0
+                b.energy = 1.0
+                b.collapsed = False
+                b.bladder = 0.0
+                b.hygiene = 1.0
         for cid in dead:
-            self.items.pop(cid, None)
+            c = self.items.pop(cid, None)
+            if c is not None and c.herd:
+                self._leave_herd(c)
+        if dead:
+            self._grid_tick = -1
+
+    def _grow(self, now):
+        for c in self.items.values():
+            if c.born is not None and c.size < c.adult:
+                k = clamp((now - c.born) / (ECO.ADULT_DAYS * DAY_SECONDS))
+                c.size = c.adult * (0.45 + 0.55 * k)
 
     def _night_spawns(self):
         s = self.s
-        if not s.clock.is_night() or len([c for c in self.items.values() if c.temper in ("undead", "hostile")]) > 18:
+        if not s.clock.is_night() or len([c for c in self.items.values() if c.temper in ("undead", "hostile") and c.transient]) > 18:
             return
         p = s.player
         rng = self.rng
@@ -276,173 +747,95 @@ class CreatureManager:
                     self.add("cave_crawler", (x + 0.5, y, z + 0.5))
                     break
 
-    def _targets(self, c):
-        s = self.s
-        out = [(s.player.id, s.player.pos, s.player.body.alive)]
-        for n in s.npcs.active.values():
-            out.append((n.id, n.pos, n.alive))
-        return out
-
-    def _think(self, c, dt, dplayer):
-        s = self.s
-        c.timer -= dt
-        c.cool -= dt
-        p = s.player
-        if c.owner == p.id and getattr(c, "stay", False):
-            c.state = "idle"
-            return
-        if c.temper == "pet" and c.owner == p.id:
-            if dplayer > 4:
-                c.state, c.target = "follow", p.id
-            elif c.state == "follow":
-                c.state = "idle"
-            return
-        if c.temper in ("hostile", "undead") or (c.temper == "predator" and (s.clock.is_night() or c.body.hunger > 0.5)):
-            best = None
-            night = s.clock.is_night()
-            given_up = getattr(c, "given_up", {})
-            for tid, pos, alive in self._targets(c):
-                if not alive or given_up.get(tid, 0) > s.clock.t:
-                    continue
-                d = math.dist(pos, c.pos)
-                if d < (24 if c.temper != "predator" else 14) and (best is None or d < best[0]):
-                    # the things of the night keep out of the light: whoever stands by a lamp, a torch or a lit
-                    # window at night is left alone (lit town streets and homes are safe)
-                    if night and c.temper in ("hostile", "undead"):
-                        if not hasattr(self, "_light_cache") or self._light_t != s.tick_n // 40:
-                            self._light_cache, self._light_t = {}, s.tick_n // 40
-                        if P.light_at(s.world, pos, s.clock.daylight(), self._light_cache) >= 0.45:
-                            continue
-                    best = (d, tid)
-            if best:
-                # prey that stays out of reach (behind a door, up a wall) is given up on for a while
-                if c.state == "hunt" and c.target == best[1]:
-                    c.hunt_t = getattr(c, "hunt_t", 0.0) + dt
-                    if best[0] < getattr(c, "hunt_best", 1e9) - 0.75:
-                        c.hunt_best, c.hunt_t = best[0], 0.0
-                    if c.hunt_t > 25.0:
-                        c.__dict__.setdefault("given_up", {})[best[1]] = s.clock.t + 300.0
-                        c.state, c.target, c.hunt_t, c.hunt_best = "wander", None, 0.0, 1e9
-                        c.timer = self.rng.uniform(8, 16)
-                        return
-                else:
-                    c.hunt_t, c.hunt_best = 0.0, best[0]
-                c.state, c.target = "hunt", best[1]
-                return
-            if c.state == "hunt":
-                c.state, c.target = "wander", None          # the quarry got away (or into the light)
-        if c.temper == "prey":
-            for tid, pos, alive in self._targets(c):
-                d = math.dist(pos, c.pos)
-                if d < 9 and alive and not (tid == p.id and p.crouch and d > 4):
-                    c.state, c.target = "flee", tid
-                    return
-        if c.body.health() < 0.5 and c.temper not in ("undead", "hostile"):
-            c.state = "flee"
-            return
-        if c.temper == "hostile" and c.species not in NIGHT_KINDS and c.body.health() < 0.4:
-            c.state = "flee"                        # a wounded beast slinks off (guards can drive them away)
-            if c.target is None:
-                c.target = s.player.id
-            return
-        if c.timer <= 0:
-            c.timer = self.rng.uniform(3, 9)
-            c.state = self.rng.choice(["idle", "wander", "wander", "graze"])
-            c.target = None
-            c.mover = None
-
-    def _move(self, c, dt):
-        s = self.s
-        speed = c.base_speed * c.phen.get("speed", 1.0) * (0.45 if c.state in ("wander", "graze") else 1.0)
-        tgt = None
-        if c.target:
-            tp = s.npcs.entity_pos(c.target)
-            if tp:
-                tgt = tp
-        if c.state == "hunt" and tgt:
-            d = math.dist(tgt, c.pos)
-            if d < c.w + 1.4 and c.cool <= 0:
-                c.cool = 1.2
-                c.anim = "attack"
-                s.npcs.attack(c, c.target)
-                c.vel[0] = c.vel[2] = 0.0
-            else:
-                self._steer(c, tgt, speed, dt)
-                c.anim = "run"
-        elif c.state == "follow" and tgt:
-            if math.dist(tgt, c.pos) > 2.5:
-                self._steer(c, tgt, speed * 0.9, dt)
-                c.anim = "run" if math.dist(tgt, c.pos) > 7 else "walk"
-            else:
-                c.vel[0] = c.vel[2] = 0.0
-                c.anim = "idle"
-        elif c.state == "flee" and tgt:
-            away = [c.pos[0] * 2 - tgt[0], c.pos[1], c.pos[2] * 2 - tgt[2]]
-            self._steer(c, away, speed, dt)
-            c.anim = "run"
-            if math.dist(tgt, c.pos) > 20:
-                c.state = "idle"
-        elif c.state == "wander":
-            if c.mover is None or self.rng.random() < 0.01:
-                ang = self.rng.random() * math.tau
-                c.goal = [c.pos[0] + math.cos(ang) * 6, c.pos[1], c.pos[2] + math.sin(ang) * 6]
-                c.mover = True
-            self._steer(c, c.goal, speed, dt)
-            c.anim = "walk"
-        else:
-            c.vel[0] *= 0.6
-            c.vel[2] *= 0.6
-            c.anim = "graze" if c.state == "graze" else "idle"
-        if c.model == "fish":
-            c.vel[1] = 0.0
-            p, v, og, hit = nav.move_entity(s.world, c.pos, c.vel, dt, w=c.w, h=c.h, gravity=False)
-            if s.world.get(int(math.floor(p[0])), int(math.floor(p[1])), int(math.floor(p[2]))) != B.bid("water"):
-                c.vel[0] = -c.vel[0]
-                c.vel[2] = -c.vel[2]
-                return
-        else:
-            p, v, og, hit = nav.move_entity(s.world, c.pos, c.vel, dt, w=min(c.w, 0.45), h=max(0.3, min(c.h, 1.9)))
-            if hit and og:
-                v[1] = 6.5  # hop over a block
-        c.pos, c.vel, c.on_ground = p, v, og
-
-    def _steer(self, c, tgt, speed, dt):
-        dx, dz = tgt[0] - c.pos[0], tgt[2] - c.pos[2]
-        d = math.hypot(dx, dz)
-        if d < 1e-3:
-            return
-        c.vel[0] = dx / d * speed
-        c.vel[2] = dz / d * speed
-        c.yaw = math.atan2(-dx, -dz)
-
+    # ================================================================== the browser
     def snapshots(self, ppos):
         out = []
+        season = self.s.clock.season
         for c in self.items.values():
             if math.dist(c.pos, ppos) > 72:
                 continue
-            out.append({"id": c.id, "type": "creature", "sp": c.species, "model": c.model, "p": [round(v, 3) for v in c.pos],
-                        "yaw": round(c.yaw, 3), "anim": c.anim, "dead": not c.alive, "size": round(c.size, 2), "coat": c.phen["coat"],
-                        "spots": c.phen["spots"], "hp": round(c.body.health(), 2), "name": c.name, "hostile": c.hostile,
-                        "w": c.w, "h": c.h, "owner": c.owner})
+            e = {"id": c.id, "type": "creature", "sp": c.species, "model": c.model, "p": [round(v, 3) for v in c.pos],
+                 "yaw": round(c.yaw, 3), "anim": c.anim, "dead": not c.alive, "size": round(c.size, 2), "coat": c.coat(season),
+                 "spots": c.phen["spots"], "hp": round(c.body.health(), 2), "name": c.name, "hostile": c.hostile,
+                 "w": c.w, "h": c.h, "owner": c.owner, "sex": c.genome.sex}
+            if c.air:
+                e["air"] = 1
+            out.append(e)
         return out
 
+    def info(self):
+        """Counts for the debug panel and the tests."""
+        folded = sum(h.count() for h in self.eco.groups.values() if h.dormant is not None)
+        return {"live": sum(1 for c in self.items.values() if c.alive), "folded": folded, "groups": len(self.eco.groups),
+                "regions": len(self.eco.regions), "births": self.eco.births, "arrivals": self.eco.arrivals}
+
+    # ================================================================== saving
     def save(self):
-        pass
+        live = [c.to_record() for c in self.items.values() if c.alive and not c.transient and (c.herd or c.owner is not None)]
+        data = {"v": 2, "t": round(self.s.clock.t, 2), "next": _next[0], "eco": self.eco.to_json(), "live": live}
+        writer.write_json(os.path.join(self.s.dir, SAVE_FILE), data)
 
     def restore(self):
+        writer.flush()
+        data = None
+        try:
+            with open(os.path.join(self.s.dir, SAVE_FILE), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        back = set()
+        if data:
+            try:
+                _bump_ids("c%d" % (int(data.get("next", 1)) - 1))
+            except (TypeError, ValueError):
+                pass
+            self.eco.from_json(data.get("eco") or {})
+            for r in data.get("live") or []:
+                c = Creature.from_record(r, rng=self.rng)
+                if c is None or c.id in self.items:
+                    continue
+                _bump_ids(c.id)
+                self.items[c.id] = c
+                back.add(c.id)
+                h = self.eco.groups.get(c.herd) if c.herd else None
+                if c.herd and (h is None or h.dormant is not None):
+                    c.herd = None
+                    c.transient = c.owner is None
+                elif h is not None and c.id not in h.members:
+                    h.members.append(c.id)
+            for h in list(self.eco.groups.values()):
+                if h.dormant is not None:
+                    for r in h.dormant:
+                        _bump_ids(r.get("id"))
+                    continue
+                h.members = [cid for cid in h.members if cid in self.items]
+                if not h.members:
+                    self.eco.groups.pop(h.id, None)
+                    self.eco.live.discard(h.id)
+                    self.eco.by_region.get(h.rk, set()).discard(h.id)
+                elif h.leader not in h.members:
+                    h.leader = h.members[0]
+        # pets the save knew only by the player's list (and worlds from before animals were saved): beside the player
         p = self.s.player
         for pet in p.pets:
-            g = Genome.from_json(pet.get("genome"))
+            if pet.get("id") in back:
+                c = self.items[pet["id"]]
+                c.owner = c.owner or p.id
+                continue
+            g = Genome.from_json(pet.get("genome")) if pet.get("genome") else None
+            if pet.get("species") not in SPECIES:
+                continue
             c = self.add(pet["species"], (p.pos[0] + 1, p.pos[1], p.pos[2] + 1), owner=p.id, genome=g)
             c.name = pet.get("name")
             pet["id"] = c.id
+        self._grid_tick = -1
 
     def on_message(self, conn, msg):
         if msg.get("t") == "attack_creature":
             c = self.items.get(msg.get("id"))
             if c and math.dist(c.pos, self.s.player.pos) < 6:
                 self.s.npcs.attack(self.s.player, c.id)
-                if c.temper in ("neutral", "predator"):
+                if c.temper in ("neutral", "predator") and c.alive:
                     c.state, c.target = "hunt", self.s.player.id
             return True
         return False

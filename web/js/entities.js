@@ -216,6 +216,8 @@ export class Entities {
     const list = [...this.map.values()].sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
     for (const e of list) {
       this._ensureModel(e);
+      // an animal's winter coat came in (or it grew up): draw it again
+      if (e.model && e.model.coatKey !== undefined && e.last && (e.last.coat !== e.model.coatKey || Math.abs((e.last.size || 1) - e.model.sizeKey) > 0.06)) this._rebuild(e);
       const st = this._state(e);
       e.pos = st.pos;
       e.obj.position.set(st.pos[0], st.pos[1], st.pos[2]);
@@ -274,7 +276,7 @@ export class Entities {
         e.label = h('div', { class: 'nametag' });
         this.labels.appendChild(e.label);
       }
-      const name = s.name || (s.type === 'creature' ? s.sp : '');
+      const name = s.name || (s.type === 'creature' ? s.sp.replace(/_/g, ' ') : '');
       const key = name + (s.hp ?? '') + (s.party ? 'p' : '') + (s.hostile ? 'h' : '') + (s.act || '');
       if (e.labelKey !== key) {
         e.labelKey = key;
@@ -317,7 +319,7 @@ export class Entities {
       const hgt = s.type === 'npc' ? (this.apps.get(e.id)?.h || 1.7) : s.type === 'creature' ? (s.h || 1) * (s.size || 1) : 0.4;
       const rad = s.type === 'npc' ? 0.38 : s.type === 'creature' ? Math.max(0.25, (s.w || 0.4) * (s.size || 1)) : 0.3;
       // anyone lying down (dead, passed out, asleep, sunk to the floor) is picked as a low, wide shape on the ground
-      const lying = !!(s.dead || s.uncon || s.sleep || s.anim === 'faint' || s.anim === 'unconscious');
+      const lying = !!(s.dead || s.uncon || s.sleep || s.anim === 'faint' || s.anim === 'unconscious' || (s.type === 'creature' && s.anim === 'sleep'));
       const t = rayCapsule(origin, dir, e.pos, hgt, rad, lying);
       if (t !== null && t <= maxDist && (!best || t < best.t)) best = { e, t };
     }
