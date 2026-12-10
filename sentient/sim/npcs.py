@@ -4001,6 +4001,8 @@ class NPCManager:
 
     def find_seat(self, n, kind):
         best = None
+        # the seats taken, gathered once (not a pass over everyone for every seat in town)
+        taken = {o.sitting for o in self.active.values() if isinstance(o.sitting, tuple)}
         for e in self.s.townreg.buildings.get(n.town, []):
             if kind == "tavern" and e.get("store") != "tavern":
                 continue
@@ -4011,7 +4013,7 @@ class NPCManager:
                     continue
                 if kind == "worship" and not a.get("worship"):
                     continue
-                if any(o.sitting == tuple(a["p"]) for o in self.active.values()):
+                if tuple(a["p"]) in taken:
                     continue
                 d = math.dist(a["p"], n.pos)
                 if d > 80:

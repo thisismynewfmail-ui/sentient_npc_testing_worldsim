@@ -347,7 +347,22 @@ class TownRegistry:
         towns.sort(key=lambda t: t["id"])
         return rng.choice(towns) if towns else None
 
+    # what of a town record shapes its plan's streets and plazas (see build/city_engine.py TownPlanner): a change in any
+    # of these (a town grown, ruined, re-centred) plans it afresh
+    _PLAN_KEYS = ("id", "gen", "x", "z", "h", "type", "r", "culture", "tech", "wealth", "era", "destroyed", "capital", "coast")
+
     def spawn_point(self, town):
+        """Where to stand in a town: the street cell nearest its centre.  Planning a whole town takes tens of ms, so
+        the answer is kept per town (it is the same every time for the same town record and world seed) - people
+        coming into the world without a building to be in, travel and respawns all ask for it."""
+        key = (self.s.seed,) + tuple(repr(town.get(k)) for k in self._PLAN_KEYS)
+        cache = self.__dict__.setdefault("_spawn_cache", {})
+        hit = cache.get(key)
+        if hit is None:
+            hit = cache[key] = self._spawn_point(town)
+        return hit
+
+    def _spawn_point(self, town):
         plan = plan_town(town, self.s.seed)
         y = plan["y"]
         cx, cz = plan["cx"], plan["cz"]
