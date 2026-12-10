@@ -83,6 +83,11 @@ anyone no longer in the canister back into their life and drops entries for peop
 * New garments, items and blocks: only append; never rename or reuse a key or block id.
 * New wardrobe sets or person data: create them lazily the first time they are needed (nightwear is made on
   a person's first night if their wardrobe has none).
+* People of the Neon Prefectures and the Elder Remnant from saves made before those peoples had clothes of their
+  own carry no `dress_v`: when their record is first loaded (`NPC.__init__` -> `clothing.refresh_wardrobe`) they
+  get a wardrobe of their people's clothes, the same for the same person every time, and change into it if they
+  were wearing one of their own old outfits (given or found clothes, being half dressed, and the dead are left as
+  they are). New records get `dress_v` at birth.
 * If a format really must change, bump `VERSION` and convert on load.
 * The writer never fails a whole file for one bad value: anything that isn't JSON (a runtime object left in a
   dict) is skipped with a warning (`writer._fallback`) - but keep runtime objects out of saved dicts anyway

@@ -86,6 +86,7 @@ class NPC:
         self.stats = d.get("stats", {})
         self.skills = d.get("skills", {})
         self.inv = Inventory.from_json(d["inv"]) if d.get("inv") else Inventory(24)
+        C.refresh_wardrobe(d)                     # older saves: the generation-2 peoples get clothes of their own
         self.outfit = d.get("outfit", {})
         self.body = Body.from_json(d["body"]) if d.get("body") else self._new_body()
         if d.get("god"):                          # God mode for a person: hurt, but never down (older saves had invulnerable)
@@ -310,6 +311,8 @@ def make_npc(rng, nid, town, hist, sex=None, age=None, last=None, profession=Non
     wardrobe = C.wardrobe_for(rng, sex, tags, profession, culture, wt, age=age)
     d["wardrobe"] = wardrobe
     d["outfit"] = wardrobe["casual"]
+    if culture in C.OWN_DRESS:
+        d["dress_v"] = C.DRESS_V
     inv = Inventory(24)
     _starting_items(rng, inv, d, wt)
     d["inv"] = inv.to_json()

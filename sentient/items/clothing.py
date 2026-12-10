@@ -11,6 +11,11 @@ and draws dirt, stains, fraying and rips proportional to (q - 1).
 Garments carry tags for gender ("m", "f", "u"), style/persona weighting,
 occupations, cultures, wealth range, warmth, formality and body coverage,
 which the self-awareness (shame/modesty) system reads.
+
+Peoples with a dress code of their own (CULTURE_DRESS: the generation-2
+Neon Prefectures and Elder Remnant) wear only their own clothes and a few
+shared ones; kits hold an outfit together (zori and a haori with a kimono),
+and uniforms stay with their trade at work.
 """
 import random
 
@@ -56,6 +61,9 @@ PALETTES = {
     "haori": ["#18181c", "#2e2e34", "#1e2a4a", "#1e3a2e", "#4a1e3a"],
     "happi": ["#1e3a8a", "#c03030", "#e0e0e0", "#1a1a1a"],
     "bomber": ["#4a5a3a", "#1c1c1e", "#1e2a4a", "#6a1e2a", "#e8b8c8"],
+    "kanzashi": ["#f2a8c0", "#e04a6a", "#f6f0e8", "#d8b048", "#b8a0e0"],
+    "suit": ["#1c1c22", "#2a2e3a", "#3a3e48", "#1e2440"],
+    "police": ["#1e2a4a", "#1a2238", "#2a3450"],
     # generation 2: the Elder Remnant - deep blues and teals with gold, jade and undyed linen
     "elder": ["#1e3a6e", "#14506a", "#1d5f73", "#243c78", "#16465a", "#2a4f7a"],
     "elder_rich": ["#101e4a", "#0e3c50", "#1a2a6a", "#0c4a4a", "#f2efe6", "#26215a"],
@@ -73,9 +81,12 @@ PALETTES = {
 
 
 def G(name, slot, gender, tags, occ=(), cultures=None, wealth=(0, 4), warmth=0.2, formality=0.3, cover=(), pal="muted",
-      shape=None, pattern=("solid",), icon=None, ctx=None, kit=None, needs=None):
-    """kit: a matching set the garment belongs to (worn with others of its kit, clashing with other kits);
-    needs: a kit the outfit must already include for this garment to be put on at all (tabi socks need wafuku)."""
+      shape=None, pattern=("solid",), icon=None, ctx=None, kit=None, needs=None, sole=False, uniform=False, season=None):
+    """kit: a matching set the garment belongs to (worn with others of its kit, clashing with another kit's);
+    needs: a kit the outfit must already include for this garment to be put on at all (tabi socks need wafuku);
+    sole: once it is on, socks, shoes, hat and jacket come from its own kit alone (zori with a kimono, not sneakers);
+    uniform: worn only by the trades in occ, and only at work (shrine vestments, a warden's scale coat);
+    season: the season it is worn in above all (a yukata in summer), preferred then."""
     t = {"name": name, "slot": slot, "g": gender, "tags": list(tags), "occ": list(occ), "cult": cultures, "wealth": wealth, "ctx": ctx,
          "warmth": warmth, "formal": formality, "cover": list(cover), "pal": pal, "shape": shape or {}, "pat": list(pattern),
          "icon": icon or {"inner_top": "undershirt", "outer_top": "shirt", "inner_bottom": "underwear",
@@ -85,6 +96,12 @@ def G(name, slot, gender, tags, occ=(), cultures=None, wealth=(0, 4), warmth=0.2
         t["kit"] = kit
     if needs:
         t["needs"] = needs
+    if sole:
+        t["sole"] = True
+    if uniform:
+        t["uniform"] = True
+    if season:
+        t["season"] = season
     return t
 
 
@@ -494,159 +511,194 @@ CLOTHES = {
     "dressing_gown": G("Dressing Gown", "jacket", "u", ["cozy", "comfortable"], cover=T_LONG + ("thighs", "shins"), warmth=0.6, formality=0.1,
                        shape={"kind": "coat", "length": "shin", "belt": True}, pal="rich", ctx="sleep"),
     # --- generation 2: the Neon Prefectures ------------------------------------------------------------
-    # Street fashion of the glass-tower towns worn side by side with the kimono, yukata and hakama of the old lanes.
-    # A kimono is drawn as a robe: wide hanging sleeves, the left panel crossed over the right, an obi at the waist.
-    "cloth_mask": G("Cloth Face Mask", "face", "u", ["modern", "practical", "shy", "clean"], cultures=("neo",), cover=("face",),
+    # Street fashion of the glass-tower towns worn side by side with the wafuku (kimono, yukata, hakama) of the old
+    # lanes and shrines.  Kits hold an outfit together: wafuku goes with wafuku, and a robe of it rules what is worn
+    # with it (sole: zori, geta, tabi, a haori or a hairpin with a kimono - never sneakers or a baseball cap); geta,
+    # zori, tabi socks and hakama are only put on over wafuku (needs).  "street" is the big hoodie, cargo trousers,
+    # bucket hat and chunky sneakers look.  A kimono is drawn as a robe: wide hanging sleeves, the left panel crossed
+    # over the right, an obi at the waist.
+    "cloth_mask": G("Cloth Face Mask", "face", "u", ["modern", "practical", "shy"], cultures=("neo",), warmth=0.05, cover=("face",),
                     shape={"kind": "mask"}, pal="mask"),
-    "round_frames": G("Round Frames", "face", "u", ["trendy", "creative", "intellectual", "bookish", "cool"], cultures=("neo",), wealth=(1, 4),
+    "round_frames": G("Round Frames", "face", "u", ["trendy", "creative", "bookish"], cultures=("neo",), wealth=(1, 4),
                       shape={"kind": "glasses", "frame": "round"}, pal="dark"),
-    "yukata": G("Yukata", "outer_top", "u", ["traditional", "cheerful", "casual", "romantic", "quaint"], cultures=("neo",), warmth=0.12,
-                formality=0.4, cover=ROBE, shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": True,
-                                                  "skirt": "tight"}, pattern=("solid", "floral", "stripes", "dots"), pal="yukata"),
-    "kimono": G("Silk Kimono", "outer_top", "f", ["traditional", "elegant", "formal", "romantic", "refined"], cultures=("neo",), wealth=(2, 4),
-                warmth=0.4, formality=0.95, cover=ROBE, shape={"kind": "robe", "sleeve": "wide", "length": "floor", "neck": "cross", "obi": True,
-                                                               "skirt": "tight"}, pattern=("solid", "floral"), pal="kimono"),
-    "montsuki": G("Formal Kimono", "outer_top", "m", ["traditional", "formal", "proud", "aristocratic", "elegant"], cultures=("neo",),
-                  wealth=(2, 4), warmth=0.4, formality=0.95, cover=ROBE,
-                  shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": "band", "crest": True, "lower": "hakama",
-                         "lower_col": "#5c5c66"}, pal="haori"),
-    "kosode_top": G("Kimono Top", "outer_top", "u", ["traditional", "disciplined", "humble", "neat"], cultures=("neo",), warmth=0.3,
-                    formality=0.5, cover=T_LONG, shape={"kind": "shirt", "sleeve": "wide", "neck": "cross", "length": "hip"}, pal="yukata"),
-    "jinbei_top": G("Jinbei Top", "outer_top", "u", ["casual", "comfortable", "traditional", "cozy", "cheerful"], cultures=("neo",), warmth=0.1,
-                    formality=0.15, cover=T_SHORT, shape={"kind": "shirt", "sleeve": "short", "neck": "cross", "length": "hip", "ties": True},
+    "yukata": G("Yukata", "outer_top", "u", ["traditional", "casual", "cheerful"], cultures=("neo",), warmth=0.05, formality=0.4,
+                cover=ROBE, kit="wafuku", sole=True, season="summer",
+                shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": "bow", "skirt": "tight"},
+                pattern=("solid", "floral", "floral", "dots"), pal="yukata"),
+    "kimono": G("Silk Kimono", "outer_top", "f", ["traditional", "elegant", "formal"], cultures=("neo",), wealth=(2, 4), warmth=0.45,
+                formality=0.95, cover=ROBE, kit="wafuku", sole=True,
+                shape={"kind": "robe", "sleeve": "wide", "length": "floor", "neck": "cross", "obi": "taiko", "skirt": "tight"},
+                pattern=("solid", "floral"), pal="kimono"),
+    "montsuki": G("Montsuki and Hakama", "outer_top", "m", ["traditional", "formal", "aristocratic"], cultures=("neo",), wealth=(2, 4),
+                  warmth=0.45, formality=0.95, cover=ROBE, kit="wafuku", sole=True,
+                  shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": "band", "crest": True,
+                         "lower": "hakama", "lower_col": "#5c5c66"}, pal="haori"),
+    "kosode_top": G("Kosode Top", "outer_top", "u", ["traditional", "disciplined", "humble"], cultures=("neo",), warmth=0.3, formality=0.5,
+                    cover=T_LONG, kit="wafuku", shape={"kind": "shirt", "sleeve": "long", "neck": "cross", "length": "hip"}, pal="yukata"),
+    "jinbei_top": G("Jinbei Top", "outer_top", "u", ["casual", "traditional", "cozy"], cultures=("neo",), warmth=0.08, formality=0.15,
+                    cover=T_SHORT, kit="wafuku", season="summer", shape={"kind": "shirt", "sleeve": "short", "neck": "cross", "length": "hip", "ties": True},
                     pattern=("solid", "stripes", "woven"), pal="indigo"),
-    "sailor_top": G("Sailor Blouse", "outer_top", "f", ["preppy", "neat", "quaint", "cheerful", "disciplined"], cultures=("neo",), wealth=(0, 3),
-                    formality=0.5, cover=T_LONG, shape={"kind": "shirt", "sleeve": "long", "neck": "sailor", "length": "waist", "bow": True},
+    "sailor_top": G("Sailor Blouse", "outer_top", "f", ["preppy", "neat", "quaint"], cultures=("neo",), wealth=(0, 3), formality=0.5,
+                    cover=T_LONG, kit="sailor", shape={"kind": "shirt", "sleeve": "long", "neck": "sailor", "length": "waist", "bow": True},
                     pal="white"),
-    "oversized_hoodie": G("Oversized Hoodie", "outer_top", "u", ["casual", "comfortable", "trendy", "shy", "cozy"], cultures=("neo",),
-                          warmth=0.6, cover=T_LONG + ("pelvis", "buttocks"),
+    "oversized_hoodie": G("Oversized Hoodie", "outer_top", "u", ["casual", "trendy", "comfortable"], cultures=("neo",), warmth=0.6,
+                          cover=T_LONG + ("pelvis", "buttocks"), kit="street",
                           shape={"kind": "sweater", "sleeve": "long", "neck": "hood", "pocket": True, "length": "thigh"},
                           pattern=("solid", "print"), pal="street"),
-    "hakama": G("Hakama", "outer_bottom", "u", ["traditional", "disciplined", "formal", "neat", "martial"], cultures=("neo",), wealth=(1, 4),
-                warmth=0.35, formality=0.75, cover=LEGS, shape={"kind": "skirt", "length": "ankle", "fit": "pleated", "hakama": True},
-                pattern=("solid", "stripes"), pal="hakama"),
-    "cargo_trousers": G("Cargo Trousers", "outer_bottom", "u", ["casual", "practical", "trendy", "outdoorsy", "rugged"], cultures=("neo",),
-                        warmth=0.4, cover=LEGS, shape={"kind": "pants", "length": "full", "fit": "loose", "cargo": True}, pal="cargo"),
-    "wide_pants": G("Wide Trousers", "outer_bottom", "u", ["trendy", "comfortable", "casual", "cool", "modern"], cultures=("neo",), warmth=0.3,
-                    cover=LEGS, shape={"kind": "pants", "fit": "wide", "length": "ankle"}, pal="street"),
-    "jinbei_shorts": G("Jinbei Shorts", "outer_bottom", "u", ["casual", "comfortable", "traditional", "cozy"], cultures=("neo",), warmth=0.1,
-                       cover=("pelvis", "buttocks", "thighs"), shape={"kind": "pants", "length": "knee", "fit": "loose"},
-                       pattern=("solid", "stripes", "woven"), pal="indigo"),
-    "tabi_socks": G("Tabi Socks", "feet_inner", "u", ["traditional", "neat", "modest"], cultures=("neo",), cover=("feet",),
-                    shape={"kind": "socks", "height": "ankle", "tabi": True}, pal="white"),
-    "geta": G("Geta", "feet_outer", "u", ["traditional", "cheerful", "casual", "quaint"], cultures=("neo",), warmth=0.0, cover=("feet",),
-              shape={"kind": "sandals", "style": "geta"}, pal="geta"),
-    "zori": G("Zori Sandals", "feet_outer", "u", ["traditional", "elegant", "formal", "neat"], cultures=("neo",), wealth=(1, 4), formality=0.75,
-              cover=("feet",), shape={"kind": "sandals", "style": "zori"}, pal="zori"),
-    "chunky_sneakers": G("Chunky Sneakers", "feet_outer", "u", ["trendy", "cool", "flashy", "modern", "sporty"], cultures=("neo",), wealth=(1, 4),
-                         cover=("feet",), shape={"kind": "shoes", "style": "sneaker", "chunky": True}, pal="street"),
-    "bucket_hat": G("Bucket Hat", "hat", "u", ["casual", "trendy", "cool", "outdoorsy"], cultures=("neo",), warmth=0.15,
+    "hakama": G("Hakama", "outer_bottom", "u", ["traditional", "disciplined", "formal"], cultures=("neo",), wealth=(1, 4), warmth=0.35,
+                formality=0.75, cover=LEGS, kit="wafuku", needs="wafuku",
+                shape={"kind": "skirt", "length": "ankle", "fit": "pleated", "hakama": True}, pattern=("solid", "stripes"), pal="hakama"),
+    "cargo_trousers": G("Cargo Trousers", "outer_bottom", "u", ["casual", "practical", "trendy"], cultures=("neo",), warmth=0.4, cover=LEGS,
+                        kit="street", shape={"kind": "pants", "length": "full", "fit": "loose", "cargo": True}, pal="cargo"),
+    "wide_pants": G("Wide Trousers", "outer_bottom", "u", ["trendy", "comfortable", "modern"], cultures=("neo",), warmth=0.3, cover=LEGS,
+                    shape={"kind": "pants", "fit": "wide", "length": "ankle"}, pal="street"),
+    "jinbei_shorts": G("Jinbei Shorts", "outer_bottom", "u", ["casual", "traditional", "cozy"], cultures=("neo",), warmth=0.08,
+                       cover=("pelvis", "buttocks", "thighs"), kit="wafuku", needs="wafuku", season="summer",
+                       shape={"kind": "pants", "length": "knee", "fit": "loose"}, pattern=("solid", "stripes", "woven"), pal="indigo"),
+    "tabi_socks": G("Tabi Socks", "feet_inner", "u", ["traditional", "neat", "modest"], cultures=("neo",), cover=("feet",), kit="wafuku",
+                    needs="wafuku", shape={"kind": "socks", "height": "ankle", "tabi": True}, pal="white"),
+    "geta": G("Geta", "feet_outer", "u", ["traditional", "cheerful", "casual"], cultures=("neo",), warmth=0.0, cover=("feet",), kit="wafuku",
+              needs="wafuku", shape={"kind": "sandals", "style": "geta"}, pal="geta"),
+    "zori": G("Zori Sandals", "feet_outer", "u", ["traditional", "elegant", "formal"], cultures=("neo",), wealth=(1, 4), formality=0.75,
+              cover=("feet",), kit="wafuku", needs="wafuku", shape={"kind": "sandals", "style": "zori"}, pal="zori"),
+    "chunky_sneakers": G("Chunky Sneakers", "feet_outer", "u", ["trendy", "cool", "sporty"], cultures=("neo",), wealth=(1, 4), cover=("feet",),
+                         kit="street", shape={"kind": "shoes", "style": "sneaker", "chunky": True}, pal="street"),
+    "bucket_hat": G("Bucket Hat", "hat", "u", ["casual", "trendy", "cool"], cultures=("neo",), warmth=0.15, kit="street",
                     shape={"kind": "hat", "style": "bucket"}, pattern=("solid", "plaid"), pal="street"),
-    "haori": G("Haori Jacket", "jacket", "u", ["traditional", "elegant", "neat", "proud", "refined"], cultures=("neo",), wealth=(1, 4),
-               warmth=0.4, formality=0.7, cover=T_LONG + ("thighs",),
+    "kanzashi": G("Kanzashi Hairpin", "hat", "f", ["traditional", "elegant", "romantic"], cultures=("neo",), wealth=(1, 4), warmth=0.0,
+                  formality=0.7, kit="wafuku", needs="wafuku", shape={"kind": "hat", "style": "kanzashi"}, pal="kanzashi"),
+    "haori": G("Haori Jacket", "jacket", "u", ["traditional", "elegant", "refined"], cultures=("neo",), wealth=(1, 4), warmth=0.4,
+               formality=0.7, cover=T_LONG + ("thighs",), kit="wafuku",
                shape={"kind": "coat", "length": "thigh", "sleeve": "wide", "ties": True}, pattern=("solid", "woven"), pal="haori"),
-    "hanten": G("Padded Hanten", "jacket", "u", ["cozy", "traditional", "comfortable", "humble"], cultures=("neo",), warmth=0.85, formality=0.1,
-                cover=T_LONG, shape={"kind": "coat", "sleeve": "wide", "quilted": True, "collar_band": True}, pattern=("solid", "woven"),
+    "hanten": G("Padded Hanten", "jacket", "u", ["cozy", "traditional", "comfortable"], cultures=("neo",), warmth=0.85, formality=0.1,
+                cover=T_LONG, kit="wafuku", season="winter", shape={"kind": "coat", "quilted": True, "collar_band": True},
+                pattern=("solid", "woven"),
                 pal="indigo"),
-    "bomber_jacket": G("Bomber Jacket", "jacket", "u", ["cool", "trendy", "rebellious", "casual", "modern"], cultures=("neo",), warmth=0.55,
-                       cover=T_LONG, shape={"kind": "jacket", "style": "bomber", "zip": True}, pal="bomber"),
-    "puffer_jacket": G("Puffer Jacket", "jacket", "u", ["casual", "cozy", "modern", "practical", "trendy"], cultures=("neo",), warmth=0.95,
-                       cover=T_LONG + ("neck",), shape={"kind": "jacket", "style": "puffer", "zip": True}, pal="street"),
-    "school_blazer": G("School Blazer", "jacket", "u", ["preppy", "neat", "disciplined", "quaint"], cultures=("neo",), warmth=0.4, formality=0.7,
-                       cover=T_LONG, shape={"kind": "jacket", "style": "blazer", "lapels": True, "buttons": True, "emblem": True}, pal="school"),
-    # work clothes of the Prefectures' trades
-    "shrine_vestments": G("Shrine Vestments", "outer_top", "m", ["spiritual", "traditional", "disciplined", "humble"], ("priest",), cultures=("neo",),
-                          warmth=0.35, formality=0.85, cover=ROBE,
+    "bomber_jacket": G("Bomber Jacket", "jacket", "u", ["cool", "trendy", "rebellious"], cultures=("neo",), warmth=0.55, cover=T_LONG,
+                       kit="street", shape={"kind": "jacket", "style": "bomber", "zip": True}, pal="bomber"),
+    "puffer_jacket": G("Puffer Jacket", "jacket", "u", ["cozy", "modern", "practical"], cultures=("neo",), warmth=0.95, cover=T_LONG + ("neck",),
+                       kit="street", shape={"kind": "jacket", "style": "puffer", "zip": True}, pal="street"),
+    "school_blazer": G("School Blazer", "jacket", "u", ["preppy", "neat", "disciplined"], cultures=("neo",), warmth=0.4, formality=0.7,
+                       cover=T_LONG, kit="blazer", shape={"kind": "jacket", "style": "blazer", "lapels": True, "buttons": True, "emblem": True},
+                       pal="school"),
+    # work clothes of the Prefectures' trades (uniform: only for the trade, and only at work)
+    "shrine_vestments": G("Shrine Vestments", "outer_top", "m", ["spiritual", "traditional", "disciplined"], ("priest",), cultures=("neo",),
+                          warmth=0.35, formality=0.85, cover=ROBE, kit="wafuku", sole=True, uniform=True,
                           shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": "band", "lower": "hakama",
                                  "lower_col": "#7088c8"}, pal="white"),
-    "miko_vestments": G("Shrine Maiden's Vestments", "outer_top", "f", ["spiritual", "traditional", "modest", "gentle"], ("priest",),
-                        cultures=("neo",), warmth=0.35, formality=0.85, cover=ROBE,
+    "miko_vestments": G("Shrine Maiden's Vestments", "outer_top", "f", ["spiritual", "traditional", "modest"], ("priest",), cultures=("neo",),
+                        warmth=0.35, formality=0.85, cover=ROBE, kit="wafuku", sole=True, uniform=True,
                         shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "neck": "cross", "obi": "band", "lower": "hakama",
                                "lower_col": "#c42a2a"}, pal="white"),
-    "eboshi": G("Eboshi Cap", "hat", "m", ["spiritual", "traditional", "formal"], ("priest",), cultures=("neo",), formality=0.9,
+    "eboshi": G("Eboshi Cap", "hat", "m", ["spiritual", "traditional"], ("priest",), cultures=("neo",), formality=0.9, kit="wafuku", uniform=True,
                 shape={"kind": "hat", "style": "eboshi"}, pal="dark"),
-    "samue_top": G("Samue Work Top", "outer_top", "u", ["practical", "humble", "traditional", "hardworking"],
+    "samue_top": G("Samue Work Top", "outer_top", "u", ["practical", "humble", "traditional"],
                    ("noodle_chef", "cook", "potter", "carpenter", "weaver", "dyer", "tailor", "clothier", "printer", "jeweler", "fletcher",
-                    "chandler", "tinkerer", "glassblower", "brewer"), cultures=("neo",), warmth=0.3, formality=0.3, cover=T_LONG,
+                    "chandler", "tinkerer", "glassblower", "brewer", "blacksmith", "armorer", "gunsmith", "tanner", "scribe"), cultures=("neo",),
+                   warmth=0.3, formality=0.3, cover=T_LONG, kit="wafuku",
                    shape={"kind": "shirt", "sleeve": "long", "neck": "cross", "length": "hip", "ties": True}, pal="indigo"),
     "samue_trousers": G("Samue Trousers", "outer_bottom", "u", ["practical", "humble", "traditional"],
                         ("noodle_chef", "cook", "potter", "carpenter", "weaver", "dyer", "tailor", "clothier", "printer", "jeweler", "fletcher",
-                         "chandler", "tinkerer", "glassblower", "brewer"), cultures=("neo",), warmth=0.3, cover=LEGS,
+                         "chandler", "tinkerer", "glassblower", "brewer", "blacksmith", "armorer", "gunsmith", "tanner", "scribe"),
+                        cultures=("neo",), warmth=0.3, cover=LEGS, kit="wafuku",
                         shape={"kind": "pants", "length": "full", "fit": "loose", "gathered": True}, pal="indigo"),
-    "hachimaki": G("Hachimaki Headband", "hat", "u", ["hardworking", "disciplined", "traditional", "working"],
+    "kappogi": G("Kappogi Smock", "outer_top", "u", ["practical", "clean", "humble"], ("butcher", "cheesemaker", "fishmonger", "barber"),
+                 cultures=("neo",), warmth=0.25, formality=0.3, cover=T_LONG + ("pelvis",),
+                 shape={"kind": "tunic", "sleeve": "long", "neck": "cross", "length": "hip"}, pal="white"),
+    "tobi_shirt": G("Tobi Work Shirt", "outer_top", "u", ["practical", "rough", "working"], ("builder", "laborer", "mason", "miner", "lumberjack"),
+                    cultures=("neo",), warmth=0.35, cover=T_LONG, shape={"kind": "shirt", "sleeve": "long", "neck": "stand", "length": "hip"},
+                    pal="tobi"),
+    "office_shirt": G("Office Shirt and Tie", "outer_top", "u", ["professional", "neat", "modern"],
+                      ("stockbroker", "pawnbroker", "clerk", "executive", "banker", "curator", "teacher", "librarian"), cultures=("neo",),
+                      formality=0.75, cover=T_LONG, shape={"kind": "shirt", "sleeve": "long", "neck": "collar", "buttons": True, "tie": True},
+                      pal="white"),
+    "business_suit": G("Business Suit Jacket", "jacket", "u", ["professional", "neat", "modern"],
+                       ("stockbroker", "clerk", "executive", "banker", "merchant", "curator", "pawnbroker"), cultures=("neo",), wealth=(1, 4),
+                       warmth=0.4, formality=0.9, cover=T_LONG, shape={"kind": "jacket", "style": "suit", "lapels": True}, pal="suit"),
+    "office_slacks": G("Office Slacks", "outer_bottom", "u", ["professional", "neat", "formal"],
+                       ("stockbroker", "clerk", "executive", "banker", "merchant", "curator", "pawnbroker", "teacher", "librarian"),
+                       cultures=("neo",), formality=0.75, cover=LEGS, shape={"kind": "pants", "length": "full", "fit": "regular", "crease": True},
+                       pal="suit"),
+    "patrol_jacket": G("Patrol Jacket", "jacket", "u", ["disciplined", "lawful", "practical"], ("guard", "soldier"), cultures=("neo",),
+                       warmth=0.45, formality=0.7, cover=T_LONG, uniform=True,
+                       shape={"kind": "jacket", "style": "patrol", "zip": True, "badge": True}, pal="police"),
+    "hachimaki": G("Hachimaki Headband", "hat", "u", ["hardworking", "disciplined", "working"],
                    ("noodle_chef", "fisher", "fishmonger", "builder", "laborer", "cook"), cultures=("neo",),
                    shape={"kind": "hat", "style": "headband"}, pal="white"),
     "maekake": G("Maekake Apron", "jacket", "u", ["practical", "working", "traditional"],
                  ("noodle_chef", "barista", "cook", "brewer", "fishmonger", "grocer", "florist", "cheesemaker", "butcher", "miller", "barkeep",
                   "baker"), cultures=("neo",), cover=("pelvis", "thighs"), shape={"kind": "apron", "waist": True, "crest": True}, pal="indigo"),
-    "noragi": G("Noragi Field Jacket", "outer_top", "u", ["rustic", "practical", "traditional", "humble", "outdoorsy"],
+    "noragi": G("Noragi Field Jacket", "outer_top", "u", ["rustic", "practical", "humble"],
                 ("farmer", "shepherd", "beekeeper", "florist", "animal_trainer", "lumberjack", "hunter", "fisher", "miller"), cultures=("neo",),
                 warmth=0.35, cover=T_LONG, shape={"kind": "shirt", "sleeve": "long", "neck": "cross", "length": "hip"}, pattern=("sashiko",),
                 pal="indigo"),
-    "monpe": G("Monpe Trousers", "outer_bottom", "u", ["rustic", "practical", "humble", "traditional"],
+    "monpe": G("Monpe Trousers", "outer_bottom", "u", ["rustic", "practical", "humble"],
                ("farmer", "shepherd", "beekeeper", "florist", "animal_trainer", "miller", "fisher"), cultures=("neo",), warmth=0.35, cover=LEGS,
                shape={"kind": "pants", "length": "full", "fit": "loose", "gathered": True}, pattern=("solid", "stripes", "woven"), pal="indigo"),
-    "tobi_trousers": G("Tobi Trousers", "outer_bottom", "u", ["practical", "rough", "working", "rugged"],
+    "tobi_trousers": G("Tobi Trousers", "outer_bottom", "u", ["practical", "rough", "rugged"],
                        ("builder", "laborer", "mason", "carpenter", "miner", "lumberjack"), cultures=("neo",), warmth=0.4, cover=LEGS,
                        shape={"kind": "pants", "length": "full", "fit": "wide", "gathered": True}, pal="tobi"),
-    "jika_tabi": G("Jika-tabi Boots", "feet_outer", "u", ["practical", "traditional", "rugged", "working"],
+    "jika_tabi": G("Jika-tabi Boots", "feet_outer", "u", ["practical", "rugged", "traditional"],
                    ("builder", "laborer", "mason", "carpenter", "farmer", "fisher", "lumberjack", "miner", "shepherd"), cultures=("neo",),
                    warmth=0.3, cover=("feet", "shins"), shape={"kind": "boots", "height": "calf", "tabi": True}, pal="dark"),
-    "happi_coat": G("Happi Coat", "jacket", "u", ["cheerful", "outgoing", "traditional", "working"],
+    "happi_coat": G("Happi Coat", "jacket", "u", ["cheerful", "outgoing", "traditional"],
                     ("merchant", "pawnbroker", "fishmonger", "grocer", "musician", "arcade_keeper"), cultures=("neo",), warmth=0.25,
                     formality=0.3, cover=T_LONG, shape={"kind": "coat", "length": "thigh", "collar_band": True, "crest": "back"},
                     pattern=("solid", "stripes"), pal="happi"),
-    "cafe_shirt": G("Café Shirt", "outer_top", "u", ["neat", "casual", "creative", "working"], ("barista",), cultures=("neo",), formality=0.45,
+    "cafe_shirt": G("Café Shirt", "outer_top", "u", ["neat", "casual", "creative"], ("barista",), cultures=("neo",), formality=0.45,
                     cover=T_LONG, shape={"kind": "shirt", "sleeve": "long", "neck": "collar", "buttons": True, "rolled": True}, pal="cafe"),
-    "store_uniform": G("Store Uniform", "outer_top", "u", ["neat", "practical", "cheerful", "working"], ("cashier", "grocer"), cultures=("neo",),
-                       formality=0.45, cover=T_SHORT,
+    "store_uniform": G("Store Uniform", "outer_top", "u", ["neat", "practical", "casual", "cheerful"], ("cashier", "grocer"), cultures=("neo",),
+                       formality=0.45, cover=T_SHORT, uniform=True,
                        shape={"kind": "shirt", "sleeve": "short", "neck": "collar", "buttons": True, "length": "hip", "badge": True},
                        pattern=("stripes",), pal="konbini"),
-    "arcade_shirt": G("Arcade Staff Shirt", "outer_top", "u", ["casual", "cool", "cheerful", "working"], ("arcade_keeper",), cultures=("neo",),
-                      formality=0.3, cover=T_SHORT,
+    "arcade_shirt": G("Arcade Staff Shirt", "outer_top", "u", ["casual", "cool", "cheerful"], ("arcade_keeper",), cultures=("neo",),
+                      formality=0.3, cover=T_SHORT, uniform=True,
                       shape={"kind": "tee", "sleeve": "short", "neck": "collar", "length": "hip", "badge": True, "trim": "neon"}, pal="neon"),
-    "utility_vest": G("Utility Vest", "jacket", "u", ["practical", "outdoorsy", "rugged", "adventurous"], ("explorer", "hunter", "fisher"),
-                      cultures=("neo",), warmth=0.25, cover=TOP,
-                      shape={"kind": "jacket", "style": "utility", "sleeveless": True, "pockets": True, "zip": True}, pal="cargo"),
+    "utility_vest": G("Utility Vest", "jacket", "u", ["practical", "outdoorsy", "rugged"], ("explorer", "hunter", "fisher"), cultures=("neo",),
+                      warmth=0.25, cover=TOP, shape={"kind": "jacket", "style": "utility", "sleeveless": True, "pockets": True, "zip": True},
+                      pal="cargo"),
+    "patrol_cap": G("Patrol Cap", "hat", "u", ["disciplined", "lawful"], ("guard", "soldier"), cultures=("neo",), formality=0.6, uniform=True,
+                    shape={"kind": "hat", "style": "peaked", "badge": True}, pal="police"),
     "nemaki": G("Sleeping Yukata", "outer_top", "u", ["cozy", "traditional", "comfortable"], cultures=("neo",), warmth=0.3, formality=0.0,
                 cover=ROBE, shape={"kind": "robe", "sleeve": "long", "length": "ankle", "neck": "cross", "obi": "band", "skirt": "tight"},
-                pattern=("solid", "stripes", "plaid"), pal="pastel", ctx="sleep"),
+                pattern=("solid", "stripes", "dots"), pal="yukata", ctx="sleep"),
     # --- generation 2: the Elder Remnant ------------------------------------------------------------------
-    # Keepers of a lost age in hidden valleys: long robes of deep blue and teal trimmed with gold, sashes, layered tabards,
-    # hooded cloaks, soft boots and jade.  They wear nothing of the modern world but a few timeless basics (CULTURE_DRESS).
-    "crystal_lenses": G("Crystal Lenses", "face", "u", ["intellectual", "bookish", "elderly", "refined"],
-                        ("scribe", "librarian", "curator", "teacher", "alchemist", "jeweler", "doctor", "musician"), cultures=("elder",),
+    # Keepers of a lost age in hidden valleys: long robes of deep blue and teal trimmed with gold, waist sashes,
+    # layered tabards, hooded cloaks, soft boots and jade.  They wear nothing of the modern world but a few timeless
+    # basics (CULTURE_DRESS), and every trade has robes or work clothes of its own, so the halls can tell a warden
+    # from a lorekeeper at a glance.
+    "crystal_lenses": G("Crystal Lenses", "face", "u", ["intellectual", "bookish", "refined"],
+                        ("scribe", "librarian", "curator", "teacher", "alchemist", "jeweler"), cultures=("elder",),
                         shape={"kind": "glasses", "frame": "wire", "tint": "rune"}, pal="gold"),
-    "elder_undertunic": G("Linen Undertunic", "inner_top", "u", ["plain", "modest", "traditional", "practical"], cultures=("elder",), cover=T_SHORT,
+    "elder_undertunic": G("Linen Undertunic", "inner_top", "u", ["plain", "modest", "practical"], cultures=("elder",), cover=T_SHORT,
                           shape={"kind": "tee", "sleeve": "short", "neck": "drawstring"}, pal="linen"),
     "elder_breastband": G("Silk Breastband", "inner_top", "f", ["plain", "practical", "modest"], cultures=("elder",), cover=("chest",),
                           shape={"kind": "wrap"}, pal="linen"),
     "elder_smallclothes": G("Linen Smallclothes", "inner_bottom", "u", ["plain", "practical", "modest"], cultures=("elder",),
                             cover=("pelvis", "buttocks"), shape={"kind": "boxers"}, pal="linen"),
-    "elder_homespun_robe": G("Homespun Robe", "outer_top", "u", ["humble", "plain", "practical", "destitute", "traditional"], cultures=("elder",),
-                             wealth=(0, 1), warmth=0.45, formality=0.3, cover=ROBE,
-                             shape={"kind": "robe", "sleeve": "long", "length": "ankle", "sash": True}, pattern=("solid", "woven"),
-                             pal="elder_plain"),
-    "elder_robe": G("Long Robe", "outer_top", "u", ["traditional", "modest", "natural", "spiritual", "neat"], cultures=("elder",), wealth=(1, 3),
-                    warmth=0.45, formality=0.6, cover=ROBE,
-                    shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "trim": "gold", "sash": True}, pal="elder"),
-    "elder_state_robe": G("Robe of the Halls", "outer_top", "u", ["traditional", "elegant", "formal", "aristocratic", "regal"], ("noble",),
-                          cultures=("elder",), wealth=(2, 4), warmth=0.5, formality=0.95, cover=ROBE,
+    "elder_homespun_robe": G("Homespun Robe", "outer_top", "u", ["humble", "plain", "destitute"], cultures=("elder",), wealth=(0, 1),
+                             warmth=0.45, formality=0.3, cover=ROBE, shape={"kind": "robe", "sleeve": "long", "length": "ankle", "sash": True},
+                             pattern=("solid", "woven"), pal="elder_plain"),
+    "elder_robe": G("Long Robe", "outer_top", "u", ["traditional", "modest", "neat"], cultures=("elder",), wealth=(1, 3), warmth=0.45,
+                    formality=0.6, cover=ROBE, shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "trim": "gold", "sash": True},
+                    pal="elder"),
+    "elder_state_robe": G("Robe of the Halls", "outer_top", "u", ["elegant", "formal", "regal"], ("noble",), cultures=("elder",),
+                          wealth=(3, 4), warmth=0.5, formality=0.95, cover=ROBE,
                           shape={"kind": "robe", "sleeve": "wide", "length": "floor", "trim": "gold", "clasp": "jade", "sash": True},
                           pattern=("solid", "woven"), pal="elder_rich"),
-    "elder_gown": G("Gown of the Halls", "outer_top", "f", ["elegant", "romantic", "traditional", "refined"], cultures=("elder",), wealth=(2, 4),
-                    warmth=0.4, formality=0.85, cover=ROBE,
+    "elder_gown": G("Gown of the Halls", "outer_top", "f", ["elegant", "romantic", "refined"], cultures=("elder",), wealth=(2, 4), warmth=0.4,
+                    formality=0.85, cover=ROBE,
                     shape={"kind": "dress", "sleeve": "wide", "length": "floor", "skirt": "full", "neck": "v", "trim": "gold"},
                     pal="elder_rich"),
-    "elder_winter_robe": G("Quilted Robe", "outer_top", "u", ["cozy", "traditional", "outdoorsy", "rugged"], cultures=("elder",), warmth=0.8,
+    "elder_winter_robe": G("Quilted Robe", "outer_top", "u", ["cozy", "traditional", "rugged"], cultures=("elder",), warmth=0.85,
                            formality=0.4, cover=ROBE + ("neck",),
-                           shape={"kind": "robe", "sleeve": "long", "length": "ankle", "neck": "turtle", "trim": "teal", "sash": True},
+                           shape={"kind": "robe", "sleeve": "long", "length": "ankle", "neck": "stand", "trim": "teal", "sash": True},
                            pattern=("quilt",), pal="elder"),
-    "elder_tunic": G("Long Tunic", "outer_top", "u", ["practical", "traditional", "plain", "neat"], cultures=("elder",), wealth=(0, 3),
-                     warmth=0.35, formality=0.35, cover=T_LONG + ("pelvis", "buttocks"),
+    "elder_tunic": G("Long Tunic", "outer_top", "u", ["traditional", "practical", "casual"], cultures=("elder",), wealth=(0, 3), warmth=0.35,
+                     formality=0.35, cover=T_LONG + ("pelvis", "buttocks"),
                      shape={"kind": "tunic", "sleeve": "long", "length": "thigh", "belt": True, "trim": "teal"}, pal="elder"),
-    "elder_trousers": G("Wrapped Trousers", "outer_bottom", "u", ["practical", "traditional", "plain", "outdoorsy"], cultures=("elder",),
-                        warmth=0.4, cover=LEGS, shape={"kind": "pants", "length": "full", "fit": "loose", "wraps": True}, pal="elder_plain"),
+    "elder_trousers": G("Wrapped Trousers", "outer_bottom", "u", ["practical", "traditional", "outdoorsy"], cultures=("elder",), warmth=0.4,
+                        cover=LEGS, shape={"kind": "pants", "length": "full", "fit": "loose", "wraps": True}, pal="elder_plain"),
     "elder_skirt": G("Long Wrap Skirt", "outer_bottom", "f", ["modest", "traditional", "elegant"], cultures=("elder",), warmth=0.3, cover=LEGS,
                      shape={"kind": "skirt", "length": "ankle", "fit": "wrap", "trim": "gold"}, pal="elder"),
     "elder_leggings": G("Quilted Leggings", "outer_bottom", "u", ["outdoorsy", "cozy", "rugged"], cultures=("elder",), warmth=0.75, cover=LEGS,
@@ -655,79 +707,83 @@ CLOTHES = {
                     shape={"kind": "socks", "height": "calf"}, pal="linen"),
     "elder_leg_wraps": G("Wool Leg Wraps", "feet_inner", "u", ["rugged", "outdoorsy", "cozy"], cultures=("elder",), warmth=0.5,
                          cover=("feet", "shins"), shape={"kind": "wraps", "height": "knee"}, pal="elder_plain"),
-    "elder_soft_boots": G("Soft Boots", "feet_outer", "u", ["traditional", "practical", "natural", "neat"], cultures=("elder",), warmth=0.35,
+    "elder_soft_boots": G("Soft Boots", "feet_outer", "u", ["traditional", "practical", "natural"], cultures=("elder",), warmth=0.35,
                           cover=("feet", "shins"), shape={"kind": "boots", "height": "calf"}, pal="elder_leather"),
-    "elder_slippers": G("Embroidered Slippers", "feet_outer", "u", ["elegant", "refined", "formal", "traditional"], cultures=("elder",),
-                        wealth=(2, 4), formality=0.75, cover=("feet",), shape={"kind": "shoes", "style": "flat", "trim": "gold"},
-                        pal="elder_rich"),
-    "jade_circlet": G("Jade Circlet", "hat", "u", ["regal", "elegant", "traditional", "spiritual", "refined"], cultures=("elder",), wealth=(2, 4),
-                      formality=0.85, shape={"kind": "hat", "style": "circlet", "gem": "jade"}, pal="gold"),
-    "gold_diadem": G("Gold Diadem", "hat", "u", ["regal", "aristocratic", "formal", "elegant"], ("noble",), cultures=("elder",), wealth=(3, 4),
+    "elder_slippers": G("Embroidered Slippers", "feet_outer", "u", ["elegant", "refined", "formal"], cultures=("elder",), wealth=(2, 4),
+                        formality=0.75, cover=("feet",), shape={"kind": "shoes", "style": "flat", "trim": "gold"}, pal="elder_rich"),
+    "jade_circlet": G("Jade Circlet", "hat", "u", ["regal", "elegant", "refined"], cultures=("elder",), wealth=(2, 4), formality=0.85,
+                      shape={"kind": "hat", "style": "circlet", "gem": "jade"}, pal="gold"),
+    "gold_diadem": G("Gold Diadem", "hat", "u", ["regal", "aristocratic"], ("noble",), cultures=("elder",), wealth=(3, 4),
                      formality=1.0, shape={"kind": "hat", "style": "diadem", "gem": "rune"}, pal="gold"),
-    "mountain_hood": G("Mountain Hood", "hat", "u", ["outdoorsy", "rugged", "cozy", "secretive"], cultures=("elder",), warmth=0.7,
+    "mountain_hood": G("Mountain Hood", "hat", "u", ["outdoorsy", "rugged", "cozy"], cultures=("elder",), warmth=0.7,
                        shape={"kind": "hat", "style": "hood"}, pal="elder_plain"),
-    "elder_hooded_cloak": G("Hooded Cloak", "jacket", "u", ["traditional", "secretive", "outdoorsy", "natural"], cultures=("elder",), warmth=0.6,
-                            cover=("back", "upper_arms", "neck"), shape={"kind": "cloak", "hood": True}, pal="elder"),
+    "elder_hooded_cloak": G("Hooded Cloak", "jacket", "u", ["traditional", "secretive", "outdoorsy"], cultures=("elder",), warmth=0.6,
+                            cover=("back", "upper_arms", "neck"), shape={"kind": "cloak", "hood": True, "trim": "teal"}, pal="elder"),
     "elder_mountain_cloak": G("Mountain Cloak", "jacket", "u", ["rugged", "outdoorsy", "cozy"], cultures=("elder",), warmth=0.95,
                               cover=("back", "upper_arms", "neck"), shape={"kind": "cloak", "fur": True, "hood": True}, pal="elder_plain"),
-    "elder_tabard": G("Layered Tabard", "jacket", "u", ["traditional", "proud", "neat", "disciplined"], cultures=("elder",), wealth=(1, 4),
-                      warmth=0.15, formality=0.7, cover=("chest", "abdomen", "back"),
-                      shape={"kind": "tabard", "trim": "gold", "layered": True}, pal="elder"),
-    "elder_mantle": G("Gold-Trimmed Mantle", "jacket", "u", ["regal", "aristocratic", "formal", "proud"], ("noble",), cultures=("elder",),
+    "elder_tabard": G("Layered Tabard", "jacket", "u", ["traditional", "proud", "neat"], cultures=("elder",), wealth=(1, 4), warmth=0.15,
+                      formality=0.7, cover=("chest", "abdomen", "back"), shape={"kind": "tabard", "trim": "gold", "layered": True}, pal="elder"),
+    "elder_mantle": G("Gold-Trimmed Mantle", "jacket", "u", ["regal", "aristocratic", "proud"], ("noble",), cultures=("elder",),
                       wealth=(3, 4), warmth=0.6, formality=1.0, cover=("back", "upper_arms"), shape={"kind": "cloak", "trim": "gold"},
                       pal="elder_rich"),
     "elder_sleeping_robe": G("Sleeping Robe", "outer_top", "u", ["cozy", "plain", "modest"], cultures=("elder",), warmth=0.35, formality=0.0,
                              cover=ROBE, shape={"kind": "robe", "sleeve": "long", "length": "ankle", "sash": True}, pal="linen", ctx="sleep"),
-    # work clothes of the Remnant: every trade has its own, so the halls can tell a warden from a lorekeeper at a glance
-    "keeper_vestments": G("Keeper's Vestments", "outer_top", "u", ["spiritual", "traditional", "disciplined", "humble", "pious"], ("priest",),
-                          cultures=("elder",), warmth=0.45, formality=0.95, cover=ROBE,
+    # work clothes of the Remnant
+    "keeper_vestments": G("Keeper's Vestments", "outer_top", "u", ["spiritual", "traditional", "pious"], ("priest",), cultures=("elder",),
+                          warmth=0.45, formality=0.95, cover=ROBE, uniform=True,
                           shape={"kind": "robe", "sleeve": "wide", "length": "floor", "trim": "gold", "stole": True, "rune": True, "hood": True},
                           pal="keeper"),
-    "keeper_cowl": G("Keeper's Cowl", "hat", "u", ["spiritual", "humble", "secretive", "traditional"], ("priest",), cultures=("elder",),
-                     warmth=0.4, shape={"kind": "hat", "style": "hood"}, pal="keeper"),
-    "warden_scale_coat": G("Warden's Scale Coat", "outer_top", "u", ["martial", "disciplined", "lawful", "proud"], ("guard", "soldier"),
-                           cultures=("elder",), warmth=0.35, formality=0.7, cover=T_LONG + ("pelvis", "buttocks", "thighs"),
+    "keeper_cowl": G("Keeper's Cowl", "hat", "u", ["spiritual", "humble", "secretive"], ("priest",), cultures=("elder",), warmth=0.4,
+                     uniform=True, shape={"kind": "hat", "style": "hood"}, pal="keeper"),
+    "warden_scale_coat": G("Warden's Scale Coat", "outer_top", "u", ["martial", "disciplined", "lawful"], ("guard", "soldier"),
+                           cultures=("elder",), warmth=0.35, formality=0.7, cover=T_LONG + ("pelvis", "buttocks", "thighs"), uniform=True,
                            shape={"kind": "tunic", "sleeve": "long", "length": "thigh", "belt": True, "trim": "gold"}, pattern=("scale",),
-                           pal="jade"),
-    "warden_helm": G("Warden's Helm", "hat", "u", ["martial", "disciplined", "lawful"], ("guard", "soldier"), cultures=("elder",),
+                           pal="jade", icon="armor"),
+    "warden_helm": G("Warden's Helm", "hat", "u", ["martial", "disciplined", "lawful"], ("guard", "soldier"), cultures=("elder",), uniform=True,
                      shape={"kind": "hat", "style": "helmet", "crest": True}, pal="jade", icon="helmet"),
-    "warden_tabard": G("Warden's Tabard", "jacket", "u", ["lawful", "disciplined", "martial", "proud"], ("guard", "soldier"), cultures=("elder",),
-                       cover=("chest", "abdomen", "back"), formality=0.75, shape={"kind": "tabard", "trim": "gold", "emblem": "rune"},
-                       pal="elder"),
-    "lorekeeper_robe": G("Lorekeeper's Robe", "outer_top", "u", ["intellectual", "bookish", "traditional", "disciplined"],
+    "warden_tabard": G("Warden's Tabard", "jacket", "u", ["lawful", "disciplined", "proud"], ("guard", "soldier"), cultures=("elder",),
+                       cover=("chest", "abdomen", "back"), formality=0.75, uniform=True,
+                       shape={"kind": "tabard", "trim": "gold", "emblem": "rune"}, pal="elder"),
+    "lorekeeper_robe": G("Lorekeeper's Robe", "outer_top", "u", ["intellectual", "bookish", "traditional"],
                          ("scribe", "librarian", "teacher", "curator", "clerk", "printer", "musician"), cultures=("elder",), warmth=0.45,
-                         formality=0.75, cover=ROBE, shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "trim": "silver", "stole": True},
-                         pal="elder_rich"),
-    "healer_robe": G("Healer's Robe", "outer_top", "u", ["kind", "clean", "spiritual", "professional"], ("doctor", "alchemist", "barber"),
-                     cultures=("elder",), warmth=0.4, formality=0.7, cover=ROBE,
+                         formality=0.75, cover=ROBE, uniform=True,
+                         shape={"kind": "robe", "sleeve": "wide", "length": "ankle", "trim": "silver", "stole": True}, pal="elder_rich"),
+    "healer_robe": G("Healer's Robe", "outer_top", "u", ["kind", "clean", "spiritual"], ("doctor", "alchemist", "barber"), cultures=("elder",),
+                     warmth=0.4, formality=0.7, cover=ROBE, uniform=True,
                      shape={"kind": "robe", "sleeve": "long", "length": "ankle", "trim": "teal", "sash": True}, pal="elder_pale"),
-    "steward_robe": G("Steward's Robe", "outer_top", "u", ["professional", "neat", "proud", "refined"],
+    "steward_robe": G("Steward's Robe", "outer_top", "u", ["professional", "neat", "proud"],
                       ("merchant", "banker", "stockbroker", "executive", "pawnbroker", "cashier", "arcade_keeper", "clothier"),
-                      cultures=("elder",), warmth=0.45, formality=0.8, cover=ROBE,
+                      cultures=("elder",), warmth=0.45, formality=0.8, cover=ROBE, uniform=True,
                       shape={"kind": "robe", "sleeve": "long", "length": "ankle", "trim": "gold", "clasp": "jade", "buttons": True}, pal="elder"),
-    "sash_of_office": G("Sash of Office", "jacket", "u", ["proud", "formal", "lawful", "professional"],
-                        ("clerk", "banker", "executive", "stockbroker", "merchant", "noble"), cultures=("elder",), wealth=(1, 4), warmth=0.0,
-                        formality=0.8, cover=(), shape={"kind": "sash", "gem": "jade"}, pal="elder_sash"),
-    "artisan_smock": G("Artisan's Smock", "outer_top", "u", ["practical", "hardworking", "creative", "working"],
+    "sash_of_office": G("Sash of Office", "jacket", "u", ["proud", "formal", "lawful"], ("clerk", "banker", "executive", "stockbroker", "merchant",
+                                                                                     "noble"),
+                        cultures=("elder",), wealth=(1, 4), warmth=0.0, formality=0.8, cover=(), uniform=True,
+                        shape={"kind": "sash", "gem": "jade"}, pal="elder_sash"),
+    "artisan_smock": G("Artisan's Smock", "outer_top", "u", ["practical", "hardworking", "creative"],
                        ("blacksmith", "armorer", "gunsmith", "carpenter", "potter", "glassblower", "jeweler", "tinkerer", "weaver", "tailor",
                         "dyer", "tanner", "chandler", "fletcher"), cultures=("elder",), warmth=0.3, cover=T_LONG + ("pelvis",),
                        shape={"kind": "tunic", "sleeve": "long", "rolled": True, "length": "hip", "belt": True}, pal="elder_work"),
-    "hearthkeeper_tunic": G("Hearthkeeper's Tunic", "outer_top", "u", ["practical", "clean", "cheerful", "working"],
+    "hearthkeeper_tunic": G("Hearthkeeper's Tunic", "outer_top", "u", ["practical", "clean", "cheerful"],
                             ("cook", "baker", "butcher", "cheesemaker", "barkeep", "brewer", "noodle_chef", "barista", "fishmonger", "grocer",
                              "miller"), cultures=("elder",), warmth=0.25, cover=T_SHORT + ("pelvis",),
                             shape={"kind": "tunic", "sleeve": "short", "length": "hip", "belt": True, "trim": "teal"}, pal="linen"),
-    "delver_jerkin": G("Delver's Jerkin", "outer_top", "u", ["rugged", "practical", "rough", "working"],
+    "delver_jerkin": G("Delver's Jerkin", "outer_top", "u", ["rugged", "practical", "rough"],
                        ("miner", "mason", "builder", "laborer", "lumberjack"), cultures=("elder",), warmth=0.45, cover=T_SHORT + ("pelvis",),
                        shape={"kind": "tunic", "sleeve": "short", "length": "hip", "belt": True}, pattern=("solid", "woven"),
                        pal="elder_leather"),
-    "terrace_smock": G("Terrace Smock", "outer_top", "u", ["rustic", "practical", "outdoorsy", "humble"],
+    "delver_cap": G("Delver's Cap", "hat", "u", ["rugged", "practical"], ("miner", "mason", "builder", "laborer", "lumberjack"),
+                    cultures=("elder",), warmth=0.3, uniform=True, shape={"kind": "hat", "style": "cap"}, pal="elder_leather"),
+    "hearth_coif": G("Hearthkeeper's Coif", "hat", "u", ["practical", "clean"],
+                     ("cook", "baker", "butcher", "cheesemaker", "brewer", "noodle_chef", "barista", "miller"), cultures=("elder",),
+                     uniform=True, shape={"kind": "hat", "style": "scarf"}, pal="linen"),
+    "terrace_smock": G("Terrace Smock", "outer_top", "u", ["rustic", "practical", "outdoorsy"],
                        ("farmer", "shepherd", "beekeeper", "florist", "animal_trainer"), cultures=("elder",), warmth=0.35,
                        cover=T_LONG + ("pelvis", "buttocks", "thighs"), shape={"kind": "tunic", "sleeve": "long", "length": "thigh", "belt": True},
                        pal="elder_plain"),
-    "pathfinder_tunic": G("Pathfinder's Tunic", "outer_top", "u", ["outdoorsy", "rugged", "adventurous", "practical"],
-                          ("explorer", "hunter", "fisher"), cultures=("elder",), warmth=0.5, cover=T_LONG + ("pelvis", "buttocks"),
+    "pathfinder_tunic": G("Pathfinder's Tunic", "outer_top", "u", ["outdoorsy", "rugged", "adventurous"], ("explorer", "hunter", "fisher"),
+                          cultures=("elder",), warmth=0.5, cover=T_LONG + ("pelvis", "buttocks"),
                           shape={"kind": "tunic", "sleeve": "long", "length": "thigh", "belt": True, "neck": "laced"}, pal="elder_moss"),
-    "mountain_boots": G("Mountain Boots", "feet_outer", "u", ["rugged", "outdoorsy", "practical", "working"],
+    "mountain_boots": G("Mountain Boots", "feet_outer", "u", ["rugged", "outdoorsy", "practical"],
                         ("explorer", "hunter", "miner", "mason", "builder", "lumberjack", "shepherd", "guard", "soldier", "farmer", "laborer",
                          "fisher"), cultures=("elder",), warmth=0.6, cover=("feet", "shins"),
                         shape={"kind": "boots", "height": "mid", "laces": True, "fur": True}, pal="elder_leather"),
@@ -838,13 +894,19 @@ def modesty_state(outfit):
 #   face, hat, jacket          extra drive to put on a face piece (masks, round frames), a hat or a jacket layer
 #   work_hats, work_jackets    trades whose working clothes include a hat / a jacket layer (headbands, aprons, tabards)
 CULTURE_DRESS = {
-    "neo": {"own": True, "avoid": {"guard_tabard", "cassock", "robe", "noble_mantle", "crown_circlet", "monocle"},
+    "neo": {"own": True, "avoid": {"guard_tabard", "cassock", "robe", "noble_mantle", "crown_circlet", "monocle", "eyepatch", "hood",
+                                   "eyeshade_visor"},
             "face": 0.12, "hat": 0.1, "work_hats": {"noodle_chef", "priest", "fisher", "fishmonger", "laborer"},
-            "work_jackets": {"barista", "noodle_chef", "grocer", "fishmonger", "florist", "explorer", "merchant", "pawnbroker"}},
+            "work_jackets": {"barista", "noodle_chef", "grocer", "fishmonger", "florist", "explorer", "merchant", "pawnbroker",
+                             "arcade_keeper", "stockbroker", "clerk", "builder", "miller"}},
     "elder": {"own": True, "basics": {"apron", "smith_apron", "striped_apron", "straw_hat", "crown_circlet", "spectacles", "goggles"},
               "hat": 0.15, "jacket": 0.35, "work_hats": {"priest"}, "work_jackets": {"noble", "clerk", "merchant", "stockbroker", "soldier"}},
 }
 OWN_DRESS = {c for c, d in CULTURE_DRESS.items() if d.get("own")}
+# the slots a "sole" garment rules (see G): what is worn with a kimono
+SOLE_SLOTS = ("feet_inner", "feet_outer", "hat", "jacket")
+# trades that dress up for work: the only ones of the generation-2 peoples who wear their finest robe or gown to it
+DRESSED_TRADES = {"noble", "executive", "musician", "merchant", "clothier", "curator", "priest"}
 
 
 def fits_culture(key, t, culture):
@@ -870,6 +932,7 @@ def _score(t, sex, tags, occ, culture, wealth_tier, season, work):
     lo, hi = t["wealth"]
     if wealth_tier < lo - 0.5 or wealth_tier > hi + 1.5:
         return -1e9
+    own = culture in OWN_DRESS
     s = 0.0
     if t["cult"] is not None:
         s += 1.2 if culture in t["cult"] else -3.0
@@ -880,10 +943,14 @@ def _score(t, sex, tags, occ, culture, wealth_tier, season, work):
             s += 6.0
         elif t["occ"]:
             s -= 2.5
-    elif t["occ"] and not work:
-        s -= 1.0 if "formal" not in t["tags"] else 0.0
+        elif own and t["formal"] >= 0.85 and t["shape"].get("kind") in ("robe", "dress") and occ not in DRESSED_TRADES:
+            s -= 3.0                              # nobody keeps a stall or works a forge in their best kimono
+    elif t["occ"] and (not work or own):
+        s -= 1.0 if "formal" not in t["tags"] else 0.0      # (with no trade, another trade's clothes are no work clothes)
     warm_need = {"winter": 0.8, "autumn": 0.45, "spring": 0.35, "summer": 0.1}.get(season, 0.3)
     s -= abs(t["warmth"] - warm_need) * 1.2
+    if t.get("season") == season:
+        s += 0.4
     if wealth_tier <= 0.5 and "destitute" in t["tags"]:
         s += 2.0
     if wealth_tier >= 3 and t["formal"] > 0.7:
@@ -895,7 +962,7 @@ def _score(t, sex, tags, occ, culture, wealth_tier, season, work):
 ADULT_ONLY = {"crop_top", "crop_hoodie", "off_shoulder_top", "mini_skirt", "pleated_mini", "denim_shorts", "cocktail_dress", "gown",
               "heels", "stockings", "thigh_highs", "lace_bra", "lace_panties", "scrap_harness", "bodice", "loincloth", "binding_wrap",
               "swim_bottoms", "silk_blouse", "pantsuit_blazer", "wide_trousers", "wrap_dress", "evening_suit", "leather_trousers",
-              "breastplate", "smith_apron", "cassock", "fedora", "ankle_boots"}
+              "breastplate", "smith_apron", "cassock", "fedora", "ankle_boots", "business_suit", "office_shirt"}
 CHILD_INNER_TOPS = {"undershirt", "tank_undershirt", "camisole", "chemise", "thermal_top", "elder_undertunic"}
 # school clothes: worn by children, teens and the youngest adults only
 YOUTH_ONLY = {"sailor_top", "school_blazer"}
@@ -918,6 +985,14 @@ def _kits(worn):
     return [x["kit"] for x in map(template_of, (worn or {}).values()) if x and x.get("kit")]
 
 
+def _sole_kit(worn):
+    """The kit a garment already on rules the rest of the outfit with (a kimono's: wafuku), or None."""
+    for x in map(template_of, (worn or {}).values()):
+        if x and x.get("sole"):
+            return x["kit"]
+    return None
+
+
 def _harmony(t, kits):
     """Garments of one kit go together - a yukata with geta and tabi, a big hoodie with chunky sneakers: +1 for every
     garment of the same kit already chosen, -1.5 for every one of another kit.  Garments of no kit are neutral."""
@@ -925,9 +1000,11 @@ def _harmony(t, kits):
 
 
 def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=False, exclude=(), ctx=None, age=30, worn=None):
-    """The best-scoring garment for a slot (with some chance in it).  worn: what the outfit has so far (matching kits)."""
+    """The best-scoring garment for a slot (with some chance in it).  worn: what the outfit has so far (matching kits,
+    and what a robe allows with it)."""
     best = []
     kits = _kits(worn)
+    rule = _sole_kit(worn) if slot in SOLE_SLOTS else None
     for key, t in CLOTHES.items():
         if t["slot"] != slot or key in exclude or not age_ok(key, age):
             continue
@@ -936,6 +1013,10 @@ def pick(slot, rng, sex, tags, occ, culture, wealth_tier, season="spring", work=
         if not fits_culture(key, t, culture):
             continue
         if t.get("needs") and t["needs"] not in kits:
+            continue
+        if rule and t.get("kit") != rule:
+            continue
+        if t.get("uniform") and not (work and occ in t["occ"]):
             continue
         sc = _score(t, sex, tags, occ, culture, wealth_tier, season, work)
         if "kit" in t and sc > -1e8:
@@ -1044,6 +1125,53 @@ NEWBORN = {"neo": ("jinbei_top", None), "elder": ("elder_tunic", "elder_smallclo
 def newborn_outfit(rng, sex, culture=None):
     top, under = NEWBORN.get(culture, ("tunic", None))
     return {"inner_bottom": garment(under or ("briefs" if sex == "m" else "panties"), rng, 1), "outer_top": garment(top, rng, 1)}
+
+
+# Version of the wardrobes the generation-2 peoples are dressed from.  Records made before they had clothes of
+# their own (older saves: everyone in generic clothes) are dressed again, once, when they are first loaded.
+DRESS_V = 2
+
+
+def refresh_wardrobe(d):
+    """Bring an older record of someone of the Neon Prefectures or the Elder Remnant up to date: a wardrobe of
+    their people's clothes in place of the one made before there were any (the same for the same person every
+    time).  What they have on changes too if it is one of their own outfits from the old wardrobe; clothes they
+    were given, bought or found, or having next to nothing on, are left as they are.  The dead keep theirs.
+    Returns True if the record changed."""
+    culture = d.get("culture")
+    if culture not in OWN_DRESS or d.get("dress_v", 0) >= DRESS_V:
+        return False
+    d["dress_v"] = DRESS_V
+    old = d.get("wardrobe")
+    if not old or d.get("corpse") or (d.get("body") or {}).get("alive") is False:
+        return True
+    rng = random.Random(hash64(str(d.get("id", "")), "dress", DRESS_V))
+    sex, age = d.get("sex", "f"), float(d.get("age", 30.0))
+    if age < 2.0:
+        baby = newborn_outfit(rng, sex, culture)
+        new = {"work": baby, "casual": baby, "extra": []}
+    else:
+        new = wardrobe_for(rng, sex, d.get("tags") or {}, d.get("profession"), culture, int(d.get("wealth_tier", 1)), age=age)
+
+    def seeds(o):
+        return {g.get("seed") for g in (o.values() if isinstance(o, dict) else o or []) if isinstance(g, dict)}
+    owned = seeds(old.get("work")) | seeds(old.get("casual")) | seeds(old.get("_day")) | seeds(old.get("sleep")) | seeds(old.get("extra"))
+    cur = d.get("outfit") or {}
+    on = seeds(cur)
+    if on and on <= owned and (age < 2.0 or modesty_state(cur) <= 0.2):
+        if on & seeds(old.get("sleep")) and new.get("sleep"):
+            outfit = dict({k: v for k, v in new["casual"].items() if k in ("inner_top", "inner_bottom")}, **new["sleep"])
+        else:
+            outfit = dict(new["work"] if d.get("dressed_for") == "work" else new["casual"])
+            if on & seeds(old.get("extra")):
+                for g in new["extra"]:
+                    outfit[g["slot"]] = g
+        d["outfit"] = outfit
+    if old.get("_day"):                           # (the day clothes put away for the night)
+        day = new["work"] if d.get("dressed_for") == "work" else new["casual"]
+        new["_day"] = {k: v for k, v in day.items() if k not in ("inner_top", "inner_bottom")}
+    d["wardrobe"] = new
+    return True
 
 
 def client_templates():

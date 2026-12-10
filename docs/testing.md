@@ -17,6 +17,7 @@ Run from the repository root with Python 3.11+ (and Node.js for the collision te
 | `python tests/test_captivity.py [seed]` | ~50 s | door locks (player and path planner); someone locked in finds out, believes it, sharpens up, is heard, kicks the door in, escapes and means to report it; someone in a sealed box searches, calls (heard outside), loses hope, keeps their belief through a reload and gets out when a wall opens; strangers set down together dressed alike catch on and make off; routine checks are cheap |
 | `python tests/test_collar.py [seed]` | ~15 s | the collar in slot 8, never on a child, on and off with the chain in hand, a yank, dragging (never past the chain, round corners), onlookers, a reload, reactions of their own, a dropped chain picked up again |
 | `python tests/test_collision.py` | ~5 s | the browser and the server collide identically for every block, orientation and neighbour combination |
+| `python tests/test_culture_clothing.py [quick]` | ~80 s (`quick` ~10 s) | the Neon Prefectures and the Elder Remnant always get complete, decent outfits of their own people (both sexes, wealth 0-4, every age and season, work clothes for every trade, kits, uniforms, nightwear, newborns, shops), older saves dress them once in their own clothes, every new garment is paintable by skin.js, the older peoples' outfits are byte-for-byte unchanged, and in a live world their people stay in their own clothes through a night and a morning and after a reload |
 
 Run them all before a commit that touches the simulation. Several are stochastic (people make their own
 choices); run a failing one again before chasing it, and make a check robust rather than lucky (wait for the
@@ -57,3 +58,8 @@ Continue, and use `window.__boot.game` to set the time (`link.send({t: 'admin', 
 move the admin camera, and take screenshots. For people, render `Portrait`s from `/js/portrait.js` with
 appearances made by `sentient.life.npc.make_npc(...)` + `NPC(d).appearance()` and states such as
 `{anim: 'despair', expr: ['crying', 1]}` - from the front and from the side (`spin`).
+
+`node tools/outfit_shots.mjs` does this for clothes: it starts its own server, makes people with the server's
+generator (`--culture neo,elder --n 8 --kind casual|work|winter|sleep --prof cook --season summer`) or dresses them
+in chosen outfits (`--outfits set.json`), and saves one lineup per people - front, three-quarters, side and back -
+plus their skin textures with `--skins`. It prints any browser console errors.
