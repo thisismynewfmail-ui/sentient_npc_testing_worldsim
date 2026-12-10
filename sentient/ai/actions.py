@@ -3076,3 +3076,35 @@ class Leashed(Action):
             self.next_line = random.uniform(6.0, 11.0) * (0.6 if mode in ("panic", "plead") else 1.0)
             ctx.say(npc, ctx.leash_line(npc, mode, False))
         return "run"
+
+
+# ---------------------------------------------------------------------------
+# held in an NPC Display Stand's field (sim/display.py, ai/display_mind.py)
+@register
+class Displayed(Action):
+    """Held in a Display Stand's field (sim/display.py): the body is the field's - this is what the person does inside
+    it, mode by mode (ai/display_mind.py).  It never moves the body, and it ends only when they are let go."""
+    name = "displayed"
+    label = "held in the field"
+    group = "safety"
+    interruptible = False
+    display_ok = True
+
+    def start(self, npc, ctx):
+        if not npc.d.get("display"):
+            return False
+        npc.vel = [0.0, 0.0, 0.0]
+        npc.sitting = None
+        npc.sleeping = False
+        npc.pose = "display"
+        npc.anim = "idle"
+        self.first = bool(self.kw.get("first"))
+        return True
+
+    def step(self, npc, ctx, dt):
+        if not npc.d.get("display"):
+            return "done"
+        self.t += dt
+        if hasattr(ctx, "display_step"):
+            ctx.display_step(npc, self, dt)          # -> display_mind.step
+        return "run"
