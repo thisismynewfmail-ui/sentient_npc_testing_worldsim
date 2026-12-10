@@ -251,9 +251,9 @@ export class Particles {
         case EK.chimney: rate = 1.25 * smokeK; break;
         case EK.campfire: rate = 1.4; rate2 = d < 26 ? 3.0 : 0; break;
         case EK.brazier: rate2 = d < 26 ? 2.0 : 0; break;
-        case EK.maple: case EK.golden: case EK.autumn: rate = 0.05 * (1 + env.wind01 * 1.5); break;
-        case EK.blossom: rate = 0.055 * spring * (1 + env.wind01 * 1.5); break;
-        case EK.deciduous: rate = 0.03 * autumn * (1 + env.wind01 * 1.5); break;
+        case EK.maple: case EK.golden: case EK.autumn: rate = 0.08 * (1 + env.wind01 * 1.5); break;
+        case EK.blossom: rate = 0.08 * spring * (1 + env.wind01 * 1.5); break;
+        case EK.deciduous: rate = 0.05 * autumn * (1 + env.wind01 * 1.5); break;
         default: break;
       }
       if (rate > 0) {
