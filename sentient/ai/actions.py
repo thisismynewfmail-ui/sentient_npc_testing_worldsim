@@ -2130,6 +2130,11 @@ class Shelter(Action):
         self.threat = self.kw.get("threat")
         self.calm = 0.0
         self.shut_t = 0.0
+        if self.kw.get("stay"):
+            self.phase = "wait"                        # in already: stay in, the door shut
+            npc.vel[0] = npc.vel[2] = 0.0
+            ctx.shut_doors(npc)
+            return True
         spot = ctx.shelter_spot(npc, self.threat)
         if spot is None:
             return False

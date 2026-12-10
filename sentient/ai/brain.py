@@ -134,8 +134,10 @@ class Brain:
         near_beast = ctx.beast_near(n) if hasattr(ctx, "beast_near") else None
         scared = fear > courage * 0.9 or b.health() < 0.4
         fighting_fit = protector and fear < courage + 0.25 and b.health() > 0.45 and not scared
-        can_shelter = bool(near_beast) and not n.sleeping and not ctx.indoors(n)
+        inside = bool(near_beast) and not n.sleeping and ctx.indoors(n)
+        can_shelter = bool(near_beast) and not n.sleeping and not inside
         shelter = can_shelter and not fighting_fit              # (a guard who lost heart gets in too)
+        stay_in = inside and not fighting_fit                    # already in: they stay in (no stepping out to the well)
         if threat and ctx.is_vermin(threat, n) and n.age >= 10 and b.health() > 0.5 \
                 and fear < 0.75 + n.stats.get("courage", 0.5) * 0.4:
             # a rat or a scorpion is chased off with a boot, not fled from
@@ -156,6 +158,9 @@ class Brain:
                 threat=near_beast[0])
             if threat and ctx.is_creature(threat) and fear > 0.35:
                 add(0.9 + fear * 0.5, A.Flee, "I'm scared of %s" % ctx.name_of(threat), threat=threat)   # no door to get to
+        elif stay_in:
+            add(1.6 + fear - dire * 2.0, A.Shelter, "%s out there - I'm staying in" % ctx.name_of(near_beast[0]).capitalize(),
+                threat=near_beast[0], stay=True)
         bleed = b.bleeding() if hasattr(b, "bleeding") else 0.0
         if bleed > 0.2:
             # (not out in the street with the beast that did it still about: that is done once they are in)
