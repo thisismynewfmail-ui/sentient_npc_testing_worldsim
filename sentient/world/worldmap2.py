@@ -1111,7 +1111,8 @@ class WorldMap2(WorldMap):
                         continue
                     h, biome, info = self.column(x, z)
                     bname = BIOMES[biome]
-                    if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None):
+                    if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None
+                                or info.get("lava") is not None or info.get("ice")):
                         continue
                     if h <= WATER + 2 or bname in ("ocean", "deep_ocean", "river", "beach"):
                         continue

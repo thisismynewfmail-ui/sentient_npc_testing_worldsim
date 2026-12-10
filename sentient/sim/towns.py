@@ -294,12 +294,23 @@ class TownRegistry:
         return r["priv"]
 
     def town_at(self, x, z):
+        # the towns in 256-block buckets (a town reaches at most ~130 blocks): the same answer as looking at every town -
+        # the nearest whose ground this is, the first in the list on a tie - without doing so (thousands in the largest worlds)
+        idx = self.__dict__.get("_town_grid")
+        if idx is None or idx[0] != len(self.s.towns):
+            g = {}
+            for k, t in enumerate(self.s.towns):
+                g.setdefault((int(t["x"]) // 256, int(t["z"]) // 256), []).append((k, t))
+            idx = self._town_grid = (len(self.s.towns), g)
+        bx, bz = int(x) // 256, int(z) // 256
         best = None
-        for t in self.s.towns:
-            d = math.hypot(t["x"] - x, t["z"] - z)
-            if d < t["r"] * 1.1 and (best is None or d < best[0]):
-                best = (d, t)
-        return best[1] if best else None
+        for ox in (-1, 0, 1):
+            for oz in (-1, 0, 1):
+                for k, t in idx[1].get((bx + ox, bz + oz), ()):
+                    d = math.hypot(t["x"] - x, t["z"] - z)
+                    if d < t["r"] * 1.1 and (best is None or d < best[0] or (d == best[0] and k < best[1])):
+                        best = (d, k, t)
+        return best[2] if best else None
 
     def stores(self, tid, store=None):
         return [e for e in self.buildings.get(tid, []) if e.get("store") and (store is None or e["store"] == store)

@@ -33,7 +33,7 @@ TERRAIN_KEYS = [t[0] for t in TERRAINS]
 ERAS = [
     ("mixed", "Mixed ages", "Every people at its own stage: thatch villages, iron towns, the towers of the Meridian and the "
                             "neon streets of the Prefectures side by side (the classic world)."),
-    ("ancient", "Ancient", "Bronze and iron: temples, ziggurats and walled villages, roads of beaten earth, almost no machines."),
+    ("ancient", "Ancient", "Bronze and iron: great temples, palaces and walled villages, roads of beaten earth, torchlight, almost no machines."),
     ("medieval", "Medieval", "Castles, cathedrals, monasteries and market towns; torches and candles, cobbles in the richest streets."),
     ("renaissance", "Age of Sail", "Merchant cities and harbours, lighthouses, printing presses, banks, the first muskets."),
     ("industrial", "Industrial", "Factories, foundries and smoke, brick terraces, gas and electric light, telegraph and engines."),
@@ -67,8 +67,8 @@ SIZES = [
     {"size": 2048, "label": "Region", "secs": 14, "mem": 70, "disk": 13, "towns": "50-60"},
     {"size": 4096, "label": "Continent", "secs": 31, "mem": 130, "disk": 38, "towns": "about 150"},
     {"size": 8192, "label": "Vast lands", "secs": 44, "mem": 240, "disk": 83, "towns": "about 370"},
-    {"size": 16384, "label": "Huge", "secs": 75, "mem": 600, "disk": 60, "towns": "about 800", "lazy": True},
-    {"size": 32768, "label": "Immense", "secs": 150, "mem": 1400, "disk": 90, "towns": "about 1700", "lazy": True},
+    {"size": 16384, "label": "Huge", "secs": 35, "mem": 280, "disk": 20, "towns": "about 800", "lazy": True},
+    {"size": 32768, "label": "Immense", "secs": 60, "mem": 330, "disk": 31, "towns": "about 1700", "lazy": True},
 ]
 SIZE_KEYS = [s["size"] for s in SIZES]
 LAZY_SIZE = 16384          # from this size on, towns are surveyed and peopled when someone first comes near (see npcs.py)

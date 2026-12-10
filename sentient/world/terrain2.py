@@ -667,7 +667,8 @@ def _vegetation(ctx, ch, x0, z0, col, cols, surf_y, water_lv, biome_n, town_col)
                 continue
             h, biome, info = col(lx, lz)
             bname = BIOMES[biome]
-            if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None):
+            if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None
+                        or info.get("lava") is not None or info.get("ice")):
                 continue
             if h < WATER + 1:
                 continue
@@ -1037,7 +1038,8 @@ def _wild_structures(ctx, rx, rz):
         bname = BIOMES[biome]
         if h <= WATER + 1 or bname in ("ocean", "deep_ocean", "river", "beach", "tropical_beach"):
             continue
-        if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None):
+        if info and (info.get("site") is not None or info.get("road") is not None or info.get("water") is not None
+                    or info.get("lava") is not None or info.get("ice")):
             continue
         if any((t["x"] - x) ** 2 + (t["z"] - z) ** 2 < (t["r"] * 1.6 + 30) ** 2 for t in ctx.towns):
             continue
