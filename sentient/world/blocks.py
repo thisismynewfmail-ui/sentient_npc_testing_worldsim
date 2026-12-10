@@ -17,7 +17,9 @@ byte whose meaning depends on the block shape:
   chair/station/furniture : bits0-1 = direction the front faces (a chair: the
             direction the sitter looks)
   ladder/torch/sign/banner/painting : bits0-1 = direction the object faces,
-            i.e. away from the wall that supports it
+            i.e. away from the wall that supports it (a sign: bit2 standing
+            on a post, bit3 hanging from the block above - both lettered on
+            both sides; web/js/shapes.js signParts)
   gate/floodgate : bit2 open, bit0 axis for gates
   carpet/wool/neon : colour is in the block id itself
 

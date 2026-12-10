@@ -147,6 +147,26 @@ function computeBoxes(id, sh, meta) {
   }
 }
 
+// A sign by its meta (bits 0-1: the way its lettering faces, N E S W; bit 2 (4): standing on a post; bit 3 (8):
+// hanging from what is above; neither: on the wall behind it), in block units: the board (always 16 x 10 sixteenths,
+// the shape of its lettering, signtext.js), the post or the two cords, and the board's faces that carry the lettering
+// (0 bottom, 1 top, 2 north -z, 3 south +z, 4 west -x, 5 east +x): the front of a wall sign, both sides of the others.
+export const SIGN_FACE = [2, 5, 3, 4];
+export function signParts(meta) {
+  const f = meta & 3;
+  const alongX = f === N || f === S;               // facing north or south: the board runs along x
+  const box = (a0, a1, t0, t1, y0, y1) => (alongX ? [a0, y0, t0, a1, y1, t1] : [t0, y0, a0, t1, y1, a1]);
+  if (meta & 12) {
+    const stand = !!(meta & 4);
+    const y0 = stand ? 6 / 16 : 2 / 16, y1 = y0 + 10 / 16;
+    const parts = stand ? [box(7 / 16, 9 / 16, 7 / 16, 9 / 16, 0, y0)]
+      : [box(2 / 16, 3 / 16, 7 / 16, 9 / 16, y1, 1), box(13 / 16, 14 / 16, 7 / 16, 9 / 16, y1, 1)];
+    return { board: box(0, 1, 7 / 16, 9 / 16, y0, y1), parts, text: [SIGN_FACE[f], SIGN_FACE[(f + 2) & 3]], kind: stand ? 'standing' : 'hanging' };
+  }
+  const bx = sideBox((f + 2) & 3, 1 / 16);         // a board a sixteenth thick against the wall behind it
+  return { board: [bx[0], 4 / 16, bx[2], bx[3], 14 / 16, bx[5]], parts: [], text: [SIGN_FACE[f]], kind: 'wall' };
+}
+
 export function topHeight(id, meta) {
   const b = collisionBoxes(id, meta, null);
   if (!b.length) return null;
@@ -182,11 +202,7 @@ export function visualBoxes(id, meta, nb) {
     case 'signal': return null;    // post and signal head drawn by the mesher
     case 'candle': return [[7 / 16, 0, 7 / 16, 9 / 16, 6 / 16, 9 / 16]];
     case 'chain': return [[7.5 / 16, 0, 7.5 / 16, 8.5 / 16, 1, 8.5 / 16]];
-    case 'sign': {
-      const f = meta & 3;
-      const bx = sideBox((f + 2) & 3, 1.5 / 16);
-      return [[bx[0], 0.25, bx[2], bx[3], 0.85, bx[5]]];
-    }
+    case 'sign': { const sp = signParts(meta); return [sp.board, ...sp.parts]; }
     case 'painting': case 'banner': case 'vine': {
       const f = meta & 3;
       const bx = sideBox((f + 2) & 3, 1 / 16);

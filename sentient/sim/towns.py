@@ -1162,9 +1162,9 @@ class TownRegistry:
             # already as the design wants it (air to clear, the block itself or the crew's substitute for it): ticked off -
             # nothing is charged, nothing substituted, nothing torn out
             lay = cur
-            td = self._bp_tile(proj, bp, x, yy, z) if cur else None
+            td = self._bp_tile(proj, bp, x, yy, z, cur, bid) if cur else None
             if td is not None and w.get_tile(wx, wy, wz) is None:
-                w.set_tile(wx, wy, wz, td)
+                w.update_tile(wx, wy, wz, td)            # (browsers hear of it: a sign shows its words at once)
         else:
             lay, res = self._materials(tid, proj, bid, t["culture"]) if bid else (0, None)
             if lay is None:
@@ -1180,7 +1180,7 @@ class TownRegistry:
                     if not addition:
                         self._seal_check(tid, proj, i)
                 # the block with what the design keeps in it (a sign's words, a chest...), as the chunk generator writes it
-                td = self._bp_tile(proj, bp, x, yy, z) if lay else None
+                td = self._bp_tile(proj, bp, x, yy, z, lay, bid) if lay else None
                 if td is not None:
                     w.set(wx, wy, wz, lay, rmeta, ("construction", tid), tile=td)
                 else:
@@ -1217,15 +1217,18 @@ class TownRegistry:
         return cur_meta == rotate_meta(cur, meta, proj["plot"]["rot"])
 
     @staticmethod
-    def _bp_tile(proj, bp, x, yy, z):
+    def _bp_tile(proj, bp, x, yy, z, lay=None, bid=None):
         """The tile the design keeps at blueprint cell (x, yy, z) - a sign's words, a chest - for the world (as
-        terrain._stamp writes it for a building generated with its chunk), or None."""
+        terrain._stamp writes it for a building generated with its chunk): a copy of its own, with the plot - or None
+        (nothing kept there, an improvement, or a substitute laid where the design wanted the block that keeps it)."""
         if bp is None or proj.get("kind") == "addition":
+            return None
+        if lay is not None and bid is not None and lay != bid:
             return None
         td = bp.tiles.get((x, yy, z))
         if not td:
             return None
-        td = dict(td)
+        td = json.loads(json.dumps(td))
         td["plot"] = proj.get("key")
         return td
 
@@ -1903,11 +1906,12 @@ class TownRegistry:
             rx, rz = rotate_xz(x, z, bp.w, bp.d, plot["rot"])
             pos = [plot["x0"] + rx, y + yy, plot["z0"] + rz]
             tile = w.get_tile(*pos)
-            if not tile or tile.get("type") != "sign":
+            bid = w.get(*pos)
+            if not bid or B.SHAPE[bid] != "sign" or (tile and tile.get("type") != "sign"):
                 continue
-            tile = dict(tile)
+            tile = dict(tile or {"type": "sign", "plot": proj.get("key")})   # (a sign laid before its words were kept)
             tile["text"] = "%s\nSince %d" % (name, year)
-            w.set_tile(pos[0], pos[1], pos[2], tile)
+            w.update_tile(pos[0], pos[1], pos[2], tile)                    # the browsers see the new words at once
             if hasattr(self.s, "npcs") and lot.get("owner"):
                 self.s.npcs.word_sign(lot["owner"], pos, name, (lot.get("label") or proj.get("kind") or "shop"), self.town(tid))
 
@@ -1944,6 +1948,7 @@ class TownRegistry:
                     if x0 <= wx < x0 + CS and z0 <= wz < z0 + CS:
                         lx, wy, lz = wx - x0, y + yy, wz - z0
                         cur = chunk.get(lx, wy, lz)
+                        want = bid
                         if bid:
                             if cur in self._accepted(bid, proj):
                                 continue                      # laid already (as designed, or with a substitute then)
@@ -1951,7 +1956,7 @@ class TownRegistry:
                         if cur == bid:
                             continue
                         chunk.set(lx, wy, lz, bid, rotate_meta(bid, meta, plot["rot"]) if bid else 0)
-                        td = self._bp_tile(proj, bp, x, yy, z) if bid else None
+                        td = self._bp_tile(proj, bp, x, yy, z, bid, want) if bid else None
                         if td is not None:
                             chunk.set_tile(lx, wy, lz, td)
 

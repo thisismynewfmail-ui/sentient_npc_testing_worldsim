@@ -57,6 +57,11 @@ distance) you can see through walls; O shows or hides the marker, L takes you st
 **Creative palette**: in creative mode the inventory's right-hand panel is a searchable, grouped palette of every
 block and item - click for a stack, right-click for one.
 
+**Signs** carry their words: every shop, hall and café has its name (or its menu) lettered on its sign in its people's
+style - ink on oak, brass, gold leaf, carved letters, chalk on slate, neon in the Neon Prefectures - and the builders word
+a new building's sign when it is finished. Put a sign on a wall, on top of a block (it stands on a post) or under one (it
+hangs from it), write on it in the sign editor (the sign is drawn as you type) and right-click it later to change it.
+
 **Doors** lock: crouch and right-click one to lock it (or unlock it). A locked door won't open for you until you
 unlock it, and it is a wall to anyone without the key - people still let themselves into their own home or
 workplace and lock up behind them. Someone locked in a room works it out: they try the door, shout through it,
@@ -374,6 +379,15 @@ python tests/test_browser_play.py
 
 A few minutes, in headless Chromium: breaks blocks, drops and picks up items and checks after every step that the
 page draws exactly what the server holds, then pillars up eight blocks holding jump and use while looking down.
+
+```bash
+python tests/test_signs.py
+```
+
+A few minutes (Node.js, and Playwright for the browser part): the lettering's layout and every sign's lettered faces in
+Node; a shop sign's words and people in the chunk payload, the player's signs and the sign editor, a crew-built shop's
+sign from laying it to its owner's line, all through a reload; and in headless Chromium the words really on screen on a
+generated shop's sign, the crew's and the player's, with no console errors.
 
 ```bash
 python tests/test_collision.py

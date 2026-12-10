@@ -7,7 +7,7 @@ import time
 
 from ..world import blocks as B
 from ..world import gen as G
-from ..world.chunk import Chunk, CS, H
+from ..world.chunk import Chunk, CS, H, client_tile
 from ..persist import writer
 from ..core import pools
 
@@ -27,6 +27,8 @@ class World:
         self.lock = threading.RLock()
         self.listeners = []          # callables(x, y, z, bid, meta, cause)
         self.chunk_listeners = []    # callables(chunk) when a chunk becomes available
+        self.tile_listeners = []     # callables(x, y, z, tile) when a tile browsers show changes on its own (update_tile)
+        self._cultures = (0, {})     # (towns counted, town id -> culture): the people a plot's signs are lettered for
         self.town_overrides = {}     # town id -> {plot key: change}
         self.generated_count = 0
         self.gen_time = 0.0
@@ -199,7 +201,7 @@ class World:
         cached = self.payload_cache.get(key)
         if cached and cached[0] == c.version:
             return cached[1]
-        data = c.to_client()
+        data = c.to_client(self.plot_culture)
         self.payload_cache[key] = (c.version, data)
         if len(self.payload_cache) > 2048:
             self.payload_cache.clear()
@@ -235,6 +237,35 @@ class World:
         c.set_tile(x & 15, y, z & 15, data)
         c.touched = True
         return True
+
+    def update_tile(self, x, y, z, data):
+        """Change a tile that browsers show (a sign's words): saved like set_tile, the chunk's version moves on (so a
+        browser loading it afterwards gets the new words, not a cached payload) and tile_listeners hear of it (the
+        session sends it to the browsers at once)."""
+        c = self.chunks.get((x >> 4, z >> 4))
+        if c is None:
+            return False
+        c.set_tile(x & 15, y, z & 15, data)
+        c.touched = True
+        c.version += 1
+        for fn in list(self.tile_listeners):
+            try:
+                fn(x, y, z, data)
+            except Exception as e:
+                print("tile listener error", e)
+        return True
+
+    def plot_culture(self, key):
+        """The people whose town a plot ('<town id>:<n>') belongs to, or None (wild sites, the player's own work)."""
+        n, cult = self._cultures
+        if n != len(self.towns):
+            cult = {t["id"]: t.get("culture") for t in self.towns}
+            self._cultures = (len(self.towns), cult)
+        return cult.get(str(key or "").split(":", 1)[0])
+
+    def client_tile(self, tile):
+        """A tile as the browser gets it (chunk.client_tile), with the people of its plot."""
+        return client_tile(tile, self.plot_culture) if tile else None
 
     def set(self, x, y, z, bid, meta=0, cause=None, tile=None):
         if y < 1 or y >= H:

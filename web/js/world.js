@@ -65,6 +65,7 @@ out vec3 vWorld;
 out float vDist;
 out float vCloudLit;
 flat out float vFlag;
+out vec3 vSign;
 ${CLOUD_GLSL}
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
@@ -105,6 +106,8 @@ void main() {
   vNormal = aNor.xyz;
   vCloudLit = cloudLit(wp.xyz, uSunDir);
   vFlag = flag;
+  // a sign (flags 11 and 12, mesher_worker.js): where in its lettering this corner is, and the sign's style
+  vSign = flag >= 11.0 ? vec3(mod(aTint.z, 2.0), mod(floor(aTint.z / 2.0), 2.0), floor(aTint.z / 4.0)) : vec3(0.0);
 }`;
 
 const FRAG = /* glsl */`
@@ -141,6 +144,10 @@ uniform float uTintOn;
 uniform sampler2D uShadowMap;
 uniform mat4 uShadowMat;
 uniform float uShadowOn;
+uniform highp sampler2DArray uSignTex;
+uniform vec4 uSignInk[16];
+uniform vec4 uSignBoard[16];
+in vec3 vSign;
 in vec3 vUv;
 in vec4 vTint;
 in vec3 vLight;
@@ -196,10 +203,28 @@ float sunShadow(vec3 wp, vec3 n, float ndl) {
   for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) s += step(p.z - 0.00012, texture(uShadowMap, p.xy + vec2(float(i), float(j)) * texel).r);
   return mix(s / 9.0, 1.0, smoothstep(0.42, 0.5, edge));
 }
+// a sign's lettering (signs.js draws it, a layer of uSignTex per sign): x the ink's coverage at uv, y the raw coverage
+// (a glowing style's halo). Crisp up close (the bilinear coverage sharpened about its edge over about a pixel), four
+// taps over the pixel when one spans several texels, an even tone once the letters are too small to read.
+// fp: texels per pixel, fw: the pixel's size in uv (both taken outside any branch).
+vec2 signInk(float L, vec2 uv, float fp, vec2 fw) {
+  if (fp <= 1.0) {
+    float raw = textureLod(uSignTex, vec3(uv, L), 0.0).r;
+    float w = clamp(fp * 0.5, 0.05, 0.5);
+    return vec2(smoothstep(0.5 - w, 0.5 + w, raw), raw);
+  }
+  vec2 d = fw * 0.25;
+  float c = 0.25 * (textureLod(uSignTex, vec3(uv - d, L), 0.0).r + textureLod(uSignTex, vec3(uv + vec2(d.x, -d.y), L), 0.0).r
+    + textureLod(uSignTex, vec3(uv + vec2(-d.x, d.y), L), 0.0).r + textureLod(uSignTex, vec3(uv + d, L), 0.0).r);
+  float s = mix(smoothstep(0.0, 1.0, c), c, smoothstep(1.0, 2.0, fp));
+  return vec2(mix(s, 0.1, smoothstep(4.0, 10.0, fp)), c);
+}
 void main() {
   if (vWorld.y > uCut) discard;
   vec4 tex = texture(uAtlas, vUv);
   float flag = vFlag;
+  vec2 signFw = fwidth(vSign.xy);
+  float signFp = max(signFw.x * float(textureSize(uSignTex, 0).x), signFw.y * float(textureSize(uSignTex, 0).y));
   if (flag == 3.0) {
     // animated water: scroll two layers
     vec4 t2 = texture(uAtlas, vec3(vUv.xy + vec2(uTime * 0.02, uTime * 0.013), vUv.z));
@@ -236,6 +261,40 @@ void main() {
   else if (flag == 5.0) { float wht = step(0.7, min(tex.r, min(tex.g, tex.b))); col = mix(col, vTint.rgb / 255.0, wht * 0.92); }
   else if (flag == 7.0) col *= mix(vec3(1.0), uGrass, 0.35);
   else if (flag == 3.0 && tint) col *= bm;
+  // a sign (11: a face with lettering, 12: the rest of a lettered sign): the board in its style's paint (or a chalkboard
+  // face in its frame), then the ink, before the light - painted, carved, a glowing tube or gilt (signtext.js STYLES)
+  vec3 signEmit = vec3(0.0), signGold = vec3(0.0);
+  if (flag >= 11.0) {
+    int st = int(vSign.z + 0.5);
+    vec4 bd = uSignBoard[st];
+    vec2 q = vSign.xy;
+    if (bd.a < 0.5) col *= bd.rgb;
+    else if (bd.a > 1.5) col = mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 0.25) * bd.rgb;      // weathered silver-grey
+    else if (flag == 11.0) col = min(min(q.x, 1.0 - q.x) * 1.6, min(q.y, 1.0 - q.y)) < 0.055
+      ? vec3(0.34, 0.24, 0.15) * (0.88 + 0.24 * vnoise(q * vec2(30.0, 4.0))) : bd.rgb * (0.88 + 0.24 * vnoise(q * vec2(24.0, 15.0)));
+    if (flag == 11.0) {
+      vec4 ink = uSignInk[st];
+      float L = floor(vTint.x + vTint.y * 256.0 + 0.5);
+      vec2 c = signInk(L, q, signFp, signFw);
+      float k = c.x * (signFp < 1.5 ? 0.86 + 0.14 * vnoise(q * vec2(90.0, 56.0)) : 0.93);   // worn a little (seen up close)
+      if (ink.a < 0.5) col = mix(col, ink.rgb, k * 0.94);
+      else if (ink.a < 1.5) {
+        // cut into the board: dark in the groove, its upper wall in shadow, its lower wall catching the light
+        float dv = 1.5 / float(textureSize(uSignTex, 0).y);
+        float up = signFp < 2.0 ? signInk(L, q - vec2(0.0, dv), signFp, signFw).x : c.x;
+        float dn = signFp < 2.0 ? signInk(L, q + vec2(0.0, dv), signFp, signFw).x : c.x;
+        col *= 1.0 - 0.55 * k - 0.3 * k * (1.0 - up) + 0.5 * k * (1.0 - dn);
+        col = mix(col, ink.rgb, k * 0.6);
+      } else if (ink.a < 2.5) {
+        // a glowing tube (neon, a backlit panel): dull glass by day, its own light and a halo after the light
+        col = mix(col, ink.rgb * 0.45, c.x);
+        signEmit = ink.rgb * (c.x * 0.95 + clamp(c.y * 2.2, 0.0, 1.0) * (1.0 - c.x) * 0.5);
+      } else {
+        col = mix(col, ink.rgb * 0.8, k);
+        signGold = ink.rgb * k;
+      }
+    }
+  }
   float sky = vLight.x / 240.0;
   float blk = vLight.y / 240.0;
   float ao = vLight.z;
@@ -259,6 +318,8 @@ void main() {
   float dirShade = mix(fixedShade, 1.0, direct * 0.85);
   float aoF = 0.38 + 0.62 * ao;
   col *= light * dirShade * aoF;
+  // a sign's glowing letters light themselves; gilt glints where the sun falls on it
+  col += signEmit + signGold * (0.05 + 0.5 * sunF * uDaylight);
   // snow: lies where the regional depth (times how snowy this biome is, and deeper up high) passes the column's
   // threshold - white on the tops of the ground, roofs and leaves, hanging over the top edge of their sides - only
   // where the sky reaches; lasting snow in the snowy lands and up high
@@ -331,6 +392,9 @@ export function makeChunkMaterials(atlasTex) {
     uGroundFx: { value: 1 }, uTintOn: { value: 1 },
     // sun shadows (shadows.js; off by default)
     uShadowMap: { value: null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
+    // sign lettering: signs.js puts its atlas of lettering layers here and each style's ink and board paint
+    uSignTex: { value: emptyLayers() }, uSignInk: { value: Array.from({ length: 16 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+    uSignBoard: { value: Array.from({ length: 16 }, () => new THREE.Vector4(1, 1, 1, 0)) },
     ...cloudUniforms(),
   };
   const mk = (alphaTest, transparent, side) => new THREE.ShaderMaterial({
@@ -343,6 +407,15 @@ export function makeChunkMaterials(atlasTex) {
     side: side || THREE.FrontSide,
   });
   return { shared, opaque: mk(0.0, false), cutout: mk(0.5, false), blend: mk(0.02, true, THREE.DoubleSide) };
+}
+
+// a one-texel layer array standing in until there is lettering to show
+function emptyLayers() {
+  const t = new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1);
+  t.format = THREE.RedFormat;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
 }
 
 export function makeAtlas(tex, maxAniso = 4) {
@@ -416,6 +489,7 @@ export class World {
     for (const [k, c] of [...this.chunks]) this._unload(k, c);
     for (const w of this.workers) w.terminate();
     this.workers = [];
+    if (this.signs) { this.signs.dispose(); this.signs = null; }
   }
 
   key(cx, cz) { return cx + ',' + cz; }
@@ -539,6 +613,7 @@ export class World {
       const dx = c.cx - ccx, dz = c.cz - ccz;
       if (dx * dx + dz * dz > (R + 2.5) * (R + 2.5)) this._unload(k, c);
     }
+    if (this.signs) this.signs.update();
     this._schedule();
   }
 
@@ -606,6 +681,7 @@ export class World {
   _unload(k, c) {
     for (const m of c.meshes) { this.group.remove(m); m.geometry.dispose(); }
     c.meshes = [];
+    if (this.signs) this.signs.release(c);
     c.emit = null;
     this.chunks.delete(k);
     this.emitVersion++;
@@ -670,13 +746,14 @@ export class World {
     }
     const tiles = {};
     for (const k in c.tiles) { const t = c.tiles[k]; if (t.type === 'flower' && t.rgb) tiles[k] = t.rgb; }
+    const signs = this.signs ? this.signs.forChunk(c) : null;       // lettering layers and styles of its signs (signs.js)
     c.meshing = true;
     c.dirty = false;
     c.urgent = false;
     c.jobCounter = c.changeCounter;
     w.idle = false;
     w.job = { c, t0: performance.now() };
-    w.postMessage({ type: 'mesh', key: this.key(c.cx, c.cz), cx: c.cx, cz: c.cz, pad: PAD, ids, meta, tiles, bio, version: c.changeCounter },
+    w.postMessage({ type: 'mesh', key: this.key(c.cx, c.cz), cx: c.cx, cz: c.cz, pad: PAD, ids, meta, tiles, bio, signs, version: c.changeCounter },
       [ids.buffer, meta.buffer, bio.buffer]);
   }
 
