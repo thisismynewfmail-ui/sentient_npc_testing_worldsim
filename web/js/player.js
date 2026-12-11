@@ -542,6 +542,7 @@ export class Player {
     if (b.furniture && INTERACTIVE_FURN.has(b.furniture)) return true;
     if (b.shape === 'crop' && (t.meta & 7) >= 7) return true;
     if (b.name === 'statue' || b.name === 'well' || b.name === 'fountain') return true;
+    if (b.name === 'display_stand') return true;        // the NPC Display Stand: its settings panel (displaymenu.js)
     return false;
   }
 
