@@ -16,6 +16,7 @@ A world lives in `<data>/saves/<name>/`:
 | `growth.json` | `Interact.save` | crops and growing things |
 | `creatures.json` | `CreatureManager.save` | regions (which chunks' animals were taken, capacities, places), every group of animals (folded ones with their animals), every live wild or kept animal - see wildlife.md |
 | `weather.json` | `Weather.save` | the weather grid, snow depth, wet ground and frost per cell, air masses, cyclones, an admin override, the weather's random state (see weather.md) |
+| `displays.json` | `DisplayStands.save` | the NPC Display Stands: `{"v": 1, "stands": {"x,y,z": {occ, by, t, col}}}` - each stand's occupant, who placed it and when, and its energy colour (the stand's own record is its tile) |
 | `chunks/c.<x>.<z>.bin` | `World.save` | edited chunks, with their tiles (a sign's `text`, its `plot`, `by`: the player's id on a sign they put up or wrote on first, `"owner"` once a shop's owner worded it) - see "Which chunks are saved" |
 
 Settings and the profile live in `<data>/settings.json` and `<data>/profile.json`.
@@ -94,7 +95,7 @@ and `kit` (the starter-kit version: a world from before the NPC Collar gets one 
 wakes them first, wherever they are, and `_bg_job` / `_merge_bg` leave them alone until then (the flag is dropped
 once they are active, or if the player goes beyond `RELEASE_RADIUS` of them). People and bodies away from their
 own town are kept in `loose` and woken by their own position (the pass otherwise only looks through towns near
-the player). `sm["pinned"]` (held: collared, or shut in and aware of it) keeps the background simulation off
+the player). `sm["pinned"]` (held: collared, shut in and aware of it, or held in a Display Stand's field) keeps the background simulation off
 someone entirely while the player is away.
 
 ## Fast travel
@@ -116,8 +117,27 @@ Creative flight (`player.flying`) is not saved: a reload starts on your feet.
 ## Capsules
 
 `player.json` keeps `gamemode` and the canister (`capsules`: id, name, appearance). A person in a capsule has
-`state: "capsule"` in their record and in `npcs/_index.json`; `NPCManager.check_capsules` (on join) puts
-anyone no longer in the canister back into their life and drops entries for people who no longer exist.
+`state: "capsule"` in their record and in `npcs/_index.json`, with their real needs (`capture` writes them into the index,
+so time stands still for them); `NPCManager.check_capsules` (on join) puts anyone no longer in the canister back into
+their life and drops entries for people who no longer exist.
+
+## NPC Display Stands
+
+* **The tile** (in the chunk, the source of truth for a stand): `{"type": "display", "v", "by", "t", "occ", "name",
+  "since", "cool", "cfg"}` - `v` goes up by one on every change, `cool` is the clock time until which a field freed by a
+  rescuer recovers, `cfg` the settings (`display_cfg.clean_cfg`d on every read). A tile is never edited in place (the
+  HTTP thread may be serialising it for a chunk payload): `DisplayStands._bump` copies it and `World.update_tile` swaps it
+  in (`notify=False`: no re-mesh). The browser gets `chunk.client_tile` (a copy, `cfg` copied too).
+* **`displays.json`**: the registry of stands (above), rebuilt from the tiles of loaded chunks; `col` lets a stand broken
+  after its tile is gone still break in its own colour.
+* **The held person's record** `n.d["display"]` (saved with them): `at` (the stand's cell), `by` (the captor), `t`
+  (clock time put in), `how`, `from`, `town`, `preg0`; the values the field holds them at (`h`, `arm`, `leg`, `hip`,
+  `tilt`), the room limits `lim`, `sheath`, `spin`, `peak`, `last`; and the mind's `fat`, `fpk`, `shown`, `v`, `flags`,
+  `seen`. A pregnancy carries `body.pregnant["paused"]`. The index mirrors the hold (`sm["display"] = [x, y, z]`, `sm["pinned"]`:
+  the background life leaves them alone) and their needs are the frozen ones. Back in the world they are activated in the
+  field at the same point; a record whose stand was broken while they were away, or that is damaged (no usable cell),
+  is let go beside where the stand was. `n.disp_rt` (the transient state) is never saved.
+* **`player.json`**: `display_presets` (`{name: cfg}`, at most 12, cleaned on load) and `kit` 4 (the stand given once).
 
 ## Keeping old saves working
 

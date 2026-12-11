@@ -434,6 +434,9 @@ class ReportCrime(Action):
         gp = ctx.entity_pos(gid)
         if gp is None:
             return "fail"
+        g0 = ctx.npc(gid) if hasattr(ctx, "npc") else None
+        if g0 is not None and g0.d.get("display"):
+            return "fail"                              # that guard is held in a Display Stand's field: no report to them
         d = math.hypot(gp[0] - npc.pos[0], gp[2] - npc.pos[2])
         if d > 2.3:
             self.repath -= dt
@@ -3076,3 +3079,223 @@ class Leashed(Action):
             self.next_line = random.uniform(6.0, 11.0) * (0.6 if mode in ("panic", "plead") else 1.0)
             ctx.say(npc, ctx.leash_line(npc, mode, False))
         return "run"
+
+
+# ---------------------------------------------------------------------------
+# held in an NPC Display Stand's field (sim/display.py, ai/display_mind.py)
+@register
+class Displayed(Action):
+    """Held in a Display Stand's field (sim/display.py): the body is the field's - this is what the person does inside
+    it, mode by mode (ai/display_mind.py).  It never moves the body, and it ends only when they are let go."""
+    name = "displayed"
+    label = "held in the field"
+    group = "safety"
+    interruptible = False
+    display_ok = True
+
+    def start(self, npc, ctx):
+        if not npc.d.get("display"):
+            return False
+        npc.vel = [0.0, 0.0, 0.0]
+        npc.sitting = None
+        npc.sleeping = False
+        npc.pose = "display"
+        npc.anim = "idle"
+        self.first = bool(self.kw.get("first"))
+        return True
+
+    def step(self, npc, ctx, dt):
+        if not npc.d.get("display"):
+            return "done"
+        self.t += dt
+        if hasattr(ctx, "display_step"):
+            ctx.display_step(npc, self, dt)          # -> display_mind.step
+        return "run"
+
+
+def _cell_of(p):
+    return (int(math.floor(p[0])), int(math.floor(p[1] + 0.05)), int(math.floor(p[2])))
+
+
+@register
+class FreeFromField(Action):
+    """Someone is held in a Display Stand's field and the captor isn't standing over it: go to the plate and pry at it
+    - sparks, a bang every second, the person inside crying out in hope - until the field fails (it recovers after a
+    minute).  The stronger and braver get it done sooner; the captor coming close makes all but a guard give up."""
+    name = "free_field"
+    label = "freeing someone from the light"
+    group = "safety"
+
+    def start(self, npc, ctx):
+        self.cell = self.kw.get("stand")
+        self.cid = self.kw.get("rescue")
+        spot = self.kw.get("spot")
+        if not self.cell or not self.cid or not spot:
+            return False
+        self.cell = [int(v) for v in self.cell]
+        o = ctx.npc(self.cid) if hasattr(ctx, "npc") else None
+        if o is None or not o.d.get("display") or list(o.d["display"].get("at") or []) != self.cell:
+            return False
+        self.label = "freeing %s from the light" % ctx.name_of(self.cid)
+        self.work = 0.0
+        self.tick = 0.0
+        self.need = 6.0 + 6.0 * (1.0 - npc.stats.get("strength", 0.5))
+        self.guard = npc.profession in ("guard", "soldier")
+        self.run = True
+        from . import display_lines as DL
+        ctx.shout(npc, DL.pick(ctx, "free_start", npc), "shout")
+        return self.go(npc, ctx, tuple(int(v) for v in spot), near=0.8, run=True, max_nodes=2500)
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        o = ctx.npc(self.cid)
+        if o is None or not o.alive or not o.d.get("display") or list(o.d["display"].get("at") or []) != self.cell:
+            return "done"                              # let go some other way (or the stand is gone)
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "run" if self.mover is not None else "idle"
+            if r == "arrived":
+                self.phase = "pry"
+            elif r == "stuck":
+                return "fail"
+            return "run" if self.t < 90.0 else "fail"
+        c = self.cell
+        if math.hypot(npc.pos[0] - (c[0] + 0.5), npc.pos[2] - (c[2] + 0.5)) > 2.6:
+            self.phase = "go"                          # pushed off, or never quite there: back to it
+            if not self.go(npc, ctx, tuple(self.kw["spot"]), near=0.8, run=True, max_nodes=1500):
+                return "fail"
+            return "run"
+        npc.vel[0] = npc.vel[2] = 0.0
+        _face(npc, c)
+        npc.look = ("pos", (c[0] + 0.5, c[1] + 0.2, c[2] + 0.5))
+        npc.look_t = ctx.now()
+        npc.anim = "hammer"
+        self.work += dt * (0.55 + npc.stats.get("strength", 0.5) * 0.9) * (1.0 + npc.stats.get("courage", 0.5) * 0.3)
+        self.tick -= dt
+        if self.tick <= 0.0:
+            self.tick = 1.0
+            ctx.field_tamper(npc, c)                   # sparks, a bang - and hope for the one inside
+            p = ctx.s.player
+            if not self.guard and p.body.alive and math.dist(p.pos, npc.pos) < 4.0 and random.random() < 0.3:
+                from . import display_lines as DL
+                ctx.say(npc, DL.pick(ctx, "free_giveup", npc))
+                npc.d["free_gaveup"] = round(ctx.now(), 1)   # (and won't try again for a while)
+                return "done"                          # the captor is right here: they lose their nerve
+            if random.random() < 0.12:
+                from . import display_lines as DL
+                ctx.say(npc, DL.pick(ctx, "free_work", npc))
+        if self.work >= self.need:
+            ctx.field_free(npc, c)
+            return "done"
+        return "run" if self.t < 120.0 else "fail"
+
+
+@register
+class Intercede(Action):
+    """Someone close to a person held in a field - family, a friend, or just a kind soul - goes up to the one who put
+    them there and pleads for them to be let go."""
+    name = "intercede"
+    label = "pleading for someone"
+    group = "social"
+
+    def start(self, npc, ctx):
+        self.held = self.kw.get("held")
+        o = ctx.npc(self.held) if self.held and hasattr(ctx, "npc") else None
+        p = ctx.s.player
+        if o is None or not o.d.get("display") or not p.body.alive or math.dist(p.pos, npc.pos) > 20.0:
+            return False
+        npc.d.setdefault("interceded", {})[self.held] = round(ctx.now(), 1)
+        if len(npc.d["interceded"]) > 8:
+            for k in sorted(npc.d["interceded"], key=npc.d["interceded"].get)[:3]:
+                npc.d["interceded"].pop(k, None)
+        self.name_ = ctx.name_of(self.held)
+        self.label = "pleading for %s" % self.name_
+        self.d = random.uniform(14.0, 22.0)
+        self.next_line = 0.4
+        self.repath = 0.0
+        self.pled = False
+        t = npc.tags
+        self.pray = npc.mind.emotions.get("fear", 0.0) > 0.35 or t.get("kind", 0) > 0.5
+        return self.go(npc, ctx, _cell_of(p.pos), near=2.5, max_nodes=2500)
+
+    def step(self, npc, ctx, dt):
+        self.t += dt
+        o = ctx.npc(self.held)
+        p = ctx.s.player
+        if o is None or not o.alive or not o.d.get("display") or not p.body.alive:
+            return "done"                              # let go: there is nothing left to plead for
+        d = math.hypot(p.pos[0] - npc.pos[0], p.pos[2] - npc.pos[2])
+        if d > 20.0:
+            return "done"
+        if d > 4.0:                                    # (they stop about three paces off, and plead from there)
+            self.repath -= dt
+            if (self.mover is None and self.search is None) or self.repath <= 0.0:
+                self.repath = 1.5
+                if not self.go(npc, ctx, _cell_of(p.pos), near=2.5, max_nodes=1500):
+                    return "fail"
+            r = self.move(npc, ctx, dt)
+            npc.anim = "walk" if self.mover is not None else "idle"
+            return "fail" if r == "stuck" else ("run" if self.t < self.d + 20.0 else "done")
+        self.mover = self.search = None
+        npc.vel[0] = npc.vel[2] = 0.0
+        npc.look = ("ent", p.id)
+        npc.yaw = math.atan2(-(p.pos[0] - npc.pos[0]), -(p.pos[2] - npc.pos[2]))
+        npc.anim = "pray" if self.pray else "talk"
+        self.next_line -= dt
+        if self.next_line <= 0.0:
+            self.next_line = random.uniform(4.5, 6.5)
+            from . import display_lines as DL
+            ctx.say(npc, DL.pick(ctx, "intercede", npc, name=self.name_))
+            if not self.pled and math.dist(o.pos, npc.pos) < 16.0:
+                self.pled = True                       # where the one held can hear it
+                from . import display_mind as DM
+                DM.interceded(ctx, o, npc, ctx.now())
+        return "done" if self.t > self.d else "run"
+
+
+@register
+class Examine(Action):
+    """The curious come across a strange glowing plate - a Display Stand, empty or not - and go and look it over."""
+    name = "examine"
+    label = "looking at a strange device"
+    group = "curiosity"
+
+    def start(self, npc, ctx):
+        pos = self.kw.get("pos")
+        if not pos:
+            return False
+        self.cell = [int(v) for v in pos[:3]]
+        npc.d.pop("device_nudge", None)                # looked into: no more nudges for this one
+        spot = ctx.field_spot(npc, self.cell) if hasattr(ctx, "field_spot") else None
+        if not spot:
+            return False
+        self.d = random.uniform(4.0, 8.0)
+        self.said = False
+        return self.go(npc, ctx, tuple(spot), near=1.2, max_nodes=2000)
+
+    def step(self, npc, ctx, dt):
+        c = self.cell
+        if ctx.world.get(c[0], c[1], c[2]) not in (None, B.DISPLAY_STAND):
+            return "done"                              # gone
+        if self.phase == "go":
+            r = self.move(npc, ctx, dt)
+            npc.anim = "walk" if self.mover is not None else "idle"
+            near = math.hypot(npc.pos[0] - (c[0] + 0.5), npc.pos[2] - (c[2] + 0.5)) < 2.5
+            if r == "arrived" or near:
+                self.phase = "look"
+                self.mover = self.search = None
+            elif r == "stuck":
+                return "fail"
+            return "run"
+        self.t += dt
+        npc.vel[0] = npc.vel[2] = 0.0
+        _face(npc, c)
+        npc.look = ("pos", (c[0] + 0.5, c[1] + 0.25, c[2] + 0.5))
+        npc.look_t = ctx.now()
+        npc.anim = "examine"
+        if not self.said:
+            self.said = True
+            from . import display_lines as DL
+            ctx.say(npc, DL.pick(ctx, "device_curious", npc))
+            npc.mind.feel("curiosity", 0.2 + npc.tags.get("curious", 0) * 0.2, None, "a strange glowing plate", None, ctx.now())
+        return "done" if self.t > self.d else "run"

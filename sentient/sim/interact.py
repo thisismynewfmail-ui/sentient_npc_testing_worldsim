@@ -300,6 +300,8 @@ class Interact:
             if sh == "floodgate":
                 self._notify(conn, "world", "The floodgate %s." % ("opens and water rushes through" if not (meta & 4) else "grinds shut"))
             return
+        if name == "display_stand":
+            return self.s.displays.open_menu(conn, x, y, z)        # the NPC Display Stand's settings panel (sim/display.py)
         if B.IS_STATION[bid]:
             return self.open_station(conn, x, y, z, bid)
         if B.CONTAINER[bid]:

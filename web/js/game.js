@@ -18,6 +18,9 @@ import { SettingsWindow } from './settings.js';
 import { Chain } from './chain.js';
 import { SignBoards } from './signs.js';
 import { signEditor } from './signedit.js';
+import { DisplayFields } from './display.js';
+import { displayMenu } from './displaymenu.js';
+import { matureAck } from './mature.js';
 
 export class Game extends Emitter {
   constructor(boot) {
@@ -60,14 +63,15 @@ export class Game extends Emitter {
     this.debug = new Debug(this);
     this.travel = new TravelOverlay(this);
     this.beacon = new MarkerBeacon(this);         // the map marker in the world and on the compass (beacon.js)
+    this.displays = new DisplayFields(this);      // NPC Display Stands: their fields, cuffs, glow and effects (display.js)
     this._bindActions();
     this._bindMessages();
     await this.link.connect();
-    this.link.send({ t: 'join' });
+    this.link.send({ t: 'join', mature: matureAck() });      // (the 18+ notice accepted in this browser: mature.js)
     // after a dropped connection the link reconnects by itself: join the world again
     let first = true;
     this._offs = this._offs || [];
-    this._offs.push(this.link.on('open', () => { if (first) { first = false; return; } if (this.running) { this.link.send({ t: 'join' }); this.ui.notify('system', 'Reconnected to the world.'); } }));
+    this._offs.push(this.link.on('open', () => { if (first) { first = false; return; } if (this.running) { this.link.send({ t: 'join', mature: matureAck() }); this.ui.notify('system', 'Reconnected to the world.'); } }));
     this._offs.push(this.link.on('close', () => { if (this.running) this.ui.notify('system', 'Connection to the world server lost - retrying...'); }));
     this.running = true;
     this.last = performance.now();
@@ -106,6 +110,7 @@ export class Game extends Emitter {
       () => this.entities.clear(),
       () => { for (const c of (this.chains || new Map()).values()) c.dispose(); this.chains = new Map(); this.leash = null; for (const id of [...(this.hooks || new Map()).keys()]) this._hookMesh(id, null); },
       () => { if (this._wpm) { this.scene.remove(this._wpm.grp); this._wpm.label.remove(); this._wpm.tex.dispose(); this._wpm = null; } this.waypoint = null; },
+      () => { if (this.displays) this.displays.dispose(); this.displays = null; },
       () => this.world.dispose(),
       () => this.travel && this.travel.dispose(),
       () => { if (this.beacon) this.beacon.dispose(); this.beacon = null; this.marker = null; this.mapView = null; },
@@ -233,6 +238,13 @@ export class Game extends Emitter {
     on('station', (m) => { const w = this.ui.find('station'); if (w) w.obj.refresh(m); else this.openWin(new P.StationWindow(this, m)); });
     on('read', (m) => this.openRead(m.title, m.text));
     on('sign_edit', (m) => this.openWin(signEditor(this, m), { sticky: true }));
+    // the NPC Display Stand: its settings panel (docked on the right, the world still seen), its live state, the presets
+    on('display_open', (m) => {
+      const w = this.ui.find('display');
+      if (w && w.obj && w.obj.samePos(m.pos)) w.obj.refresh(m); else this.openWin(displayMenu(this, m), { sticky: true, dim: false });
+    });
+    on('display_state', (m) => { if (this.displays) this.displays.onState(m); const w = this.ui.find('display'); if (w && w.obj) w.obj.onState(m); });
+    on('display_presets', (m) => { const w = this.ui.find('display'); if (w && w.obj) w.obj.onPresets(m.list); });
     on('realty', (m) => { const w = this.ui.find('realty'); if (w) w.obj.refresh(m); else this.openWin(new P.RealtyWindow(this, m)); });
     on('party', (m) => {
       this.tags = m.tags || this.tags;
@@ -263,15 +275,30 @@ export class Game extends Emitter {
     on('close', () => {});
   }
 
-  // creative mode: J on a person catches them in a capsule; J at a spot sets the last one caught down there
+  // creative mode: J on a person catches them in a capsule; J at a spot sets the last one caught down there; J at an NPC
+  // Display Stand puts the chosen one into its field (or, with the canister empty, takes its occupant out)
   _capsule() {
     const p = this.player;
-    const t = p.targetEnt || this._nearestLooked();
+    const t = p.targetEnt;
     if (t && t.last && t.last.type === 'npc' && !t.last.dead) { this.link.send({ t: 'capsule', op: 'capture', id: t.id }); return; }
-    if (!this.capsules || !this.capsules.length) { this.ui.notify('system', 'Look at someone and press J to catch them in a capsule.'); return; }
     const origin = this.camera.position.clone();
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const hit = this.world.raycast(origin, dir, 14);
+    // (the stand before the nearest-looked cone, which would grab the person floating just above the plate, and before
+    // the 'near' rule, which would grab a bystander beside it)
+    if (hit && this.displays && hit.id === this.displays.standId) {
+      const st = this.displays.standAt(hit.x, hit.y, hit.z);
+      const occ = (st && st.occ) || (this.world.getTile(hit.x, hit.y, hit.z) || {}).occ || null;
+      if (this.capsules && this.capsules.length) {
+        const sel = this.capsules[this.capSel ?? this.capsules.length - 1];
+        this.link.send({ t: 'capsule', op: 'display', x: hit.x, y: hit.y, z: hit.z, id: sel ? sel.id : null });
+      } else if (occ) this.link.send({ t: 'capsule', op: 'capture', id: occ });
+      else this.ui.notify('system', 'Catch someone with J first - then J at the stand puts them in its field.');
+      return;
+    }
+    const n = this._nearestLooked();
+    if (n && n.last && n.last.type === 'npc' && !n.last.dead) { this.link.send({ t: 'capsule', op: 'capture', id: n.id }); return; }
+    if (!this.capsules || !this.capsules.length) { this.ui.notify('system', 'Look at someone and press J to catch them in a capsule.'); return; }
     if (!hit) { this.ui.notify('system', 'Look at the ground where they should go.'); return; }
     // aiming at the ground right beside someone (lying there, say): it's them you mean - catch them, don't set
     // someone else down on top of them
@@ -313,6 +340,15 @@ export class Game extends Emitter {
 
   _fx(m) {
     if (m.kind === 'capsule_in' || m.kind === 'capsule_out') { if (m.pos) this._capsuleFx(m.pos, m.kind === 'capsule_in'); return; }
+    if (typeof m.kind === 'string' && m.kind.startsWith('display_')) {
+      // a Display Stand's field coming up, collapsing, breaking, pried at (display.js) - with the capsule's own burst
+      // where someone comes out of one or is set down (not when they are caught out of it, nor for a death)
+      if (this.displays) this.displays.onFx(m);
+      const burst = m.kind === 'display_in' || (m.kind === 'display_out' && m.why !== 'capture' && m.why !== 'death');
+      const at = m.pos || (Array.isArray(m.at) ? [m.at[0] + 0.5, m.at[1], m.at[2] + 0.5] : null);
+      if (burst && at) this._capsuleFx(at, false);
+      return;
+    }
     if (m.kind === 'shot') {
       this.audio.gunshot(m.from ? Math.hypot(m.from[0] - this.player.pos[0], m.from[2] - this.player.pos[2]) : 0);
       if (m.from && m.to) {
@@ -545,6 +581,7 @@ export class Game extends Emitter {
     this.env.update(dt, (this.admin.active ? this.admin.camera : this.camera).position);
     this.entities.update(dt, this.admin.active ? this.admin.camera : this.camera);
     this._chains(dt);
+    if (this.displays) this.displays.update(dt);     // (after the people are posed: the cuffs follow their joints)
     this._waypointMarker();
     if (this.beacon) this.beacon.update(dt);
     this.debug.update(dt);
@@ -565,7 +602,7 @@ export class Game extends Emitter {
     this.chains = this.chains || new Map();
     const want = new Map();
     for (const e of this.entities.map.values()) {
-      if (e.last && e.last.collar && e.model && e.model.collarPoint && !(e.dist > 48)) want.set(e.id, e);
+      if (e.last && e.last.collar && !e.last.disp && e.model && e.model.collarPoint && !(e.dist > 48)) want.set(e.id, e);
     }
     for (const [id, c] of this.chains) if (!want.has(id)) { c.dispose(); this.chains.delete(id); this._hookMesh(id, null); }
     const b = this._chainB || (this._chainB = new THREE.Vector3());

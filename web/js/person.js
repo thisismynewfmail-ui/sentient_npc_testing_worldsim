@@ -19,6 +19,7 @@ import { paintSkin, partLayout, boxFaces, AU } from './skin.js';
 import { FaceRig } from './face.js';
 import { makeItemMesh } from './itemmesh.js';
 import { clamp, lerp, angleDiff } from './util.js';
+import { displayPose } from './display_pose.js';
 
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
@@ -760,17 +761,20 @@ export class HumanModel {
     // ---- the body shows the feeling: posture, tension and tremble layered over whatever they are doing
     const busyAnim = ['cheer', 'giddy', 'cry', 'despair', 'rage', 'sulk', 'dance', 'sleep', 'down', 'dead', 'faint', 'unconscious', 'fight_stance'].includes(anim);
     if (!lieDown && !busyAnim) this._emotionLayer(p, s, B, moving, (o) => { if (o.lean) lean += o.lean; if (o.dy) hipsY += o.dy; });
-    if (s.crouch || s.duck) { p.hipLX += 0.7; p.hipRX += 0.7; p.knL -= 1.2; p.knR -= 1.2; p.anL += 0.45; p.anR += 0.45; lean += s.duck ? 0.45 : 0.3; }
-    if (s.sit && !lieDown) {
+    // ---- held in a Display Stand's field (display_pose.js): the cuffs pose the floating body, the person's own state
+    // (struggle, sag, a flinch, dizziness, the mode's head) moves it; out cold or dozing they hang limp, never lie down
+    if (s.disp) { const o = displayPose(this, p, s, dt); lieDown = 0; hipsY = o.hipsY; lean = o.lean; }
+    if ((s.crouch || s.duck) && !s.disp) { p.hipLX += 0.7; p.hipRX += 0.7; p.knL -= 1.2; p.knR -= 1.2; p.anL += 0.45; p.anR += 0.45; lean += s.duck ? 0.45 : 0.3; }
+    if (s.sit && !lieDown && !s.disp) {
       hipsY = px(0.04) + B.legD * 0.3; p.hipLX = 1.5; p.hipRX = 1.5; p.knL = -1.45; p.knR = -1.45; p.anL = 0; p.anR = 0;
       if (fem > 0.5) { p.hipLZ = 0.06; p.hipRZ = -0.06; p.knL = -1.35; p.knR = -1.55; }
       if (anim === 'idle' || anim === 'sit') { p.shLX = 0.35; p.shRX = 0.35; p.elL = 0.75; p.elR = 0.75; if (fem > 0.5) { p.shLY = -0.35; p.shRY = 0.35; } }
     }
-    if (s.held && !s.dead && !['hammer', 'chop', 'mine', 'saw', 'build', 'eat', 'drink', 'play_music', 'dance'].includes(anim) && !s.pose) {
+    if (s.held && !s.dead && !s.disp && !['hammer', 'chop', 'mine', 'saw', 'build', 'eat', 'drink', 'play_music', 'dance'].includes(anim) && !s.pose) {
       p.elR = Math.max(p.elR, 0.7); p.shRX = Math.max(p.shRX, 0.25);
     }
     // ---- foot planting on steps and slabs (two-bone IK on each leg)
-    if (!moving && !lieDown && !s.sit && ctx.ground && anim !== 'farm' && anim !== 'pickup' && anim !== 'squat' && anim !== 'kneel') {
+    if (!moving && !lieDown && !s.sit && !s.disp && ctx.ground && anim !== 'farm' && anim !== 'pickup' && anim !== 'squat' && anim !== 'kneel') {
       const gl = px(ctx.ground(-1)), gr = px(ctx.ground(1));
       for (const [side, gh] of [['L', gl], ['R', gr]]) {
         if (gh > px(0.02) && gh < px(0.6)) {
@@ -783,7 +787,7 @@ export class HumanModel {
       }
     }
     // ---- keep the feet (or a kneeling knee) on the ground: the pelvis height follows the lowest point of the legs
-    if (!s.sit && !lieDown && anim !== 'jump') {
+    if (!s.sit && !lieDown && !s.disp && anim !== 'jump') {
       const low = (h, kn) => { const ky = -B.thighLen * Math.cos(h); return Math.min(ky, ky - B.shinLen * Math.cos(h + kn)); };
       const lowest = Math.min(low(p.hipLX, p.knL), low(p.hipRX, p.knR));
       hipsY = -lowest + (hipsY - B.legLen);           // keep extra offsets (dance bounce, stance) on top
@@ -841,20 +845,24 @@ export class HumanModel {
     this.eyePitch = lerp(this.eyePitch, ep, 1 - Math.exp(-dt * 18));
     // ---- face: blinking, expression, talking
     const [en, ei] = s.expr || ['neutral', 0];
-    const closed = !!(s.sleep || s.dead || s.uncon);
+    // (held in a field, the eyes follow the person's state too: squeezed shut enduring it, half-lidded hanging limp)
+    const lids = s.disp && Number.isFinite(s.disp.ey) ? clamp(s.disp.ey) : 1;
+    const shut = lids < 0.3 && !(s.sleep || s.dead || s.uncon);
+    const closed = !!(s.sleep || s.dead || s.uncon || (s.disp && s.disp.ey !== undefined && s.disp.ey < 0.3));
     this.blinkT -= dt;
     if (this.blinkT <= 0) { this.blink = 0.16; this.blinkT = 1.8 + Math.random() * 4.5; if (Math.random() < 0.12) this.blinkT = 0.35; }
     this.blink = Math.max(0, this.blink - dt);
-    const open = closed ? 0 : this.blink > 0 ? (this.blink > 0.11 || this.blink < 0.04 ? 0.5 : 0.1) : 1;
+    const open = closed ? 0 : Math.min(lids, this.blink > 0 ? (this.blink > 0.11 || this.blink < 0.04 ? 0.5 : 0.1) : 1);
     let talk = 0;
-    if (s.speech && !closed) {
+    if (s.speech && (!closed || shut)) {
       this.talkT += dt;
       talk = (Math.sin(this.talkT * 15) * 0.5 + 0.5) * (Math.sin(this.talkT * 2.7) > -0.55 ? 1 : 0.05);
     } else this.talkT = 0;
     const blush = en === 'blushing' || en === 'smitten' || en === 'ashamed' ? clamp(ei * 1.5) : 0;
     if (!ctx.far) {
       const g = [clamp(this.eyeYaw / 0.22, -1, 1), clamp(this.eyePitch / 0.22, -1, 1)];
-      this.face.update({ expr: [closed && !s.dead ? 'sleepy' : en, ei], open, gaze: g, talk, blush, closed, dead: s.dead });
+      // (eyes shut in the field keep the face's feeling - a pained squeeze reads as shut - rather than a sleepy face)
+      this.face.update({ expr: [closed && !s.dead && !shut ? 'sleepy' : en, ei], open, gaze: g, talk, blush, closed: closed && !(shut && en === 'pain'), dead: s.dead });
     }
     // ---- hair, tails and capes sway with movement
     for (const h of this.hinges) {

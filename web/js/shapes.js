@@ -99,6 +99,7 @@ function computeBoxes(id, sh, meta) {
     }
     case 'farmland': return [[0, 0, 0, 1, 15 / 16, 1]];
     case 'carpet': return [[0, 0, 0, 1, 1 / 16, 1]];
+    case 'plate': return [[0, 0, 0, 1, 3 / 16, 1]];               // the NPC Display Stand (blocks.py: the same box)
     case 'layer': { const hh = (meta & 7) / 8; return hh <= 0 ? [] : [[0, 0, 0, 1, hh, 1]]; }
     case 'bed': return [[0, 0, 0, 1, 9 / 16, 1]];
     case 'chest': return [[1 / 16, 0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]];

@@ -303,7 +303,7 @@ export class UI {
     const keys = (this.game.settings.controls.keys || {});
     const kn = (a, d) => keyName(((keys[a] || [])[0]) || d);
     this.canHint.textContent = !creative ? kn('creative', 'F4') + ' for creative mode to use them'
-      : (list.length ? kn('capsule_prev', 'PageUp') + ' / ' + kn('capsule_next', 'PageDown') + ': choose. ' + kn('capsule', 'KeyJ') + ': set the chosen one down where you look (or catch someone)'
+      : (list.length ? kn('capsule_prev', 'PageUp') + ' / ' + kn('capsule_next', 'PageDown') + ': choose. ' + kn('capsule', 'KeyJ') + ': set the chosen one down where you look, put them in a Display Stand\'s field, or catch someone'
         : kn('capsule', 'KeyJ') + ': look at someone to catch them');
   }
 

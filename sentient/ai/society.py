@@ -121,6 +121,8 @@ def separate(mgr, dt):
     for n in people:
         if n.sitting or n.sleeping or n.body.unconscious or getattr(n.body, "collapsed", False):
             continue
+        if n.d.get("display"):
+            continue                              # held in a Display Stand's field: the field holds them (sim/display.py)
         if getattr(n, "clinging", False) or (not n.on_ground and nav.holding_on(world, n.pos)):
             continue                              # holding on up a ladder or scaffolding: nobody is shoved off it
         gx, gz = int(n.pos[0] // 2), int(n.pos[2] // 2)
@@ -382,7 +384,7 @@ def nearest_guard(mgr, n, max_age=GAME_DAY):
     for pc in n.percepts:
         if pc["kind"] == "person":
             o = mgr.active.get(pc["id"])
-            if o is not None and o.alive and o.profession in ("guard", "soldier") and o is not n:
+            if o is not None and o.alive and o.profession in ("guard", "soldier") and o is not n and not o.d.get("display"):
                 if best is None or pc["dist"] < best[0]:
                     best = (pc["dist"], ("guard", o.id))
     if best:
@@ -390,8 +392,8 @@ def nearest_guard(mgr, n, max_age=GAME_DAY):
     now = mgr.now()
     for oid, r in n.mind.rel.items():
         o = mgr.active.get(oid)
-        if o is None or not o.alive or o.profession not in ("guard", "soldier") or not r.get("seen"):
-            continue
+        if o is None or not o.alive or o.profession not in ("guard", "soldier") or not r.get("seen") or o.d.get("display"):
+            continue                                   # (a guard held in a Display Stand's field takes no reports)
         if now - r["seen"][3] < max_age:
             d = math.dist(r["seen"][:3], n.pos)
             if best is None or d < best[0]:
@@ -408,7 +410,7 @@ def any_guard(mgr, n):
     """For a telephone call: the nearest guard on duty anywhere in town."""
     best = None
     for o in mgr.active.values():
-        if o.alive and o.profession in ("guard", "soldier") and o.town == n.town and o is not n:
+        if o.alive and o.profession in ("guard", "soldier") and o.town == n.town and o is not n and not o.d.get("display"):
             d = math.dist(o.pos, n.pos)
             if best is None or d < best[0]:
                 best = (d, o)

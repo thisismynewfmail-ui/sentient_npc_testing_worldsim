@@ -148,6 +148,8 @@ export class SettingsWindow {
     el.appendChild(this.row('Skinnier bodies', this.check('gameplay.skinny'), 'Draw everyone one body form slimmer (classic → slim arms, slim → skinny arms and legs)'));
     el.appendChild(this.row('Blood & injuries', this.check('gameplay.gore')));
     el.appendChild(this.row('Romance', this.check('gameplay.romance'), 'Adult NPCs may court and form couples (never explicit)'));
+    el.appendChild(this.row('Strong language (18+)', this.check('gameplay.strong_language'),
+      'Once the 18+ notice is accepted: rougher words and rawer distress from people in a Display Stand\'s field and those who see them (never sexual)'));
     el.appendChild(this.row('Difficulty', this.select('gameplay.difficulty', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])));
     el.appendChild(this.row('Autosave', this.select('gameplay.autosave_minutes', [[0, 'Off'], [2, 'Every 2 min'], [5, 'Every 5 min'], [10, 'Every 10 min']])));
   }

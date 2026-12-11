@@ -123,6 +123,7 @@ class Session:
         self.chunk_hooks = []         # callables(chunk) run in the game thread when chunks arrive
         self._chunk_q = queue.Queue()
         self.chat_log = []
+        self.mature_ack = False       # the joining browser acknowledged the 18+ notice (join message; never saved: ai/rating.py)
         self.apply_settings(app.settings)
         self._init_subsystems(fresh)
 
@@ -151,6 +152,10 @@ class Session:
         from .travel import Travel
         self.travel = Travel(self)
         self.subsystems.append(self.travel)
+        # the NPC Display Stand: its field, the people held in it (see sim/display.py)
+        from .display import DisplayStands
+        self.displays = DisplayStands(self)
+        self.subsystems.append(self.displays)
 
     def apply_settings(self, s):
         g = s.get("gameplay", {})
@@ -471,6 +476,7 @@ class Session:
         return None
 
     def _m_join(self, conn, msg):
+        self.mature_ack = bool(msg.get("mature"))        # the 18+ notice acknowledged in this browser (ai/rating.py)
         conn["player"] = self.player.id
         self.send(conn, {"t": "welcome", "world": self.meta["name"], "seed": self.seed, "size": self.wm.size,
                          "player": self.player_state(), "clock": self.clock.state(), "weather": self.weather.state(self.player.pos),
@@ -564,6 +570,13 @@ class Session:
             n = self.npcs.release_capsule(cell, msg.get("id"))
             if n is None:
                 return self.send(conn, {"t": "notify", "kind": "info", "text": "There's no room to set anyone down there."})
+        elif op == "display":
+            # J at an NPC Display Stand: the chosen capsule's person into its field (sim/display.py)
+            try:
+                cell = (int(msg["x"]), int(msg["y"]), int(msg["z"]))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return
+            self.displays.place_from_capsule(conn, cell, msg.get("id"))
         self.send_capsules()
 
     def player_state(self):
@@ -677,6 +690,8 @@ class Session:
             tile = self.world.get_tile(x, y, z)
             if tile and tile.get("type") in ("sign", "flower", "station"):
                 rec.append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"), "station": tile.get("station")})
+            elif tile and tile.get("type") == "display" and bid == B.DISPLAY_STAND:
+                rec.append(self.world.client_tile(tile))      # an NPC Display Stand: its settings and occupant
             out.append(rec)
         if out:
             self.send(conn, {"t": "blocks", "list": out})
@@ -870,6 +885,8 @@ class Session:
             tile = {"type": "sign", "text": (inst or {}).get("text", "")}
             if actor and actor[0] == "player":
                 tile["by"] = actor[1]                     # theirs to write on (interact.py sign_write)
+        if bid == B.DISPLAY_STAND and getattr(self, "displays", None) is not None:
+            tile = self.displays.new_tile(actor, x, y, z)    # its settings, facing whoever put it there (sim/display.py)
         if B.SHAPE[bid] == "crop":
             meta = 0
         self._knock_out(x, y, z, cur, bid)
@@ -919,6 +936,9 @@ class Session:
         elif tile and tile.get("type") in ("flower", "station"):
             self.outbox_blocks[-1].append({"type": tile["type"], "text": tile.get("text"), "color": tile.get("color"),
                                            "station": tile.get("station")})
+        elif tile and tile.get("type") == "display" and bid == B.DISPLAY_STAND:
+            # an NPC Display Stand (only on the stand itself: a block set over one keeps its old tile until cleared)
+            self.outbox_blocks[-1].append(self.world.client_tile(tile))
 
     def _on_tile(self, x, y, z, tile):
         """A tile browsers show changed without its block (a sign's words): sent with its block, like an edit."""

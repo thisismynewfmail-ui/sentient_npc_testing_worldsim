@@ -24,6 +24,12 @@ python main.py
 
 Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 
+**For adults (18+).** The people in the world live, feel and remember, and it contains violence, injury and death;
+captivity and restraint; and psychological distress. There is no sexual content. The start menu says so the first time
+you open it in a browser and waits for you to confirm you are 18 or older (it remembers your answer in that browser).
+Settings > Gameplay > **Strong language** (on by default) lets the people held in an NPC Display Stand, and those who see
+them, use rougher words and rawer distress; off, they say the plain versions.
+
 ## Controls (all rebindable, two keys per action, in Settings)
 
 | Action | Keys | Action | Keys |
@@ -42,6 +48,7 @@ Options: `--port 8765`, `--no-browser`, `--data <folder>`, `--host 127.0.0.1`.
 | Map & fast travel (click a visited town) | M | Party & reputation | P |
 | Map marker: set / remove (on the map) | right mouse | Fly / land (creative) | Space twice |
 | Journal & news | J | Stock exchange | K |
+| NPC Display Stand: put someone in (creative) | J at the plate, a capsule chosen | Display Stand settings | right mouse / E on the plate |
 | Draw / holster weapon | H | Chat / speak | T / Enter |
 | Hotbar | 1–9, wheel | Drop item | Q |
 
@@ -87,6 +94,27 @@ collar off and they react in their own way. With the chain in hand, right-click 
 right-click the hook to take the chain back. Take the - relief, flight, fury, cold contempt - then go back to what they
 were doing; witnesses and they themselves treat it as a kidnapping.
 
+**The NPC Display Stand** is a shallow alien plate; one is in your pack from the start (older saves get one once).
+Place it like a block. In creative mode, catch a grown-up in a capsule (J), choose them, look at the plate and press J:
+they float above it in a ghostly column of light, held at the wrists and ankles by glowing energy cuffs whose tethers run
+to two rings turning round them. The field holds their body in stasis - hunger, thirst, tiredness, wounds, age and a
+pregnancy all stand still - while their mind goes on: they struggle against the cuffs, panic, plead with you, call for
+help, glare, endure, watch, hide their face from the stares, sag, weep, reel when spun, doze at night, each as they are;
+they see the world turn past, feel the strain of the cuffs, the height and the spin, and react to every change you make.
+People who see them react as to a kidnapping - kin and friends cry out, the brave shout at you, guards come for you,
+some plead with you for them, the curious stare at the device - and when you are not close by, kind or brave townsfolk
+and guards come to pry the plate and free them. Let go (the panel's Release, their menu, a rescuer, the stand broken),
+they react as who they are - flee, rage, sink to their knees, thank or scorn - remember it, report it and carry it.
+J on the floating person takes them back into a capsule. Right-click (or E) the plate for its **settings**, live for
+every browser: rotation speed and direction, facing (Face me), sway, float height, bob, tilt; arm and leg spread, the
+ankle cuffs' position (the hip bend they cause), cuff slack, a waist band, ring or band cuffs; energy and field colour,
+glow, veil, pulse, sparks, hum, scan lines and light; a live Comfort meter (the same strain the person feels), built-in
+and your own presets, Reset and Release. A low ceiling lowers them and close walls draw their limbs in. It is a
+non-sexual sci-fi restraint for frightened captives: it takes adults only, anyone held underdressed is covered by the
+field's light as an opaque sheath (and nobody's clothes can be changed while held), the pose keeps to a fixed envelope
+(the legs never far apart, drawn together as the hips bend or the body reclines), and nothing in the world treats a held
+person as anything but a captive - nobody arrests, reports, fights or makes a pass at them.
+
 **Fast travel** is on the map (M): towns you have been inside are ringed in gold. Click one to see the journey -
 the distance by road, how long it takes on foot (or riding a horse of your own), when you set off and arrive, where you
 will stand (beside your bed if you sleep there, else the town's square, hall or palace), who comes along and how you
@@ -106,7 +134,7 @@ water, on a roof, up a tree or in a pit - with the land loaded and the people th
 
 Field of view defaults to 90°. *Bright Night*, *Skinnier bodies* (everyone one body form slimmer), seasons
 (set / pause on a season), ageing (off = adults stop at 25), time speed, NPC thoughts, subtitles, your own
-look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
+look (body, body form, skin, hair, eyes), Strong language and the LLM endpoint are in Settings.
 
 ## What is simulated
 
@@ -176,7 +204,10 @@ look (body, body form, skin, hair, eyes) and the LLM endpoint are in Settings.
   and strangers about them dressed exactly as they are, builds a belief that they are held - with fear,
   nerves, sharper senses, hope that falls with every failed try, and life put on hold. They search the
   walls, try the doors, call for help (others come to break them out), kick doors in, plead with their
-  captor, cower, despair, follow whoever finds the way out, and report it once free. The dead stay dead
+  captor, cower, despair, follow whoever finds the way out, and report it once free. Held in a Display Stand's
+  field, the field itself is the prison: a mind that goes on in a body held still, with lasting harm afterwards
+  (nightmares, flashbacks at the sight of the one who did it, keeping away from them, unease near the device) that
+  time and kindness ease. The dead stay dead
   and grey as they rot; God mode keeps an NPC on their feet, healing a point a second; pregnancy can be
   set from F6.
   Body-shape genes (bust, hips, waist, thighs, shoulders) give women hourglass, pear, athletic, slender
@@ -372,6 +403,20 @@ About 15 seconds: the collar starts in slot 8, never goes on a child, goes on a 
 hand, a yank jerks them toward you, walking away drags them (never further than the chain allows, round
 corners too), onlookers see a crime, it all survives a reload, and taking it off brings a reaction of
 their own, a memory and an intention to report it; a chain let go of can be picked up again.
+
+```bash
+python tests/test_display_stand.py          # [seed] [--no-browser] [--keep] [--shots=DIR]
+```
+
+About five minutes (Node.js, and Playwright for the browser part): the NPC Display Stand. The browser's pose maths
+against the server's (settings cleaned identically, the same strain, the non-sexual pose envelope through 20 000 random
+poses, no strobe); on the server the starter kit, placing, putting someone in and every refusal (never in both the
+canister and the world), stasis, the safety rules, the held person's mind, reactions and conversation, the room,
+walkers, settings and presets, witnesses, guards, rescuers, release and its aftermath, every way out, the trauma it
+leaves (and that the collar, the chain, being locked in and the capsule feed none of it), the background and a save
+and reload; then in headless Chromium the floating, turning person, the field in its colours by day and night, the
+spread, the hip bend, a real struggle moving the cuffs, the sheath, the panel, J at an occupied stand and the 18+
+notice - with screenshots (`--keep` or `--shots=DIR`) and no console errors.
 
 ```bash
 python tests/test_fast_travel.py

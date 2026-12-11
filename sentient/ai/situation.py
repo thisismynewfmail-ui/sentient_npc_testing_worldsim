@@ -38,6 +38,7 @@ import random
 from ..core.rng import clamp
 from ..world import blocks as B
 from . import nav
+from . import display_lines as DL         # the realisation of someone held in a Display Stand's field (sim/display.py)
 
 CAP = 420              # a fill this big without running dry: the place is open, not an enclosure
 SMALL = 14             # a cell, a cupboard, a pit
@@ -284,6 +285,9 @@ def fellows(mgr, n, now):
         o = mgr.active.get(oid)
         if o is None or o is n or not o.alive or math.dist(o.pos, n.pos) > 8.0:
             continue
+        if n.d.get("display") and o.d.get("display"):
+            out.append((o.id, 0.8, "held"))            # someone else held in a field beside them: in the same boat
+            continue
         r = n.mind.rel.get(o.id) or {}
         if r.get("kin") or r.get("romance", 0) > 0.4:
             continue
@@ -329,7 +333,7 @@ def busy(n):
     st = getattr(n, "situ", None)
     cap = n.d.get("captive")
     return bool((st and (st.get("encl") is not None or st.get("fill") is not None)) or n.d.get("placed") or n.d.get("collar")
-                or (cap and (cap.get("b", 0) > 0.01 or cap.get("realised"))))
+                or n.d.get("display") or (cap and (cap.get("b", 0) > 0.01 or cap.get("realised"))))
 
 
 def update(mgr, n, now):
@@ -350,6 +354,15 @@ def _keys(mgr, n):
 
 def _enclosure(mgr, n, st, now):
     sm = mgr.situ
+    if n.d.get("display"):
+        # held up in a Display Stand's field (sim/display.py): the field is the prison, not a room - and a room they
+        # were caught in is behind them (no 'got out': the field's hope runs from when it took them)
+        st["fill"] = None
+        st["encl"] = None
+        cap = n.d.get("captive")
+        if cap is not None and cap.get("in_since") is not None:
+            cap["in_since"] = None
+        return
     if st["next"] is None:
         # first look after they come into the world: at once if something is going on, else some time soon
         st["next"] = now + (0.3 if busy(n) else random.uniform(3.0, RECHECK))
@@ -412,12 +425,13 @@ def _appraise(mgr, n, st, now, dt):
         n.d.pop("placed", None)
         placed = None
     collar = n.d.get("collar")
+    disp = n.d.get("display")                     # held in a Display Stand's field (sim/display.py)
     if now - st["fel_t"] > 2.0:
         st["fel_t"] = now
         st["fellows"] = fellows(mgr, n, now)
     fel = st["fellows"]
     cap = n.d.get("captive")
-    if reg is None and not placed and not collar and not fel and not (cap and (cap.get("b", 0) > 0.005 or cap.get("realised"))):
+    if reg is None and not placed and not collar and not disp and not fel and not (cap and (cap.get("b", 0) > 0.005 or cap.get("realised"))):
         mgr.captives.discard(n.id)
         st["b"] = st["frantic"] = 0.0
         st["kind"] = st["by"] = None
@@ -449,6 +463,10 @@ def _appraise(mgr, n, st, now, dt):
     if collar:
         cues["collar"] = 0.55
         by = collar.get("by") or by
+    if disp:
+        # constant while held (a collar is 0.55; being set down somewhere fades): stronger the more it hurts
+        cues["display"] = 0.6 + 0.1 * min(1.0, (getattr(n, "disp_rt", None) or {}).get("felt", 0.0))
+        by = disp.get("by") or by
     nf = sum(w for _, w, _ in fel)
     if nf >= 1.2:
         # more than one stranger right here, dressed exactly as they are (or as bare): a sign, not a coincidence -
@@ -486,7 +504,8 @@ def _appraise(mgr, n, st, now, dt):
     cap["kind"] = kind if b > 0.15 else cap.get("kind")
     # hope and how frantic they are
     tries = cap.get("tries", 0)
-    inside = (now - cap["in_since"]) if cap.get("in_since") is not None else 0.0
+    inside = (now - cap["in_since"]) if cap.get("in_since") is not None else \
+        ((now - (disp.get("t") or now)) if disp else 0.0)      # held in a field: time held
     hope = clamp(1.0 - tries * 0.1 - inside / 2400.0 + (0.15 if fel else 0.0) + tags.get("optimistic", 0) * 0.2
                  + tags.get("cheerful", 0) * 0.1, 0.05, 1.0)
     cap["hope"] = round(hope, 3)
@@ -496,6 +515,8 @@ def _appraise(mgr, n, st, now, dt):
     claustro = 0.0
     if reg is not None:
         claustro = (0.25 if reg.size <= SMALL else 0.1 if reg.size <= ROOM else 0.0) * (0.5 + anxious) + cues.get("dark", 0.0) * 1.5
+    if disp:
+        claustro += getattr(n, "disp_press", 0.0)  # the strain, the spin, the height, the veil (ai/display_mind.py)
     ft = b * (0.3 + fear * 0.45 + anx * 0.35) + min(0.3, tries * 0.05) + claustro
     ft *= clamp(1.2 - calm * 0.35 - courage * 0.25 + anxious * 0.25 - (1.0 - hope) * 0.3, 0.35, 1.5)
     if own:
@@ -539,7 +560,8 @@ def _feelings(mgr, n, st, cap, reg, now):
     by = cap.get("by")
     m = n.mind
     where = mgr.privacy_of(n)
-    why = "I can't get out of here" if reg is not None else ("someone brought me here" if st["kind"] == "captive" else "something is wrong here")
+    why = "I'm held up in this light and I can't move" if n.d.get("display") else \
+        ("I can't get out of here" if reg is not None else ("someone brought me here" if st["kind"] == "captive" else "something is wrong here"))
     m.approach("fear", b * (0.22 + (1.0 - courage) * 0.45) + fr * 0.25, 0.1, by, why, where, now)
     m.approach("anxiety", b * 0.55 + fr * 0.3, 0.12, None, why, where, now)
     if by and st["kind"] == "captive":
@@ -560,6 +582,7 @@ LINES = {
     "bare": ["Why are we all... like this?", "Where are our clothes? Where are we?", "What is this place? Why are we all undressed?"],
     "placed": ["Where am I? Who brought me here?", "How did I get here...? This isn't right.", "Somebody brought me here. But who?"],
     "collar": ["Get this thing off me!", "What is this on my neck?!"],
+    "display": ["What- I can't move! What is this?!", "Let me down from this thing!", "I'm a prisoner... on display like some kind of trophy!"],
     "free": ["I'm out... I'm out!", "Free - I'm free!", "I made it out!"],
     "free_bitter": ["I'm out. And somebody is going to answer for this.", "Out. Never again."],
 }
@@ -577,6 +600,8 @@ def _moments(mgr, n, st, cap, reg, now):
             key = "locked"
         elif reg is not None:
             key = "small" if reg.size <= SMALL and random.random() < 0.5 else "nodoor"
+        elif n.d.get("display"):
+            key = "display"
         elif n.d.get("collar"):
             key = "collar"
         elif cues.get("fellows"):
@@ -584,6 +609,8 @@ def _moments(mgr, n, st, cap, reg, now):
         else:
             key = "placed"
         line = random.choice(LINES[key])
+        if key == "display":
+            line = DL.pick(mgr, "realise", n)       # (plain or mature: ai/display_lines.py)
         if st["frantic"] > 0.45:
             mgr.shout(n, line, "help")
         else:
@@ -598,7 +625,8 @@ def _moments(mgr, n, st, cap, reg, now):
         m.feel("fear", 0.3 * (1.2 - n.stats.get("courage", 0.5)), by, line, None, now)
         what = {"locked": "I was locked in", "nodoor": "I was shut in somewhere with no way out", "small": "I was shut in a tiny space",
                 "same": "I found myself among strangers all dressed the same as me", "bare": "I found myself among strangers, all of us undressed",
-                "placed": "I was taken somewhere against my will", "collar": "someone put a collar on me"}[key]
+                "placed": "I was taken somewhere against my will", "collar": "someone put a collar on me",
+                "display": "I was imprisoned in a column of light and put on show"}[key]
         m.remember(now, "captive", what + (" by %s" % mgr.name_of(by) if by else ""), by, [round(v) for v in n.pos], -0.75, 0.9,
                    tags=["captive", key])
         if by:
@@ -609,7 +637,7 @@ def _moments(mgr, n, st, cap, reg, now):
     if got is not None and cap.get("realised") and b >= 0.25:
         _freed(mgr, n, st, cap, now)
     # it's over: the belief has faded with nothing left to keep it up
-    if cap.get("realised") and b < 0.1 and reg is None and not n.d.get("collar"):
+    if cap.get("realised") and b < 0.1 and reg is None and not n.d.get("collar") and not n.d.get("display"):
         cap["realised"] = False
         cap["tries"] = 0
         cap["since"] = None

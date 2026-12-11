@@ -566,6 +566,7 @@ const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e && e.stack || e)));
 try {
+  await page.addInitScript(() => { try { localStorage.setItem('sentient_mature_ok', '1'); } catch (e) { /* private mode */ } });   // (the 18+ notice: accepted)
   await page.goto(base + '/');
   await page.waitForFunction(() => window.__boot && window.__boot.menu, null, { timeout: 180000 });
   await page.evaluate(() => window.__boot.startGame());

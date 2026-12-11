@@ -439,7 +439,7 @@ def appraise_exposed(npc, s, ex, now):
     if cheeky > 0.4:
         m.feel("joy", 0.03 * k * cheeky, tid, "the sight of %s half-dressed" % name, None, now)
     m.feel("curiosity", 0.05 * k * (0.5 + tg.get("curious", 0.0)), tid, "what happened to %s's clothes?" % name, None, now)
-    if npc.age >= 18 and s.get("age", 30) >= 18 and r.get("attraction", 0.0) > 0.3:
+    if npc.age >= 18 and s.get("age", 30) >= 18 and r.get("attraction", 0.0) > 0.3 and not s.get("displayed"):
         m.feel("attraction", 0.02 * k, tid, "seeing %s" % name, None, now)          # adults only, and nothing more
     npc.d.setdefault("exposed_seen", {})[tid] = [round(now, 1), round(ex, 2), bool(public)]
     # a story worth telling (once a day per person): it goes round town as gossip
