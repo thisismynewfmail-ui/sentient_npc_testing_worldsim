@@ -278,9 +278,10 @@ export function blockIcon(bid) {
     return c;
   }
   const top = textureCanvas(TEX, L(t.top || t.all || t.side));
-  const left = textureCanvas(TEX, L(t.front || t.side || t.all || t.top));
+  // (the Display Stand's plate: its 'front' slot is the glowing emitter pattern of its studs, never a face of its own)
+  const left = textureCanvas(TEX, L((b.shape === 'plate' ? null : t.front) || t.side || t.all || t.top));
   const right = textureCanvas(TEX, L(t.side || t.all || t.top));
-  const hgt = b.shape === 'slab' ? 0.5 : b.shape === 'carpet' || b.shape === 'layer' ? 0.15 : 1;
+  const hgt = b.shape === 'slab' ? 0.5 : b.shape === 'carpet' || b.shape === 'layer' ? 0.15 : b.shape === 'plate' ? 0.2 : 1;
   // top face
   g.setTransform(1, 0.5, -1, 0.5, 32, 4 + (1 - hgt) * 28);
   g.drawImage(top, 0, 0, 32, 32);
