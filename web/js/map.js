@@ -1,24 +1,30 @@
 // World map: the server's terrain map image, towns, roads and rivers, with pan, zoom, markers and a detailed view of
-// loaded chunks near you. Towns you have been to are marked: click one for the travel panel (distance, how long the
-// journey takes, when you arrive, who comes along) and travel there (sentient/sim/travel.py). While the map is open,
-// every party of explorers away from home is shown live (GET /api/explorers/away, polled every POLL_MS).
-// The sites of the lost age that have been found are drawn too. In creative mode (F4) everything is: every town (the
-// hidden peoples' as well) and every site - and every place on the map is a destination: a town, a site, a party of
-// explorers, your marker ("arrive at once" skips the journey's time). A right-click sets your marker (beacon.js shows
-// it in the world); a right-click again takes it away. The map keeps its view (zoom and centre) - in memory while you
-// play and with the player on the server across saves (map_view).
+// loaded chunks near you. It is your map: outside creative mode it shows only what you have found - the towns you have
+// been to or come within sight of, the hidden peoples' towns once anyone has found them, the sites of the lost age
+// explorers have found or you have come upon (GET /api/travel: discovered, places; sentient/sim/travel.py) - and every
+// party of explorers away from home, live (GET /api/explorers/away, polled every POLL_MS). Towns you have been to are
+// marked: click one for the travel panel (distance, how long the journey takes, when you arrive, who comes along) and
+// travel there. In creative mode (F4) everything is shown: every town (the hidden peoples' as well) and every site -
+// and every place on the map is a destination: a town, a site, a party of explorers, your marker ("arrive at once"
+// skips the journey's time). A right-click sets your marker (beacon.js shows it in the world); a right-click again
+// takes it away. The map keeps its view (zoom and centre) - in memory while you play and with the player on the server
+// across saves (map_view).
 //
 // Every picture on it comes from mapicons.js - settlements as enamel medallions in their realm's colours, the sites of
 // the lost age as brass plaques, roads drawn by what they are made of, rivers by their width - and the Map Key at the
-// bottom left (tabs: towns, places, routes, life, realms) draws its entries with the very same functions. Round buttons
-// at the bottom right zoom, centre on you and on your marker; a compass rose and a scale frame the view.
+// bottom left (tabs: towns, places, routes, life, realms) draws its entries with the very same functions. Each entry is
+// a switch with a count beside it (how many are on your map): a click shows only that kind of thing (more clicks add
+// more kinds, a double-click shows it alone, "Show all" brings everything back - the filter is kept while you play),
+// hovering it makes every such place glow on the map; "you", "your marker", "a house or lot" and "chosen" centre the
+// map on them. Round buttons at the bottom right zoom, centre on you and on your marker; a compass rose and a scale
+// frame the view.
 import { h, panel, clear, titleCase, clamp } from './util.js';
 import { apiGet } from './net.js';
 import { icon } from './icons.js';
 import {
   TOWN_KINDS, SITE_KINDS, ROAD_KINDS, LIFE_KINDS, EXP_KINDS, EXP_STATES, EXP_COL, townRadius, drawTown, drawWaystone, drawSelection,
   drawSite, drawRoads, drawRivers, strokeRoads, drawRoute, drawPlayer, drawPin, drawMarkerPin, drawDot, drawExplorer, drawLabel,
-  drawCompassRose, drawGrid, drawScaleBar, keyCanvas, keySegment,
+  drawCompassRose, drawGrid, drawScaleBar, keyCanvas, keySegment, drawHalo, drawLineGlow, lineLength,
 } from './mapicons.js';
 
 const POLL_MS = 1500;
@@ -27,6 +33,13 @@ const STATE_WORD = { travelling: 'Travelling to', returning: 'Returning to', cam
 const KIND_WORD = { expedition: 'expedition', outing: 'outing', work: 'work party' };
 const KEY_TABS = [['towns', 'settlements', 'Towns'], ['places', 'ruin', 'Places'], ['routes', 'road', 'Routes'], ['life', 'people', 'Life'], ['realms', 'realm', 'Realms']];
 const KEY_STORE = 'rb_mapkey';
+// the key's switches - each kind of thing it can show alone - and the tab each lives on
+const FILTERS = { town: 'towns', mark: 'towns', site: 'places', line: 'routes', life: 'life', exp: 'life', state: 'life', realm: 'realms' };
+const MARKS = [['visited', 'Visited'], ['hidden', "Hidden people's town"], ['ruined', 'Ruined']];
+const newFilter = () => Object.fromEntries(Object.keys(FILTERS).map((k) => [k, new Set()]));
+// a person or a creature near you, as the map draws them (null: nothing it draws)
+const lifeKind = (e) => (!e.pos || !e.last ? null : e.last.type === 'npc' ? (e.last.party ? 'party' : 'npc') : e.last.type === 'creature' ? (e.last.hostile ? 'hostile' : 'animal') : null);
+const fmtLen = (m) => (m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 9950 ? 1 : 0) + ' km');
 
 const STYLE = `
 #mapwin .mapwrap { position: relative; flex: 1; min-height: 0; display: flex; }
@@ -79,6 +92,21 @@ export class MapWindow {
     ensureStyle();
     this.game = game;
     this.kind = 'map';
+    // what the map knows - filled in from the server as soon as it answers
+    this.visited = new Set();
+    this.discovered = new Set();   // the towns on your map: been there or seen (and the hidden peoples' that anyone has found)
+    this.here = null;
+    this.places = [];      // what the server adds to the towns of the map: found sites; in creative mode every site and hidden town
+    this.creative = this._gameCreative = !!game.creative;
+    this.instant = false;  // (creative) arrive at once
+    this.sel = null;       // the place chosen for the travel panel: a town, a site, a party of explorers, the marker
+    this.plan = null;      // its journey, as the server plans it
+    this.exps = new Map(); // explorers away from home: id -> {a, b, t, d} (positions interpolated between polls)
+    this.hoverExp = null;
+    this.keyHover = null;  // the key's entry under the mouse, {cat, val}: every such place glows on the map
+    this.filter = game.mapFilter || (game.mapFilter = newFilter());   // what the key shows alone (kept while you play)
+    this.shown = null;     // what was drawn last: {towns, sites, exps, of} (the info line)
+    this.disposed = false;
     this.legend = h('span', { class: 'legend' });
     this.el = panel('World Map', { id: 'mapwin', icon: 'map', extra: this.legend });
     this.canvas = h('canvas');
@@ -103,16 +131,6 @@ export class MapWindow {
     if (v && isFinite(v.cx) && isFinite(v.cz) && isFinite(v.scale)) { this.cx = v.cx; this.cz = v.cz; this.scale = clamp(v.scale, 0.01, 8); }
     this._sentView = v ? [v.cx, v.cz, v.scale].join(',') : null;
     this._view0 = v ? null : [this.cx, this.cz, this.scale];     // (no view known yet: the server's saved one, if it has one)
-    this.visited = new Set();
-    this.here = null;
-    this.places = [];      // what the server adds to the towns of the map: found sites; in creative mode every site and hidden town
-    this.creative = this._gameCreative = !!game.creative;
-    this.instant = false;  // (creative) arrive at once
-    this.sel = null;       // the place chosen for the travel panel: a town, a site, a party of explorers, the marker
-    this.plan = null;      // its journey, as the server plans it
-    this.exps = new Map(); // explorers away from home: id -> {a, b, t, d} (positions interpolated between polls)
-    this.hoverExp = null;
-    this.disposed = false;
     this._legend();
     this._bind();
     // the zoom buttons step aside, to the left of the travel panel, only while the panel reaches down to them (measured
@@ -169,6 +187,7 @@ export class MapWindow {
       if (!mk) this.select(null); else this.select(this._markerPlace());
     }
     this.draw();
+    this._keyState();
   }
 
   // ------------------------------------------------------------------ the key
@@ -177,9 +196,10 @@ export class MapWindow {
     try { saved = JSON.parse(localStorage.getItem(KEY_STORE) || '{}') || {}; } catch (e) { saved = {}; }
     this.keyTab = KEY_TABS.some((t) => t[0] === saved.tab) ? saved.tab : 'towns';
     const key = h('div', { class: 'mapkey' + (saved.closed ? ' closed' : '') });
-    const head = h('div', { class: 'mk-head', title: 'Show or hide the map key' }, icon('scroll'), 'Map key', icon('chev_down', 'tog'));
+    this.keyBadge = h('span', { class: 'mk-badge hidden', title: 'The key is showing only some kinds of place' }, icon('eye'), 'filtered');
+    const head = h('div', { class: 'mk-head', title: 'Show or hide the map key' }, icon('scroll'), 'Map key', this.keyBadge, icon('chev_down', 'tog'));
     head.addEventListener('click', () => { key.classList.toggle('closed'); this._saveKey(); });
-    const tabs = h('div', { class: 'mk-tabs' });
+    const tabs = this.keyTabs = h('div', { class: 'mk-tabs' });
     for (const [k, ic, label] of KEY_TABS) {
       const t = h('div', { class: 'mk-tab' + (k === this.keyTab ? ' active' : ''), 'data-k': k, title: label }, icon(ic), label);
       t.addEventListener('click', () => {
@@ -190,11 +210,13 @@ export class MapWindow {
       });
       tabs.appendChild(t);
     }
+    this.keyBar = h('div', { class: 'mk-filter hidden' });
     this.keyBody = h('div', { class: 'mk-body scroll' });
-    key.appendChild(head); key.appendChild(tabs); key.appendChild(this.keyBody);
+    key.appendChild(head); key.appendChild(tabs); key.appendChild(this.keyBar); key.appendChild(this.keyBody);
     // a right-click over the key is a right-click on the map (the marker: set there, or taken away)
     key.addEventListener('contextmenu', (e) => e.preventDefault());
     key.addEventListener('mousedown', (e) => { if (e.button === 2) { e.preventDefault(); this._rightClick(e); } });
+    key.addEventListener('mouseleave', () => { this.keyHover = null; });
     this.key = key;
     this._fillKey();
     return key;
@@ -204,51 +226,233 @@ export class MapWindow {
     try { localStorage.setItem(KEY_STORE, JSON.stringify({ tab: this.keyTab, closed: this.key.classList.contains('closed') })); } catch (e) { /* private mode */ }
   }
 
-  // the key's entries for the tab chosen, each drawn by the map's own drawing (mapicons.js)
+  // the key's entries for the tab chosen, each drawn by the map's own drawing (mapicons.js). A switch (cat, val): a
+  // click shows only that kind on the map (more clicks add more), a double-click shows it alone, hovering it makes every
+  // such place glow; the number is how many are on your map ("2/5": two of your five shown by the filter). An entry for
+  // something that is somewhere (go) centres the map on it.
   _fillKey() {
     if (!this.keyBody) return;
     const b = clear(this.keyBody);
-    const row = (draw, label, wide, w = 30, hh = 24) => b.appendChild(h('div', { class: 'mk-row' + (wide ? ' wide' : '') }, keyCanvas(w, hh, draw), h('span', {}, label)));
+    this.keyRows = [];
+    const row = (draw, label, o = {}) => {
+      const { cat, val, go, wide, w = 30, hh = 24 } = o;
+      const num = h('span', { class: 'mk-n' });
+      const el = h('div', { class: 'mk-row' + (wide ? ' wide' : '') + (cat ? ' sw' : '') + (go ? ' go' : '') }, keyCanvas(w, hh, draw), h('span', { class: 'mk-l' }, label), num);
+      if (cat) {
+        el.dataset.cat = cat; el.dataset.val = String(val);
+        el.addEventListener('click', () => { if (!el.classList.contains('none')) this._toggle(cat, val); });
+        el.addEventListener('dblclick', () => { if (!el.classList.contains('none')) this._toggle(cat, val, true); });
+        el.addEventListener('mouseenter', () => { this.keyHover = { cat, val }; });
+        el.addEventListener('mouseleave', () => { this.keyHover = null; });
+      } else if (go) {
+        el.addEventListener('click', () => { const at = go(); if (at) { this.cx = at[0]; this.cz = at[1]; this.draw(); } });
+      } else num.remove();
+      this.keyRows.push({ el, num, cat, val, go });
+      b.appendChild(el);
+    };
     const sub = (t) => b.appendChild(h('div', { class: 'mk-sub' }, t));
     const note = (t) => b.appendChild(h('div', { class: 'mk-note' }, t));
     const ident = (v) => v;
+    const pp = () => this.game.player.pos;
     const tab = this.keyTab;
     if (tab === 'towns') {
-      for (const [k, label] of TOWN_KINDS) row((g) => drawTown(g, k, 15, 12, { k: 0.84 }), label);
+      for (const [k, label] of TOWN_KINDS) row((g) => drawTown(g, k, 15, 12, { k: 0.84 }), label, { cat: 'town', val: k });
       sub('Marks on a settlement');
-      row((g) => { drawTown(g, 'town', 15, 12, { k: 0.55 }); drawWaystone(g, 15, 12, 5.2); }, 'Visited: travel there', true);
-      row((g) => drawTown(g, 'city', 15, 12, { k: 0.66, state: 'hidden' }), "A hidden people's town", true);
-      row((g) => drawTown(g, 'village', 15, 12, { k: 0.88, state: 'ruined' }), 'Ruined (destroyed)');
-      row((g) => drawSelection(g, 15, 12, 9.5, 0), 'Chosen to travel to');
-      note("Each settlement's ring is the colour of its realm (Realms tab).");
+      row((g) => { drawTown(g, 'town', 15, 12, { k: 0.55 }); drawWaystone(g, 15, 12, 5.2); }, 'Visited: travel there', { cat: 'mark', val: 'visited', wide: true });
+      row((g) => drawTown(g, 'city', 15, 12, { k: 0.66, state: 'hidden' }), "A hidden people's town", { cat: 'mark', val: 'hidden', wide: true });
+      row((g) => drawTown(g, 'village', 15, 12, { k: 0.88, state: 'ruined' }), 'Ruined (destroyed)', { cat: 'mark', val: 'ruined' });
+      row((g) => drawSelection(g, 15, 12, 9.5, 0), 'Chosen to travel to', { go: () => this.sel && [this.sel.x, this.sel.z] });
+      note(this.creative ? "Creative mode: every settlement is on the map. Each one's ring is the colour of its realm (Realms tab)."
+        : "Only the settlements you have been to or seen are on your map. Each one's ring is the colour of its realm (Realms tab).");
     } else if (tab === 'places') {
       sub('Sites of the lost age');
-      for (const [k, label] of SITE_KINDS) row((g) => drawSite(g, k, 15, 12), label);
+      for (const [k, label] of SITE_KINDS) row((g) => drawSite(g, k, 15, 12), label, { cat: 'site', val: k });
       sub('You and your marks');
-      row((g) => { g.translate(15, 14); g.scale(0.72, 0.72); drawPlayer(g, 0, 0, 0); }, 'You (the way you face)', true);
-      row((g) => { g.translate(15, 22); g.scale(0.62, 0.62); drawMarkerPin(g, 0, 0, 0.5); }, 'Your marker (right-click)', true);
-      row((g) => { g.translate(15, 22); g.scale(0.78, 0.78); drawPin(g, 0, 0); }, 'A house or lot (its "Map")', true);
+      row((g) => { g.translate(15, 14); g.scale(0.72, 0.72); drawPlayer(g, 0, 0, 0); }, 'You (the way you face)', { go: () => [pp()[0], pp()[2]], wide: true });
+      row((g) => { g.translate(15, 22); g.scale(0.62, 0.62); drawMarkerPin(g, 0, 0, 0.5); }, 'Your marker (right-click)', { go: () => this.game.marker && [this.game.marker.x, this.game.marker.z], wide: true });
+      row((g) => { g.translate(15, 22); g.scale(0.78, 0.78); drawPin(g, 0, 0); }, 'A house or lot (its "Map")', { go: () => this.game.mapPin && [this.game.mapPin.x, this.game.mapPin.z], wide: true });
+      note(this.creative ? 'Creative mode: every site is on the map.' : 'A site is on your map once explorers have found it or you have come upon it.');
     } else if (tab === 'routes') {
       const seg = keySegment(64, 20);
-      for (const [mat, label] of ROAD_KINDS) row((g) => strokeRoads(g, [seg], mat, 1.7, ident, ident), label, true, 64, 20);
-      row((g) => drawRivers(g, [{ pts: seg, w: 4.5 }], 1, ident, ident), 'River', true, 64, 20);
-      row((g) => drawRoute(g, seg, ident, ident, true, 0), 'Your journey', true, 64, 20);
-      row((g) => drawRoute(g, seg, ident, ident, false, 0), 'No way there just now', true, 64, 20);
-      note('Roads show what they are made of; zoom in for the lines and the cobbles.');
+      for (const [mat, label] of ROAD_KINDS) row((g) => strokeRoads(g, [seg], mat, 1.7, ident, ident), label, { cat: 'line', val: mat, wide: true, w: 64, hh: 20 });
+      row((g) => drawRivers(g, [{ pts: seg, w: 4.5 }], 1, ident, ident), 'River', { cat: 'line', val: 'river', wide: true, w: 64, hh: 20 });
+      row((g) => drawRoute(g, seg, ident, ident, true, 0), 'Your journey', { wide: true, w: 64, hh: 20 });
+      row((g) => drawRoute(g, seg, ident, ident, false, 0), 'No way there just now', { wide: true, w: 64, hh: 20 });
+      note('Roads show what they are made of (zoom in for the lines and the cobbles); the length is all of it in the land.');
     } else if (tab === 'life') {
       sub('Near you');
-      for (const [k, label] of LIFE_KINDS) row((g) => drawDot(g, k, 15, 12), label);
+      for (const [k, label] of LIFE_KINDS) row((g) => drawDot(g, k, 15, 12), label, { cat: 'life', val: k });
       sub('Explorers away from home');
-      for (const [k, label] of EXP_KINDS) row((g) => drawExplorer(g, k, 'exploring', 15, 12, { pulse: 0.5 }), label);
+      for (const [k, label] of EXP_KINDS) row((g) => drawExplorer(g, k, 'exploring', 15, 12, { pulse: 0.5 }), label, { cat: 'exp', val: k });
       sub('What a party is doing');
-      for (const [st, , label] of EXP_STATES) row((g) => drawExplorer(g, 'expedition', st, 15, 12, { pulse: 0.5 }), label);
-      note('Hover a party to see who they are and where they are going.');
+      for (const [st, , label] of EXP_STATES) row((g) => drawExplorer(g, 'expedition', st, 15, 12, { pulse: 0.5 }), label, { cat: 'state', val: st });
+      note('Explorers are always on the map. Hover a party to see who they are and where they are going.');
     } else {
       const civs = ((this.game.mapInfo && this.game.mapInfo.civs) || []).slice().sort((a, c) => String(a.name).localeCompare(String(c.name)));
       if (!civs.length) note('No realm is known to you yet.');
-      for (const c of civs) row((g) => drawTown(g, 'town', 15, 12, { k: 0.8, ring: c.color, state: c.fallen ? 'ruined' : null }), c.name + (c.fallen ? ' (fallen)' : ''), true);
-      if (civs.length) note('A realm\'s towns wear its colour. Peoples no one has found are not shown.');
+      for (const c of civs) row((g) => drawTown(g, 'town', 15, 12, { k: 0.8, ring: c.color, state: c.fallen ? 'ruined' : null }), c.name + (c.fallen ? ' (fallen)' : ''), { cat: 'realm', val: c.id, wide: true });
+      if (civs.length) note("A realm's towns wear its colour; the number is how many of them are on your map. Peoples no one has found are not shown.");
     }
+    if (tab !== 'realms' || ((this.game.mapInfo && this.game.mapInfo.civs) || []).length) note('Click to show only that kind (more clicks add more) · double-click: that kind alone.');
+    this._keyState();
+  }
+
+  // the key brought up to date: each entry's count, whether the filter shows it (on), hides it (off) or there is none
+  // on your map (none); the filter's chips; the dot on a tab with a choice in it; the badge on the key's head
+  _keyState() {
+    if (!this.keyRows) return;
+    const cnt = this._counts(), f = this.filter;
+    for (const r of this.keyRows) {
+      if (r.cat) {
+        const [n, shown] = cnt[r.cat].get(r.val) || [0, 0];
+        const on = f[r.cat].has(r.val);
+        const line = r.cat === 'line';
+        const txt = line ? fmtLen(n) : shown > 0 && shown < n ? shown + '/' + n : String(n);
+        if (r.num.textContent !== txt) r.num.textContent = txt;
+        r.el.classList.toggle('on', on);
+        r.el.classList.toggle('none', !on && n <= 0);
+        r.el.classList.toggle('off', !on && n > 0 && shown <= 0);
+        r.el.title = n <= 0 && !on ? 'None on your map' + (this.creative ? '' : ' yet') : on ? 'Shown by the filter - click to drop it (double-click: only this)' : 'Click to show only this kind (more clicks add more) · double-click: this alone';
+      } else if (r.go) {
+        const there = !!r.go();
+        r.num.textContent = there ? '' : '—';
+        r.el.classList.toggle('none', !there);
+        r.el.title = there ? 'Click to centre the map on it' : 'Not on the map just now';
+      }
+    }
+    this._fillBar();
+  }
+
+  // the filter's chips (each takes its kind away again) and "Show all"
+  _fillBar() {
+    const f = this.filter, bar = this.keyBar;
+    if (!bar) return;
+    const chips = [];
+    for (const cat of Object.keys(FILTERS)) for (const v of f[cat]) chips.push([cat, v]);
+    const key = chips.map((c) => c.join(':')).join(',');
+    for (const t of this.keyTabs.children) t.classList.toggle('has', Object.keys(FILTERS).some((c) => FILTERS[c] === t.dataset.k && f[c].size > 0));
+    this.keyBadge.classList.toggle('hidden', !chips.length);
+    this.key.classList.toggle('filtered', chips.length > 0);
+    bar.classList.toggle('hidden', !chips.length);
+    if (key === this._barKey) return;
+    this._barKey = key;
+    clear(bar);
+    if (!chips.length) return;
+    bar.appendChild(h('span', { class: 'mk-fl' }, icon('eye'), 'Showing only'));
+    for (const [cat, v] of chips) {
+      const x = h('span', { class: 'mk-chip', title: 'Show the rest too' }, h('span', {}, this._filterLabel(cat, v)), icon('close'));
+      x.addEventListener('click', () => this._toggle(cat, v));
+      bar.appendChild(x);
+    }
+    const all = h('button', { class: 'btn small mk-all', title: 'Every kind of place on the map again' }, icon('reset'), 'Show all');
+    all.addEventListener('click', () => this._clearFilter());
+    bar.appendChild(all);
+  }
+
+  _filterLabel(cat, v) {
+    const find = (list, i = 1) => (list.find((x) => x[0] === v) || [])[i] || titleCase(String(v));
+    if (cat === 'town') return find(TOWN_KINDS);
+    if (cat === 'mark') return find(MARKS);
+    if (cat === 'site') return find(SITE_KINDS);
+    if (cat === 'line') return v === 'river' ? 'River' : find(ROAD_KINDS);
+    if (cat === 'life') return find(LIFE_KINDS);
+    if (cat === 'exp') return find(EXP_KINDS);
+    if (cat === 'state') return find(EXP_STATES, 2);
+    const c = ((this.game.mapInfo && this.game.mapInfo.civs) || []).find((x) => x.id === v);
+    return c ? c.name : 'A realm';
+  }
+
+  // ------------------------------------------------------------------ what is on your map, and what the key lets through
+  // the towns on your map: where you have been or what you have seen (and the hidden peoples' that anyone has found) -
+  // in creative mode every town there is, the hidden peoples' too
+  _mapTowns() {
+    const mi = this.game.mapInfo;
+    if (!mi) return [];
+    if (this.creative) return mi.towns.concat(this._hiddenTowns());
+    if (!this._travelKnown) return [];
+    return mi.towns.filter((t) => this.discovered.has(t.id) || this.visited.has(t.id));
+  }
+
+  // which kinds of thing the key is showing alone just now (markers: towns, sites, people and creatures, explorers; the
+  // roads and rivers are filtered on their own - choosing a kind of town leaves the land's roads drawn)
+  _eng() {
+    const f = this.filter;
+    const e = { towns: f.town.size + f.mark.size + f.realm.size > 0, sites: f.site.size > 0, life: f.life.size > 0, exps: f.exp.size + f.state.size > 0, lines: f.line.size > 0 };
+    e.markers = e.towns || e.sites || e.life || e.exps;
+    return e;
+  }
+
+  _marks(t) {
+    const m = [];
+    if (this.visited.has(t.id)) m.push('visited');
+    if (t.hidden) m.push('hidden');
+    if (t.destroyed) m.push('ruined');
+    return m;
+  }
+
+  // a town passes when nothing is chosen in the key, or towns are and it is of a kind, a mark and a realm chosen (each
+  // where any is chosen); other kinds of thing likewise
+  _passTown(t, e = this._eng()) {
+    if (!e.markers) return true;
+    if (!e.towns) return false;
+    const f = this.filter;
+    return (!f.town.size || f.town.has(t.type)) && (!f.mark.size || this._marks(t).some((m) => f.mark.has(m))) && (!f.realm.size || f.realm.has(t.civ));
+  }
+
+  _passSite(q, e = this._eng()) { return !e.markers || (e.sites && this.filter.site.has(q.site)); }
+  _passLife(kind, e = this._eng()) { return !e.markers || (e.life && this.filter.life.has(kind)); }
+  _passLine(kind, e = this._eng()) { return !e.lines || this.filter.line.has(kind); }
+  _passExp(d, e = this._eng()) {
+    if (!e.markers) return true;
+    if (!e.exps) return false;
+    const f = this.filter;
+    return (!f.exp.size || f.exp.has(d.kind)) && (!f.state.size || f.state.has(d.state));
+  }
+
+  // a click in the key: that kind shown (or not); solo - that kind alone
+  _toggle(cat, val, solo) {
+    const f = this.filter;
+    if (solo) { for (const k of Object.keys(f)) f[k].clear(); f[cat].add(val); } else if (f[cat].has(val)) f[cat].delete(val); else f[cat].add(val);
+    this._filterChanged();
+  }
+
+  _clearFilter() { for (const k of Object.keys(this.filter)) this.filter[k].clear(); this._filterChanged(); }
+
+  // (a place chosen that the filter hides stays chosen, its panel open - only the map and the key change)
+  _filterChanged() { this._keyState(); this.draw(); this._infoLine(); }
+
+  // how many of each kind are on your map and how many of them the filter lets through: cat -> Map(val -> [on map, shown])
+  // (roads and rivers: metres of them)
+  _counts() {
+    const e = this._eng();
+    const c = Object.fromEntries(Object.keys(FILTERS).map((k) => [k, new Map()]));
+    const add = (cat, val, pass, n = 1) => { const r = c[cat].get(val) || [0, 0]; r[0] += n; if (pass) r[1] += n; c[cat].set(val, r); };
+    for (const t of this._mapTowns()) {
+      const pass = this._passTown(t, e);
+      add('town', t.type, pass);
+      for (const m of this._marks(t)) add('mark', m, pass);
+      if (t.civ !== undefined && t.civ !== null) add('realm', t.civ, pass);
+    }
+    for (const q of this._sites()) add('site', q.site, this._passSite(q, e));
+    for (const x of this.exps.values()) { const pass = this._passExp(x.d, e); add('exp', x.d.kind, pass); add('state', x.d.state, pass); }
+    for (const ent of this.game.entities.map.values()) { const k = lifeKind(ent); if (k) add('life', k, this._passLife(k, e)); }
+    const ll = this._lineLens();
+    if (ll) {
+      for (const [mat, len] of ll.roads) add('line', mat, this._passLine(mat, e), len);
+      for (const len of ll.rivers) add('line', 'river', this._passLine('river', e), len);
+    }
+    return c;
+  }
+
+  // the lengths of the land's roads and rivers (measured once for each map the server sends)
+  _lineLens() {
+    const mi = this.game.mapInfo;
+    if (!mi) return null;
+    if (this._llFor !== mi) {
+      this._llFor = mi;
+      this._ll = { roads: (mi.roads || []).map((r) => [r.mat, lineLength(r.pts)]), rivers: (mi.rivers || []).map((r) => lineLength(r.pts)) };
+    }
+    return this._ll;
   }
 
   _buildZoom() {
@@ -284,6 +488,7 @@ export class MapWindow {
       const r = await apiGet('travel');
       if (this.disposed) return;
       this.visited = new Set(r.visited || []);
+      this.discovered = new Set(r.discovered || r.visited || []);
       this.here = r.here || null;
       this.places = r.places || [];
       if (r.creative !== undefined) this.creative = !!r.creative;
@@ -296,8 +501,10 @@ export class MapWindow {
       this._view0 = null;
       this._legend();
       if (this.sel) this._panel();
-      this.draw();
-    } catch (e) { /* the map works without it */ } finally { this._travelKnown = true; }
+    } catch (e) { /* the map works without it */ } finally {
+      this._travelKnown = true;
+      if (!this.disposed) { this.draw(); this._keyState(); this._infoLine(); }
+    }
   }
 
   async _poll() {
@@ -316,6 +523,7 @@ export class MapWindow {
       }
       for (const id of [...this.exps.keys()]) if (!seen.has(id)) this.exps.delete(id);
       this._infoLine();
+      this._keyState();                        // (the explorers' counts, and the people about you)
       // the journey shown in the panel follows the clock (setting off later can mean a night on the road)
       this._polls = (this._polls || 0) + 1;
       if (this._polls % 6 === 0 && this.sel && this.plan && this.plan.dur !== undefined) this._replan(this.sel);
@@ -389,11 +597,11 @@ export class MapWindow {
   }
 
   _townAt(sx, sy) {
-    const mi = this.game.mapInfo;
-    if (!mi) return null;
     const w = this.canvas.clientWidth, hh = this.canvas.clientHeight;
+    const e = this._eng();
     let best = null;
-    for (const t of [...mi.towns, ...this._hiddenTowns()]) {
+    for (const t of this._mapTowns()) {
+      if (!this._passTown(t, e)) continue;
       const x = w / 2 + (t.x - this.cx) * this.scale, y = hh / 2 + (t.z - this.cz) * this.scale;
       const d = Math.hypot(x - sx, y - sy);
       if (d < Math.max(t.r * this.scale, 14) && (!best || d < best[0])) best = [d, t];
@@ -406,8 +614,10 @@ export class MapWindow {
     const w = this.canvas.clientWidth, hh = this.canvas.clientHeight;
     const px = (x) => w / 2 + (x - this.cx) * this.scale, py = (z) => hh / 2 + (z - this.cz) * this.scale;
     const now = performance.now();
+    const eng = this._eng();
     let best = null;
     for (const e of this.exps.values()) {
+      if (!this._passExp(e.d, eng)) continue;
       const [x, z] = this._expPos(e, now);
       const d = Math.hypot(px(x) - sx, py(z) - sy);
       if (d < 11 && (!best || d < best[0])) best = [d, e];
@@ -416,6 +626,7 @@ export class MapWindow {
     const mk = this._markerPlace();
     if (mk && Math.hypot(px(mk.x) - sx, py(mk.z) - 11 - sy) < 13) return mk;          // (the star on its pin)
     for (const q of this._sites()) {
+      if (!this._passSite(q, eng)) continue;
       const d = Math.hypot(px(q.x) - sx, py(q.z) - sy);
       if (d < 11 && (!best || d < best[0])) best = [d, q];
     }
@@ -452,7 +663,9 @@ export class MapWindow {
     let best = null;
     const now = performance.now();
     const w = this.canvas.clientWidth, hh = this.canvas.clientHeight;
+    const eng = this._eng();
     for (const e of this.exps.values()) {
+      if (!this._passExp(e.d, eng)) continue;
       const [x, z] = this._expPos(e, now);
       const px = w / 2 + (x - this.cx) * this.scale, py = hh / 2 + (z - this.cz) * this.scale;
       const d = Math.hypot(px - sx, py - sy);
@@ -489,17 +702,26 @@ export class MapWindow {
   }
 
   _infoLine() {
-    const mi = this.game.mapInfo;
     const bits = [];
+    const towns = this._mapTowns(), e = this._eng();
     if (this.hover) {
       const [x, z] = this.hover;
       let best = null;
-      if (mi) for (const t of mi.towns) { const d = Math.hypot(t.x - x, t.z - z); if (d < Math.max(t.r, 12 / this.scale) && (!best || d < best[0])) best = [d, t]; }
+      for (const t of towns) {
+        if (!this._passTown(t, e)) continue;
+        const d = Math.hypot(t.x - x, t.z - z);
+        if (d < Math.max(t.r, 12 / this.scale) && (!best || d < best[0])) best = [d, t];
+      }
       bits.push(['target', `x ${Math.round(x)}  z ${Math.round(z)}` + (best ? `  —  ${best[1].name}: ${titleCase(best[1].type)}, ${titleCase(best[1].culture)}${best[1].destroyed ? ' (ruined)' : ''}, ${best[1].asleep != null ? `about ${best[1].asleep} people` : `population ${best[1].pop}`}${this.visited.has(best[1].id) ? ', visited' : ''}` : '')]);
     }
     const n = this.exps.size;
     bits.push(['compass', n ? `${n} part${n === 1 ? 'y' : 'ies'} of explorers away from home` : 'no explorers out just now']);
-    bits.push(['crest', `${this.visited.size} town${this.visited.size === 1 ? '' : 's'} visited`]);
+    const nv = towns.filter((t) => this.visited.has(t.id)).length;
+    bits.push(['crest', this.creative ? `${towns.length} towns, ${nv} visited` : `${towns.length} town${towns.length === 1 ? '' : 's'} on your map, ${nv} visited`]);
+    if (e.markers || e.lines) {
+      const sh = this.shown;
+      bits.push(['eye', sh ? `the key shows ${sh.towns + sh.sites + sh.exps} of ${sh.of} places` : 'the key is showing only some kinds']);
+    }
     const mk = this.game.marker, pp = this.game.player.pos;
     if (mk) bits.push(['marker', `your marker ${Math.round(Math.hypot(mk.x - pp[0], mk.z - pp[2])).toLocaleString()} m away`]);
     if (this.creative) bits.push(['creative', 'creative: every place is open to you']);
@@ -515,6 +737,7 @@ export class MapWindow {
   async select(t) {
     this.sel = t;
     this.plan = null;
+    this._keyState();                        // ("chosen to travel to" in the key: somewhere to centre on, or not)
     if (!t) { this.side.classList.add('hidden'); this.draw(); return; }
     this._panel();
     this.draw();
@@ -687,29 +910,42 @@ export class MapWindow {
     }
     g.imageSmoothingEnabled = true;
     drawGrid(g, w, hh, this.cx, this.cz, this.scale, size);
+    const eng = this._eng(), f = this.filter;
+    const shown = { towns: 0, sites: 0, exps: 0, of: 0 };
     if (mi) {
-      drawRivers(g, mi.rivers, this.scale, toX, toY);
-      drawRoads(g, mi.roads, this.scale, toX, toY);
+      drawRivers(g, eng.lines && !f.line.has('river') ? [] : mi.rivers, this.scale, toX, toY);
+      drawRoads(g, eng.lines ? mi.roads.filter((r) => f.line.has(r.mat)) : mi.roads, this.scale, toX, toY);
       // the journey to the chosen place
       const route = this.plan && this.plan.route;
       if (route && route.length > 1) drawRoute(g, route, toX, toY, this.plan.ok, 0);
       const civ = {};
       for (const cv of mi.civs || []) civ[cv.id] = cv;
       const k = zoomK(this.scale);
+      // the towns on your map (creative mode: every one, the hidden peoples' too) that the key's filter lets through
+      const all = this._mapTowns();
+      const towns = all.filter((t) => this._passTown(t, eng));
+      shown.towns = towns.length; shown.of += all.length;
       // the land each town holds: a soft disc in its realm's colour (once it is big enough to see)
-      for (const t of mi.towns) {
+      for (const t of towns) {
         const x = toX(t.x), y = toY(t.z), R = t.r * this.scale;
         if (R < 10 || x < -R || y < -R || x > w + R || y > hh + R) continue;
-        g.globalAlpha = 0.13; g.fillStyle = t.destroyed ? '#777' : (civ[t.civ] && civ[t.civ].color) || '#e0c07a';
+        g.globalAlpha = 0.13; g.fillStyle = t.destroyed ? '#777' : t.hidden ? '#56d6e8' : (civ[t.civ] && civ[t.civ].color) || '#e0c07a';
         g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.fill();
         g.globalAlpha = 0.45; g.strokeStyle = g.fillStyle; g.lineWidth = 1; g.setLineDash([5, 4]); g.stroke(); g.setLineDash([]);
         g.globalAlpha = 1;
       }
-      for (const t of mi.towns) {
+      for (const t of towns) {
         const x = toX(t.x), y = toY(t.z);
         if (x < -50 || y < -50 || x > w + 50 || y > hh + 50) continue;
-        const vis = this.visited.has(t.id);
         const R = townRadius(t.type) * k;
+        if (t.hidden) {
+          // creative mode: a hidden people's town nobody has found - teal, the name in italics
+          drawTown(g, t.type, x, y, { k, state: 'hidden' });
+          drawLabel(g, t.name, x, y - R - 8, { font: 'italic 12px Georgia, serif', color: '#a8eef7' });
+          drawLabel(g, 'hidden', x, y + R + 15, { font: '10px Consolas, monospace', color: '#7fd8e4' });
+          continue;
+        }
+        const vis = this.visited.has(t.id);
         if (vis) drawWaystone(g, x, y, R);
         drawTown(g, t.type, x, y, { k, ring: (civ[t.civ] && civ[t.civ].color) || '#e0c07a', state: t.destroyed ? 'ruined' : null });
         if (this.scale > 0.22 || ['city', 'metropolis'].includes(t.type) || vis) {
@@ -717,17 +953,12 @@ export class MapWindow {
         }
         if (t.id === this.here) drawLabel(g, 'you are here', x, y + R + 15, { font: 'bold 10px Consolas, monospace', color: '#d2ffb4' });
       }
-      // creative mode: the hidden peoples' towns too, that no map shows - teal, the name in italics
-      for (const t of this._hiddenTowns()) {
-        const x = toX(t.x), y = toY(t.z);
-        if (x < -50 || y < -50 || x > w + 50 || y > hh + 50) continue;
-        const R = townRadius(t.type) * k;
-        drawTown(g, t.type, x, y, { k, state: 'hidden' });
-        drawLabel(g, t.name, x, y - R - 8, { font: 'italic 12px Georgia, serif', color: '#a8eef7' });
-        drawLabel(g, 'hidden', x, y + R + 15, { font: '10px Consolas, monospace', color: '#7fd8e4' });
-      }
-      // the sites of the lost age that have been found - every one of them in creative mode - as brass plaques
-      for (const q of this._sites()) {
+      // the sites of the lost age on your map - every one of them in creative mode - as brass plaques
+      const sites = this._sites();
+      shown.of += sites.length;
+      for (const q of sites) {
+        if (!this._passSite(q, eng)) continue;
+        shown.sites++;
         const x = toX(q.x), y = toY(q.z);
         if (x < -30 || y < -30 || x > w + 30 || y > hh + 30) continue;
         const on = !!(this.sel && this.sel.id === q.id);
@@ -735,13 +966,14 @@ export class MapWindow {
         if (this.scale > 0.3 || on) drawLabel(g, q.name, x, y - 15, { font: 'italic 11px Georgia, serif', color: on ? '#fff2d6' : '#e8d3a2' });
       }
     }
+    for (const x of this.exps.values()) { shown.of++; if (this._passExp(x.d, eng)) shown.exps++; }
+    this.shown = shown;
     // a house or a lot shown from its window ("Map"), and the people and animals near you, and you
     const pin = this.game.mapPin;
     if (pin) { drawPin(g, toX(pin.x), toY(pin.z)); if (pin.label) drawLabel(g, pin.label, toX(pin.x), toY(pin.z) - 24, { font: 'bold 11px Georgia, serif', color: '#ffd0c8' }); }
     for (const e of this.game.entities.map.values()) {
-      if (!e.pos || !e.last) continue;
-      const kind = e.last.type === 'npc' ? (e.last.party ? 'party' : 'npc') : e.last.type === 'creature' ? (e.last.hostile ? 'hostile' : 'animal') : null;
-      if (kind) drawDot(g, kind, toX(e.pos[0]), toY(e.pos[2]));
+      const kind = lifeKind(e);
+      if (kind && this._passLife(kind, eng)) drawDot(g, kind, toX(e.pos[0]), toY(e.pos[2]));
     }
     const p = this.game.player;
     drawPlayer(g, toX(p.pos[0]), toY(p.pos[2]), p.yaw, ((this.game.settings.controls.fov || 90) * Math.PI) / 180);
@@ -762,6 +994,37 @@ export class MapWindow {
     if (this.scale > 0.15 || (this.sel && this.sel.kind === 'marker')) drawLabel(g, 'Marker', x, y - 27, { font: '11px Georgia, serif', color: '#ffe2a8' });
   }
 
+  // the key's preview: the places (or roads, or rivers) of the kind under the mouse glow on the map
+  _drawKeyHover(g, toX, toY, now) {
+    const { cat, val } = this.keyHover;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    const w = this.canvas.clientWidth, hh = this.canvas.clientHeight;
+    const at = (x, z, r) => { const px = toX(x), py = toY(z); if (px > -40 && py > -40 && px < w + 40 && py < hh + 40) drawHalo(g, px, py, r, pulse); };
+    const mi = this.game.mapInfo;
+    if (cat === 'line') {
+      if (!mi) return;
+      const lines = val === 'river' ? (mi.rivers || []).map((r) => r.pts) : (mi.roads || []).filter((r) => r.mat === val).map((r) => r.pts);
+      drawLineGlow(g, lines, toX, toY, Math.min(12, Math.max(3, (val === 'river' ? 4 : 2.5) * this.scale)), pulse);
+      return;
+    }
+    if (cat === 'town' || cat === 'mark' || cat === 'realm') {
+      const k = zoomK(this.scale);
+      for (const t of this._mapTowns()) {
+        if (cat === 'town' ? t.type === val : cat === 'mark' ? this._marks(t).includes(val) : t.civ === val) at(t.x, t.z, townRadius(t.type) * k);
+      }
+    } else if (cat === 'site') {
+      for (const q of this._sites()) if (q.site === val) at(q.x, q.z, 11);
+    } else if (cat === 'exp' || cat === 'state') {
+      for (const e of this.exps.values()) {
+        if ((cat === 'exp' ? e.d.kind : e.d.state) !== val) continue;
+        const [x, z] = this._expPos(e, now);
+        at(x, z, 9);
+      }
+    } else if (cat === 'life') {
+      for (const e of this.game.entities.map.values()) if (lifeKind(e) === val) at(e.pos[0], e.pos[2], 4);
+    }
+  }
+
   // the live layer, every frame: the ring round what is chosen, your marker, explorers away from home
   drawFx() {
     const c = this.fx, base = this.canvas;
@@ -775,9 +1038,12 @@ export class MapWindow {
     if (!!this.game.creative !== this._gameCreative) {     // (F4 with the map open: everything comes - or goes)
       this._gameCreative = this.creative = !!this.game.creative;
       this._legend();
+      this._fillKey();
       this._travelReady = this._refreshTravel();
       if (this.sel) this.select(this.sel);
     }
+    // the key's entry under the mouse: every place of that kind on your map glows (shown by the filter or not)
+    if (this.keyHover) this._drawKeyHover(g, toX, toY, now);
     // the place chosen for the travel panel: a turning ring
     const s = this.sel;
     if (s && s.kind !== 'exp') {
@@ -788,6 +1054,7 @@ export class MapWindow {
     this._drawMarker(g, toX, toY, now);
     if (!this.exps.size) return;
     const pulse = 0.5 + 0.5 * Math.sin(now / 300);
+    const eng = this._eng();
     // the party chosen for the travel panel
     const se = s && s.kind === 'exp' ? this.exps.get(s.d.id) : null;
     if (se) {
@@ -804,6 +1071,7 @@ export class MapWindow {
     }
     for (const e of this.exps.values()) {
       const d = e.d;
+      if (!this._passExp(d, eng)) continue;
       const [x, z] = this._expPos(e, now);
       const px = toX(x), py = toY(z);
       if (px < -30 || py < -30 || px > w + 30 || py > hh + 30) continue;

@@ -2,9 +2,11 @@
 //
 // Bottom left, the vitals cluster: a round brass dial whose three rings are your health, blood and stamina (the number
 // in its heart is your health), the mode buttons on its rim (Live, Overseer = the F6 view, Creative = F4: lit for the
-// one you are in, and clickable whenever the mouse is free), your purse under it; beside it the tray - your portrait,
-// a wellbeing meter and your six needs, each with an icon, a bar coloured from red to green and arrows when it is rising
-// or falling - and above the tray the conditions you are in (pain, bleeding, drink, out of breath, a drawn weapon...).
+// one you are in, and clickable whenever the mouse is free), your purse under it; beside it the tray - no box of its own,
+// each part an instrument: your portrait in a brass cameo glowing with your mood, the wellbeing gauge (a mood word and
+// how well it is going on the whole) and six gauges for your needs - a brass medallion with the need's icon, a nameplate
+// with its name and value in clear figures, a glass tube filling red to green, arrows while it rises or falls - and
+// above the tray the conditions you are in (pain, bleeding, drink, out of breath, a drawn weapon...).
 // In creative mode the tray folds away into the dial, the rings draw back and the dial turns its bloom face to you.
 // Top: the compass with your heading, the day wheel and the date on its left, the weather on its right. Top right:
 // where you are and what people call you, then the notices. Bottom: subtitles, the held item, the hotbar.
@@ -29,18 +31,25 @@ const TREND_S = 6;                                // the needs' arrows: their sl
 const COMPASS_W = 320, DEG_PX = 2;                // the compass strip: 2 px a degree (beacon.js places the marker likewise)
 const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
-// red (0) - amber - green (1)
-function goodColour(v) {
+// red (0) - amber - green (1): the colour itself, and a glass tube's fill of it (lit from above)
+function goodRgb(v) {
   const stops = [[0, [232, 72, 60]], [0.45, [240, 178, 74]], [1, [127, 214, 106]]];
   v = clamp(v);
   let i = 0;
   while (i < stops.length - 2 && v > stops[i + 1][0]) i++;
   const [a0, c0] = stops[i], [a1, c1] = stops[i + 1];
   const t = (v - a0) / (a1 - a0);
-  const c = c0.map((x, k) => Math.round(x + (c1[k] - x) * t));
-  const hi = c.map((x) => Math.min(255, Math.round(x + (255 - x) * 0.35)));
-  return `linear-gradient(180deg, rgb(${hi}), rgb(${c}))`;
+  return c0.map((x, k) => Math.round(x + (c1[k] - x) * t));
 }
+function goodColour(v) {
+  const c = goodRgb(v);
+  const hi = c.map((x) => Math.min(255, Math.round(x + (255 - x) * 0.45)));
+  const lo = c.map((x) => Math.round(x * 0.72));
+  return `linear-gradient(180deg, rgb(${hi}) 0%, rgb(${c}) 45%, rgb(${lo}) 100%)`;
+}
+// how it is going on the whole, in a word (the wellbeing gauge)
+const MOODS = [[0.85, 'Thriving'], [0.68, 'Content'], [0.5, 'Getting by'], [0.32, 'Uneasy'], [0.16, 'Struggling'], [-1, 'Miserable']];
+const moodWord = (v) => MOODS.find(([t]) => v >= t)[1];
 
 // an arc of the dial's rings: from angle a0 to a1 (degrees, clockwise, 0 = east) about (100, 100)
 function arc(r, a0 = 135, a1 = 405) {
@@ -252,38 +261,50 @@ export class UI {
     this.modeKeys();
     this.modeBtns.live.classList.add('on');
     this.walletEl = h('div', { class: 'wallet' }, icon('coin'), this.walletAmt = h('span', { class: 'amt' }, fmtMoney(0)));
-    // the tray: your portrait, a wellbeing meter, your needs
+    // the tray: your portrait in its cameo, the wellbeing gauge, a gauge for each need - each its own instrument, a
+    // medallion and a nameplate (no box round them all)
     this.portraitCv = h('canvas', { width: 140, height: 160 });
     this.portraitName = h('div', { class: 'pname' }, '');
-    this.wellFill = h('div');
+    const gauge = (cls, ic, label, extra) => {
+      const fill = h('div', { class: 'fill' }), num = h('span', { class: 'val' }), tr = h('span', { class: 'tr' });
+      const el = h('div', { class: cls }, h('div', { class: 'medal' }, icon(ic)),
+        h('div', { class: 'plate' }, h('div', { class: 'top' }, h('span', { class: 'lab' }, label), extra || null, tr, num), h('div', { class: 'tube' }, fill)));
+      return { el, fill, num, tr };
+    };
+    this.wellWord = h('span', { class: 'word' }, '');
+    const wb = gauge('wb', 'wellbeing', 'Wellbeing', this.wellWord);
+    wb.el.style.setProperty('--i', '0');
+    wb.el.title = 'Wellbeing: every need, your health, your blood, pain and sickness, weighed together';
+    this.wellEl = wb.el; this.wellFill = wb.fill; this.wellNum = wb.num;
     this.needEls = {};
-    const needs = h('div', { class: 'needs' });
+    const gauges = h('div', { class: 'gauges' }, wb.el);
     NEEDS.forEach(([k, label, ic], i) => {
-      const fill = h('div'), num = h('span'), tr = h('div', { class: 'tr' });
-      const row = h('div', { class: 'need' }, icon(ic), h('div', { class: 'nl' }, label), h('div', { class: 'nb' }, fill, num), tr);
-      row.style.setProperty('--i', String(i));
-      this.needEls[k] = { row, fill, num, tr };
-      needs.appendChild(row);
+      const n = gauge('need', ic, label);
+      n.el.dataset.k = k;
+      n.el.style.setProperty('--i', String(i + 1));
+      this.needEls[k] = { row: n.el, fill: n.fill, num: n.num, tr: n.tr };
+      gauges.appendChild(n.el);
     });
     this.tray = h('div', { class: 'tray' },
       h('div', { class: 'portrait' }, h('div', { class: 'pframe' }, this.portraitCv), this.portraitName),
-      h('div', { class: 'wellbeing' }, icon('wellbeing'), this.wellFill),
-      needs);
+      gauges);
     this.conds = h('div', { class: 'conds' });
     for (const el of [this.tray, this.conds, this.dial, ...Object.values(this.modeBtns), this.walletEl]) this.meters.appendChild(el);
   }
 
-  // sizes: the whole HUD scales with the window (and on a narrow one the needs lose their words), so the cluster on the
-  // left and the hotbar in the middle never meet
+  // sizes: the whole HUD scales with the window (and on a narrow one the tray leaves your portrait out, so the needs
+  // keep their names and figures as large as can be), so the cluster on the left and the hotbar in the middle never meet
   layout() {
     if (!this.hud) return;
     const vw = window.innerWidth, vh = window.innerHeight;
-    const fit = (w) => Math.min(1.12, (vw / 2 - 28) / (w + 300), vh / 860);
-    let s = fit(640), compact = false;
-    if (s < 0.86) { s = fit(530); compact = true; }
+    const fit = (w) => Math.min(1.12, (vw / 2 - 28) / (w + 300), vh / 880);
+    let s = fit(620), compact = false;
+    if (s < 0.8) { s = fit(532); compact = true; }
     s = Math.max(0.6, s);
     this.hud.style.setProperty('--hs', s.toFixed(3));
+    const was = this.hud.classList.contains('compact');
     this.hud.classList.toggle('compact', compact);
+    if (was && !compact && this._portraitDue) this.updatePortrait(true);     // (room for your portrait again)
     this._cHalf = 0;                                   // (the compass's window, measured again on the next frame)
   }
 
@@ -603,17 +624,22 @@ export class UI {
     this.hpSub.classList.toggle('alarm', blood < 0.8 || (u.stamina ?? 1) < 0.25);
   }
 
-  // the tray: six needs with their trend, and the wellbeing meter over them all
+  // the tray: six needs with their trend, and the wellbeing gauge over them all
   _needs(u) {
     const now = performance.now() / 1000;
-    for (const [k, , , val] of NEEDS) {
+    for (const [k, label, , val] of NEEDS) {
       const el = this.needEls[k];
       const v = clamp(val(u));
-      el.fill.style.width = (v * 100).toFixed(1) + '%';
-      const col = goodColour(v);
-      if (el.col !== col) { el.col = col; el.fill.style.background = col; }
-      const txt = k === 'temp' ? (u.temp ?? 37).toFixed(1) + '°' : String(Math.round(v * 100));
-      if (el.num.textContent !== txt) el.num.textContent = txt;
+      this._gauge(el, v);
+      // the figure beside the name: a percentage - and the warmth in degrees (37 is as it should be)
+      const temp = k === 'temp';
+      const txt = temp ? (u.temp ?? 37).toFixed(1) : String(Math.round(v * 100));
+      if (el.txt !== txt) {
+        el.txt = txt;
+        clear(el.num).appendChild(document.createTextNode(txt));
+        el.num.appendChild(h('small', {}, temp ? '°' : '%'));
+        el.row.title = label + ': ' + txt + (temp ? ' °C (37 is as it should be)' : '%');
+      }
       el.row.classList.toggle('alert', v < 0.2);
       // how fast it is moving: the slope over the last few seconds (the server rounds to a thousandth, so a single
       // step is no trend; a jump - a respawn, a change of mode - starts the reckoning afresh)
@@ -634,8 +660,24 @@ export class UI {
     let sw = 0, sv = 0;
     for (const [v, w] of parts) { sv += clamp(v) * w; sw += w; }
     const wb = sw ? sv / sw : 1;
-    this.wellFill.style.height = (wb * 100).toFixed(1) + '%';
-    this.wellFill.style.background = goodColour(wb).replace('180deg', '0deg');
+    this._gauge(this._wbGauge || (this._wbGauge = { fill: this.wellFill, row: this.wellEl }), wb);
+    const pct = String(Math.round(wb * 100)), word = moodWord(wb);
+    if (this.wellNum.dataset.v !== pct) { this.wellNum.dataset.v = pct; clear(this.wellNum).appendChild(document.createTextNode(pct)); this.wellNum.appendChild(h('small', {}, '%')); }
+    if (this.wellWord.textContent !== word) this.wellWord.textContent = word;
+    // the mood's colour: the word, and the glow round your portrait
+    const c = goodRgb(wb).join(',');
+    if (this._moodC !== c) { this._moodC = c; this.tray.style.setProperty('--mood', `rgb(${c})`); this.tray.style.setProperty('--mood-glow', `rgba(${c},.42)`); }
+  }
+
+  // a gauge's tube: filled to v, coloured red to green, glowing its own colour
+  _gauge(el, v) {
+    el.fill.style.width = (v * 100).toFixed(1) + '%';
+    const col = goodColour(v);
+    if (el.col !== col) {
+      el.col = col;
+      el.fill.style.background = col;
+      el.fill.style.setProperty('--glow', `rgba(${goodRgb(v).join(',')},.55)`);
+    }
   }
 
   // what you are going through just now, as chips over the tray: [key, icon, words, colour, urgent]
@@ -763,11 +805,15 @@ export class UI {
     try { app = Object.assign({}, g.playerApp(), { outfit: (g.inv && g.inv.outfit) || {} }); } catch (e) { return; }
     const key = JSON.stringify([app.sex, app.skin, app.hair, app.hairstyle, app.eye, app.form, app.fat, app.outfit]);
     if (!force && key === this._portraitKey) return;
-    if (!this.portraitCv.isConnected || !this.portraitCv.clientWidth) {        // (not on screen yet: in a moment)
+    if (!this.portraitCv.isConnected || !this.portraitCv.clientWidth) {
+      // not on screen: a narrow window's tray leaves it out (it is drawn when there is room again: layout), or the HUD is
+      // not shown yet (in a moment)
+      this._portraitDue = true;
       clearTimeout(this._portraitWait);
-      this._portraitWait = setTimeout(() => this.updatePortrait(force), 600);
+      if (!this.hud || !this.hud.classList.contains('compact')) this._portraitWait = setTimeout(() => this.updatePortrait(force), 600);
       return;
     }
+    this._portraitDue = false;
     this._portraitKey = key;
     if (this._portrait) { try { this._portrait.dispose(); } catch (e) { /* gone */ } }
     try {

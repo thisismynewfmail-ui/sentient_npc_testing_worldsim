@@ -268,6 +268,8 @@ export class Game extends Emitter {
     on('lightning', (m) => { if (!(this.travel && this.travel.active)) this.env.lightning(m); });
     // fast travel: the screen while on the road (travel.js); a hidden town found joins the map
     on('travel', (m) => this.travel.onMessage(m));
+    // a town come into sight, a site come upon: on your map now (the map, if it is open, asks what is on it)
+    on('map_found', () => { const w = this.ui.find('map'); if (w && w.obj) w.obj.refresh(); });
     on('map_dirty', async () => {
       try { this.mapInfo = await apiGet('worldmap.json'); const w = this.ui.find('map'); if (w && w.obj) w.obj.refresh(); } catch (e) { /* later */ }
     });

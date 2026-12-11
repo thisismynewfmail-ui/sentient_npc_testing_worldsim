@@ -1,6 +1,8 @@
 """Creative mode's fast travel anywhere on the map, the map's view and marker, and creative flight (headless,
 generation-2 world):
 
+  * your map (survival): the towns you have been to; one you come within sight of goes on it (announced, not visited -
+    once), a site of the lost age you come upon too; what you have found is saved with you;
   * destinations: an unvisited town, a hidden town, a site of the lost age, a party of explorers far away and the map
     marker are refused in survival and open in creative mode, where the map lists every site and the hidden town; the
     physical refusals stay in creative (seated, already there, a marker out on open water - and a marker on the water
@@ -248,6 +250,46 @@ def main():
             code, tr, _ = s.http_get("travel", {})
             check(any(q["id"] == "site:" + site["id"] for q in tr["places"]), "survival: a site explorers have found is on the map")
             g0["known"].pop("site:" + site["id"], None)
+
+        # ------------------------------------------------------------------ 1b. your map: what you have found yourself
+        s.travel.look_about()
+        code, tr, _ = s.http_get("travel", {})
+        disc = set(tr.get("discovered") or [])
+        far = next((t for t in known if t["id"] not in disc), None)
+        check(home["id"] in disc and set(tr["visited"]) <= disc and far is not None,
+              "survival: your map has the towns you have been to (%s) - not every town (%d of %d known)" % (home["name"], len(disc), len(known) + 1))
+        pos0 = list(p.pos)
+        if far is not None:
+            # within sight of a town you have never been near - outside it: on your map, announced; not visited
+            ang = math.atan2(pos0[2] - far["z"], pos0[0] - far["x"])
+            dd = far["r"] + T.SIGHT_TOWN * 0.5
+            p.pos = [far["x"] + math.cos(ang) * dd, pos0[1], far["z"] + math.sin(ang) * dd]
+            i0 = len(ws.out)
+            new = s.travel.look_about()
+            code, tr, _ = s.http_get("travel", {})
+            said = [m.get("text") for m in after(ws, i0, "notify") if m.get("kind") == "discovery" and far["name"] in (m.get("text") or "")]
+            check(far in new and far["id"] in tr["discovered"] and far["id"] not in tr["visited"] and said and after(ws, i0, "map_found"),
+                  "survival: come within sight of %s (%d blocks from its edge) and it is on your map, announced (%r) - not visited"
+                  % (far["name"], dd - far["r"], said[:1]))
+            i0 = len(ws.out)
+            check(far not in s.travel.look_about() and not after(ws, i0, "notify"), "... once")
+        if site:
+            # a site of the lost age you come upon yourself (nobody has found it): on your map, announced
+            key = "site:" + site["id"]
+            p.pos = [site["x"] + T.SIGHT_SITE * 0.5, pos0[1], site["z"]]
+            i0 = len(ws.out)
+            s.travel.look_about()
+            code, tr, _ = s.http_get("travel", {})
+            check(key in (p.found_sites or []) and any(q["id"] == key for q in tr["places"])
+                  and any(m.get("kind") == "discovery" for m in after(ws, i0, "notify")),
+                  "survival: a site of the lost age you come upon yourself is on your map (%s), announced" % T.site_name(site))
+        p.pos = pos0
+        back = Player.from_json(p.to_json())
+        check(set(back.discovered or []) == set(p.discovered or []) and set(back.found_sites or []) == set(p.found_sites or []) and back.discovered,
+              "... what you have found is saved with you (%d towns, %d sites)" % (len(p.discovered or []), len(p.found_sites or [])))
+        old = Player.from_json({"id": "player", "name": "Old", "pos": [1, 70, 1], "visited": [home["id"]]})
+        check(old.discovered is None and old.found_sites is None and old.visited == [home["id"]],
+              "... a save from before has only its visited towns (the first look about fills the rest in, quietly)")
 
         # ------------------------------------------------------------------ 2. creative: everything is open
         s._handle(conn, {"t": "creative", "on": True})

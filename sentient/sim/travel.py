@@ -55,6 +55,13 @@ ground or a road, open to the sky or the trees, never on a roof, a tree, in wate
 or the party of explorers - who are brought into the world where they are by the hour of arrival, their camp with them
 if they are camping (Explorers.materialize), and go on with their journey.
 
+What is on your map (outside creative mode): the towns you have been inside (visited) and those you have come within
+sight of (SIGHT_TOWN beyond their edge; player.json "discovered"), the hidden peoples' towns once anyone has found them,
+the sites of the lost age once explorers have found them or you have come upon one yourself (within SIGHT_SITE; player.json
+"found_sites") - and every party of explorers away from home.  discovered() is the towns; a town or site found for the
+first time is announced ("discovery") and the map, if it is open, is told ("map_found").  A save from before has only
+its visited towns to start with (and what is in sight of you, quietly).
+
 The map's view (zoom and centre) and the map marker (a right-click on the map) are kept with the player (player.json
 "map_view", "marker"): {"t": "map_view", "cx", "cz", "scale"}, {"t": "map_marker", "x", "z"} / {"t": "map_marker",
 "clear": true}; both come back on joining ("map_state").
@@ -113,6 +120,8 @@ COVERED = 5.0                  # (arrival) something built overhead (eaves, an a
 WALK_CHECKS = 8                # (arrival) best candidates checked for a way out on foot
 TRANSIT_OK = ("join", "close", "party_view", "travel", "ping", "map_view", "map_marker")
 NEAR = {"site": 32.0, "exp": 40.0, "marker": 10.0}   # (creative) this close to a place already: you are there
+SIGHT_TOWN = 80.0              # blocks beyond a town's edge from which you see it: it goes on your map (visited or not)
+SIGHT_SITE = 48.0              # blocks from a site of the lost age at which you have come upon it: on your map too
 WILD_R = 30                    # (arrival out in the open) the farthest from the spot a place to stand is looked for
 SHORE_R = 96                   # (the map marker out on the water) the nearest land within this many blocks will do
 KIND_WORD = {"expedition": "expedition", "outing": "outing", "work": "work party"}
@@ -210,6 +219,17 @@ def fmt_duration(s):
 def site_name(q):
     """A site of the lost age by the name the chronicle gives it ('the Circle of Vaeloreth'), or by what it is."""
     return q.get("name") or "an old %s" % str(q.get("kind") or "site").replace("_", " ")
+
+
+TOWN_WORD = {"hamlet": "a hamlet", "village": "a village", "town": "a town", "city": "a city", "metropolis": "a great city",
+             "fortress": "a fortress", "monastery": "a monastery", "mining": "a mining town", "fishing": "a fishing town",
+             "farm": "a farm town", "industrial": "an industrial town", "camp": "a camp"}
+
+
+def _a_town(t):
+    """What a settlement is, in a few words: 'a fishing town', 'the ruins of a village'."""
+    w = TOWN_WORD.get(t.get("type"), "a town")
+    return "the ruins of " + w if t.get("destroyed") else w
 
 
 class Traveller:
@@ -364,6 +384,62 @@ class Travel:
         t = self.s.townreg.town_at(p.pos[0], p.pos[2])
         if t is not None and t["id"] not in p.visited:
             self.mark_visited(t)
+        self.look_about()
+
+    # ================================================================== what is on your map
+    def discovered(self):
+        """The ids of the towns on the player's map: those they have been inside or come within sight of, and the hidden
+        peoples' towns once anyone has found them (they are in the news, and on every map)."""
+        s = self.s
+        p = s.player
+        out = set(self.visited())
+        if p.discovered is not None:
+            out.update(p.discovered)
+        for t in s.towns:
+            if t.get("hidden") and s.town_known(t):
+                out.add(t["id"])
+        return out
+
+    def found_sites(self):
+        """The sites of the lost age on the player's map: "site:<id>" - found by explorers (and told of), or come upon by the
+        player."""
+        p = self.s.player
+        return self._known_sites() | set(p.found_sites or [])
+
+    def look_about(self):
+        """The towns in sight and the sites close by go on the player's map (once each, announced).  A save from before has
+        only its visited towns: the first look about after it is made quietly."""
+        s = self.s
+        p = s.player
+        quiet = p.discovered is None or p.found_sites is None
+        if p.discovered is None:
+            p.discovered = list(self.visited())
+        if p.found_sites is None:
+            p.found_sites = []
+        x, z = p.pos[0], p.pos[2]
+        seen = set(p.discovered) | set(p.visited or [])
+        new = []
+        for t in s.towns:
+            if t["id"] in seen or not s.town_known(t):
+                continue
+            if math.hypot(t["x"] - x, t["z"] - z) < t["r"] + SIGHT_TOWN:
+                p.discovered.append(t["id"])
+                new.append(t)
+                # (a hidden town you find is in the news already: Session.discover_town)
+                if not quiet and not t.get("hidden"):
+                    s.notify("discovery", "You can see %s from here, %s: it is on your map now." % (t["name"], _a_town(t)))
+        have = set(p.found_sites) | self._known_sites()
+        for q in getattr(s.wm, "pois", None) or []:
+            k = "site:" + str(q.get("id"))
+            if k in have or math.hypot(q["x"] - x, q["z"] - z) >= SIGHT_SITE:
+                continue
+            p.found_sites.append(k)
+            new.append(q)
+            if not quiet:
+                s.notify("discovery", "You have come upon %s, a site of the lost age: it is on your map now." % site_name(q))
+        if new:
+            s.app.broadcast({"t": "map_found"})
+        return new
 
     def save(self):
         pass                                   # (the visited set is saved with the player; a journey is finished before any save)
@@ -491,7 +567,7 @@ class Travel:
         them in creative mode) and, in creative mode, the hidden peoples' towns nobody has found yet."""
         s = self.s
         cr = self.creative()
-        known = self._known_sites()
+        known = self.found_sites()
         out = []
         for q in getattr(s.wm, "pois", None) or []:
             k = "site:" + str(q.get("id"))
@@ -1972,7 +2048,8 @@ class Travel:
             s = self.s
             p = s.player
             here = s.townreg.town_at(p.pos[0], p.pos[2])
-            return 200, {"visited": sorted(self.visited()), "here": here["id"] if here else None, "busy": self.job is not None,
+            return 200, {"visited": sorted(self.visited()), "discovered": sorted(self.discovered()), "here": here["id"] if here else None,
+                         "busy": self.job is not None,
                          "to": self.job["to"] if self.job else None, "creative": self.creative(), "places": self.places(),
                          "marker": p.marker, "view": p.map_view}, "json"
         if path == "travel/plan":
