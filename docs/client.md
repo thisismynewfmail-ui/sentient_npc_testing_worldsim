@@ -12,12 +12,91 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `sight.js` | lines of sight through the blocks (what hides a face, what does not), for name tags and speech bubbles |
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
-| `panels.js`, `ui.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, admin view (F6), diagnostics (F7) and Full NPC Debug (F10) |
-| `map.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker) and the screen while on the road |
+| `ui.js` | the HUD (the vitals dial and its mode buttons, the needs tray, conditions, compass, day wheel and weather, status, notices, hotbar, canister), the window manager, item slots, tooltips |
+| `icons.js` | every interface icon (about two hundred: 24 x 24 vector pictures served as CSS classes `ri ri-<name>`), and which icon goes with a notice kind, a weather, a season |
+| `panels.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, the overseer's view (F6) and its camera flight, diagnostics (F7) and Full NPC Debug (F10) |
+| `map.js`, `mapicons.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker, the map key), its pictures (settlement medallions, site plaques, roads by material, rivers...), and the screen while on the road |
 | `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
-| `beacon.js` | the map marker in the world: a beacon over the spot, and its diamond on the compass strip |
+| `beacon.js` | the map marker in the world: a beacon over the spot, and its compass-star on the compass strip |
 | `display.js`, `display_pose.js`, `displaymenu.js` | the NPC Display Stand: the field, its cuffs and light; the pose maths shared with the server; the settings panel |
 | `mature.js` | the 18+ notice on the start menu |
+| `dialog.js` | questions and messages in the game's own style (`uiConfirm`, `uiAlert`), in place of the browser's `confirm()` and `alert()` |
+
+## The interface (`ui.js`, `icons.js`, `style.css`)
+
+Rust & Bloom's interface is rounded panels of dark enamel bound in brass, round instruments, glossy pill buttons and an
+icon for everything, in the game's own materials: brass, copper and rust, verdigris, living green and petal pink, ember
+readouts. The colours, frames and controls are CSS variables and classes in `web/css/style.css` (`--frame`, `--panel-bg`,
+`.panel`, `.btn`, `.tab`...); `util.js` `panel(title, {icon})` makes a window with its title band, icon, bolts and round
+close button.
+
+**Icons** (`icons.js`). Every icon is a 24 x 24 SVG built from a few drawing words (a shape with the ink outline, a flat
+fill, an outlined line, a bubble...) and gradients by material (`GRAD`: brass, copper, rust, verdigris, bloom, petal,
+ember, steel, glass, blood...). `installIcons()` (once, at boot: `main.js`) turns them into CSS classes, one data URL each,
+so an icon is just an element - `icon('food')` makes `<i class="ri ri-food">` - crisp at any size, nothing to load.
+`iconUrl(name)` is the same picture for an SVG `<image>` (the dial uses it) or a canvas. `KIND_ICON` / `kindIcon(kind)` give
+a notice its icon, `weatherIcon(label, night)` the weather's (the moon on a clear night), `SEASON_ICON` the seasons'. A name
+that is not an icon draws the plain `info` disc and logs an error once, so a mistyped name never goes unnoticed. To add
+one: write its body into `I` (and, if it needs a new material, a gradient into `GRAD`); `tests/test_hud.py` checks that it
+parses and that every icon the code names exists.
+
+**The HUD** (`UI.init`, sized by `UI.layout`). Bottom left, the vitals cluster (`#meters`):
+
+* *the dial*: an inline SVG (`dialSvg`) - a brass bezel with bolts and patina round a dark glass face, and three rings over
+  270 degrees, health (outer, coral), blood (middle, crimson) and stamina (inner, ember), each a path with `pathLength="100"`
+  whose `stroke-dashoffset` is `100 - value` (eased by CSS); their icons mark where they start. A ring pulses when it is
+  low (health under 30%, bleeding, stamina under 15%). In its heart (`.dial-core`) your health in figures - "Blood 87%" or
+  "Winded" under it when that matters - and a heart that beats when you are in danger;
+* *the mode buttons* on its rim: Live, Overseer (F6) and Creative (F4), lit for the mode you are in, their keys under them;
+  with the mouse free (the overseer's view, before the first click) they are buttons (`.hud-click`): Live flies you back
+  into your eyes, Overseer out of them, Creative switches creative mode;
+* *your purse* under the dial (the amount glows green when it grows, red when it shrinks);
+* *the tray* beside it (`.tray`): your portrait (a still drawn once by the shared portrait renderer - again when your
+  clothes or your look change: `updatePortrait`), a wellbeing meter (every need, your health, blood, pain and sickness,
+  weighed: the Sims' mood meter, drawn from the real numbers) and your six needs - food, water, energy, warmth (37 °C is
+  full; colder or hotter empties it), hygiene, bladder - each an icon, a word, a bar coloured red to green with its
+  value, and up to three arrows when it is rising or falling (`TREND_S`: the slope over the last six seconds, so the
+  server's rounding is no trend; a jump starts the reckoning afresh);
+* *the conditions* over the tray (`_conditions`): a chip with an icon for each thing you are going through - pain,
+  bleeding, out of breath, shock, dazed, drink, nausea, freezing or overheating, wet, a drawn weapon, seated, asleep,
+  God mode, potion effects - the dangerous ones pulsing.
+
+Top: the compass (2 px a degree, its strip moved by a transform; `beacon.js` puts the marker's compass-star on it the same
+way) with your heading under the needle, the day wheel (a sky disc that turns with the time of day behind a hill - the sun
+up by day, the moon and stars by night) with the time, date, season and the world's speed if it is not x1, and the
+weather pod (its icon by day or night, the temperature, wind). Top right: the town, your standing there, what people call
+you and a bounty; the creative badge ("CREATIVE · FLYING" in flight); the notices (an icon for each kind). Bottom: the
+subtitles, the held item and the hotbar; the capsule canister on the right in creative mode.
+
+`UI.layout` (on every resize) scales the whole HUD (`--hs`, used with the CSS `scale` property) so the cluster and the
+hotbar never meet, and below 0.86 of full size drops the needs' words for a compact tray instead (`#hud.compact`).
+
+**F4: creative mode** (`UI.setCreative`). The HUD takes the class `creative`: the tray folds away into the dial (a CSS
+transition of its transform and opacity, the needs going one after another), the rings draw back (`stroke-dashoffset`
+100), the dial's face turns over (a 3D flip) to its bloom with a ring of petals turning round it, the Creative button
+lights and a card says so (`modeCard`). Back in survival the tray unfolds and the needs come back one by one
+(`.tray.unfold`). The trends start afresh either way.
+
+**F6: the overseer's view** (`admin.js`). `Admin.active` is whether you are in the view; `Admin.camOn` whether its camera is
+the one drawn - also while it flies between the view and your eyes (`game.js` renders, lights and labels the world from
+`admin.camera` while `camOn`, and the beacon, the waypoint marker and the chains' hands follow it). Going in, the camera
+flies from your eyes (`fly`, `FLY_IN` 1.05 s of game frames) along a gentle arc to the overseer's place - behind and above
+you, looking the way you looked - with an eased position, a slerped turn and its field of view narrowing to 55 degrees,
+while the cutaway sinks from the sky to its level (`cutAt()`: the floors above you peel away; people above it are hidden)
+and the arm in your hand drops out of sight (`armDrop()`, read by `player.js`). Going back (`FLY_OUT` 0.9 s) it flies into
+your eyes wherever they are now - you can already look about - and lands exactly there. F6 in mid-flight turns the flight
+round from wherever the camera is. The HUD goes with it: the first-person parts (crosshair, compass, hotbar...) tuck
+themselves away, the tool palette, the time bar (with the Sims-like speed buttons: pause, x1, x5, x20, x60) and the
+banner slide in, the iris of the view turns once (`#viewshift`, a brass aperture) and a card names the view
+(`UI.setOverseer`).
+
+**Windows.** Every window opens with a small spring (`.win`), its title icon and its tabs' icons; buttons carry the icon
+of what they do. The 18+ notice, the menu (the Rust & Bloom emblem and buttons), the New World screen, the pause menu,
+the death screen, the travel screen, the Display Stand's panel and the F7 diagnostics are all in the same style. A
+question (delete a world, quit, reset the settings, kill someone from the overseer's view) or a message (a world that
+would not start) is a card of its own over a dimmed screen (`dialog.js`: `await uiConfirm(text, {title, ok, danger,
+icon})` is true or false, `uiAlert` resolves once read): Enter answers yes, Escape or a click beside it no, and while it is
+up every key goes to it alone (a window-level capture listener) - Escape never also closes the window behind it.
 
 ## Smooth movement (`entities.js`)
 
@@ -124,8 +203,9 @@ weather.md.
   by anyone looking at them, other people as much as you (see npc-mind.md, "Being watched"); `SEES YOU` is
   their own awareness of you, and the vision fan glows red once they have spotted you. `METERS PAUSED`
   marks someone whose meters are paused. Works with or without the F7 panel.
-* F6 - admin view: a free camera and the admin tools; click a person to inspect them (also F2). The NPC
-  panel has God mode and **Pause meters** side by side.
+* F6 - the overseer's (admin) view: a free camera and the admin tools, reached by a camera flight out of your eyes and
+  back (see "The interface"); click a person to inspect them (also F2). The NPC panel has God mode and **Pause meters**
+  side by side.
 
 ## The collar chain (`chain.js`, `Game._chains`)
 
@@ -146,7 +226,8 @@ tells the client whose chain is in hand.
 ## Creative mode and capsules
 
 F4 toggles creative mode (`{t: 'creative'}`): the server holds the player's needs, stamina and health full
-(`Player.hold_full`), the HUD shows a CREATIVE badge and the capsule canister appears on the right
+(`Player.hold_full`), the HUD folds the needs away into the dial (see "The interface"), shows a CREATIVE badge, and the
+capsule canister appears on the right
 (`UI.updateCanister`: up to six glass capsules, each with a still portrait drawn once by the shared portrait
 renderer; the chosen one is highlighted). Page Up / Page Down (`capsule_prev` / `capsule_next`, rebindable)
 move the choice (`Game.capSel`); J (shared with the journal; in creative mode it is the capsule key) catches the
@@ -157,7 +238,8 @@ down at the block face you look at (`op: 'release'` with their `id`, like placin
 (`Input.doublePressed`, so it works at any frame rate) - takes off; another double-press lands. `Player._flyStep` moves
 with the same collision as walking (`moveEntity` without gravity): Space rises, crouch sinks, sprint flies faster
 (10.9 / 21.6 blocks a second). Coming down onto the ground lands; so do leaving creative mode, sitting, sleeping, dying,
-a respawn and a journey's end (`correct` with `respawn`). The creative badge reads CREATIVE · FLYING meanwhile. The
+a respawn and a journey's end (`correct` with `respawn`). The creative badge reads CREATIVE · FLYING meanwhile
+(`UI.setFlying`). The
 'input' message carries `fly: true`; the server accepts it only in creative mode (`player.flying`) and never counts a
 fall against you in creative mode, so a flight ended in mid-air never hurts. In survival a double-press does nothing.
 
@@ -245,8 +327,8 @@ as a request to pause. Now:
 
 `MapWindow` (M) draws the server's map image, rivers, roads and towns on a base canvas (redrawn when you pan, zoom or
 something changes) and a live layer on a second canvas over it (`drawFx`, every frame while the map is open). On
-opening it asks `GET /api/travel` for the towns you have visited (`visited`, `here`): those get a gold ring and a bold
-name, the one you are in "you are here". Clicking a town (a click is a press and release that did not drag) selects it
+opening it asks `GET /api/travel` for the towns you have visited (`visited`, `here`): those get a gold waystone ring and a
+bold name, the one you are in "you are here". Clicking a town (a click is a press and release that did not drag) selects it
 and opens the travel panel at the right: for a visited town it asks `GET /api/travel/plan?to=<id>` and shows the
 distance by road (and by boat), the journey's length on foot or riding with its nights and rests, when you set off and
 arrive (clock labels), where you arrive (beside your bed, in the square...), who comes along and who stays, what your
@@ -280,15 +362,32 @@ with distance, and from afar is never thinner than 9 pixels on screen or shorter
 the pillar still stands out against a bright sky; beyond `FAR` (900 m) it is all drawn that far along the line of sight,
 scaled to match, inside the camera's far plane. It stands on the ground once the chunk there is loaded (the top solid block, looking down through
 leaves and logs; `_groundY`), before that at the height the world map gives (`marker.y`), easing between the two; it
-fades as you come within a few metres; and a brass diamond shows its bearing on the compass strip (at the strip's end,
-pointing, when it is behind you). The waypoint block's marker (O) stays blue: the two never look alike.
+fades as you come within a few metres; and its brass compass-star (the `marker` icon) shows its bearing on the compass
+strip (at the strip's end, an arrow pointing, when it is behind you). The waypoint block's marker (O) stays blue: the two never look alike.
 
 **Creative mode** (F4): `GET /api/travel` adds `places` - every site of the lost age and the hidden peoples' towns (a
 dashed teal ring, the name in italics) - and every place on the map is clickable for the travel panel: a town (visited or
-not), a site (a brass emblem by kind: `siteIcon`), a party of explorers (their icon), your marker. The legend says so in
-amber, the panel shows a CREATIVE line and an "Arrive at once" checkbox (off by default; the plan is asked for with
+not), a site (a brass plaque by kind: `mapicons.js drawSite`), a party of explorers (their icon), your marker. The legend says so in
+green, the panel shows a CREATIVE line and an "Arrive at once" checkbox (off by default; the plan is asked for with
 `instant=1` and the journey sent with `instant: true`). Survival shows the sites someone has found (`places`), clickable for
 what they are, but travel goes only to visited towns.
+
+**Its pictures and the key** (`mapicons.js`). Everything on the map is drawn by `mapicons.js`: each kind of settlement as
+an enamel medallion with its own pictogram (`TOWN_KINDS`: metropolis, city, town, village, hamlet, fortress, monastery,
+mining, fishing, farm and industrial towns, camps and ruins) ringed in its realm's colour, grey and cracked when ruined,
+teal and dashed when hidden, with a waystone ring of gold round the towns you have visited; the land a town holds as a
+soft disc of its colour; the sites of the lost age as diamond plaques (`SITE_KINDS`); roads by what they are made of
+(`ROAD_KINDS`: a highway of dark asphalt with a dashed line, a cobbled road, a gravel road, a dashed dirt track - all of
+one material drawn layer by layer so crossings join); rivers by their width; your journey (marching dashes, red when
+refused); you as an arrow with the cone of your view; your marker, a pin, people, companions, animals and hostile
+creatures, explorers by kind and state; a compass rose, a faint grid and a scale bar of round lengths. The **map key** at
+the bottom left (`MapWindow._buildKey`, folding, its tab kept in `localStorage`) has five tabs - towns, places, routes,
+life, realms (the known realms and their colours) - and draws every entry with the same functions, so it always shows
+exactly what the map does; a right-click over it is a right-click on the map. Round buttons at the bottom right zoom and
+centre on you or your marker; when the travel panel reaches down to them (a long journey on a small screen) they step
+aside to its left (`_fitZoom`, run by a `ResizeObserver` on the panel, the map and the buttons). Both canvases are drawn
+at the screen's pixel ratio. To add a kind: its pictogram in
+`TOWN_GLYPH` / `SITE_GLYPH` and its line in the kinds' list (`tests/test_hud.py` checks every kind the world can make).
 
 `TravelOverlay` (`travel.js`) handles `travel` messages: `depart` opens a full-screen modal (a UI window, so you can't
 walk about and the mouse is free; Esc can't close it while on the road) with the route on a small map, the journey's

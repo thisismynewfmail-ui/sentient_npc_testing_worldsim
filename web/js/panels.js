@@ -2,6 +2,7 @@
 // journal, NPC conversation, F2 inspection, thoughts, reading and writing, pause and death.
 import { h, clear, panel, clamp, fmtMoney, titleCase, timeAgo } from './util.js';
 import { itemIcon } from './sprites.js';
+import { icon } from './icons.js';
 import { itemName, slotContent, keyHint } from './ui.js';
 import { Portrait } from './portrait.js';
 import { apiGet, apiPost } from './net.js';
@@ -36,6 +37,9 @@ function iconBox(game, it, size = 30) {
 
 // the creative palette's groups: [name, [item keys]] - every placeable block and useful item, each in one group
 let CREATIVE = null;
+// each group of creative mode's things, its icon
+const GROUP_ICON = { 'Building': 'bricks', 'Glass & light': 'lantern', 'Doors & furniture': 'door', 'Workstations': 'gears', 'Nature': 'sprout',
+  'Tools & gear': 'craft', 'Food & goods': 'food' };
 function creativeGroups(g) {
   if (CREATIVE) return CREATIVE;
   const R = g.reg, B = R.blocks;
@@ -69,7 +73,7 @@ export class InventoryWindow {
     this.kind = 'inventory';
     this.tab = 'recipes';
     this.filter = '';
-    this.el = panel('Inventory', { cls: '', style: { width: '980px' } });
+    this.el = panel('Inventory', { cls: '', style: { width: '980px' }, icon: 'inventory' });
     this.doll = h('canvas', { width: 200, height: 260 });
     this.portrait = new Portrait(this.doll, { fov: 26 });
     this.portrait.setState({ anim: 'idle', expr: ['content', 0.3] });
@@ -96,14 +100,14 @@ export class InventoryWindow {
       result.addEventListener('mouseenter', () => ui.showTip(recipeOut(g, match), undefined, result));
       result.addEventListener('mouseleave', () => ui.hideTip());
     }
-    const craft = h('div', {}, h('h3', {}, 'Crafting'), h('div', { class: 'craft2' }, grid, h('span', { class: 'arrow' }, '⇒'), result));
+    const craft = h('div', {}, h('h3', {}, 'Crafting'), h('div', { class: 'craft2' }, grid, h('span', { class: 'arrow' }, icon('chev_right')), result));
     const main = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(9, 46px)' } });
     for (let i = 9; i < 36; i++) main.appendChild(ui.slot('i:' + i, inv.slots[i], { ondbl: (it) => this.dbl(it, i) }));
     const hot = h('div', { class: 'slots', style: { gridTemplateColumns: 'repeat(9, 46px)', marginTop: '8px' } });
     for (let i = 0; i < 9; i++) hot.appendChild(ui.slot('i:' + i, inv.slots[i], { cls: 'hot', ondbl: (it) => this.dbl(it, i) }));
     const mid = h('div', { class: 'col' }, craft,
       h('div', { class: 'row' }, h('h3', {}, 'Pack'), h('span', { class: 'right muted' }, fmtMoney(inv.wallet || 0)),
-        h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'inv', op: 'sort' }) }, 'Sort')),
+        h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'inv', op: 'sort' }) }, icon('sort'), 'Sort')),
       main, hot,
       h('div', { class: 'muted', style: { fontSize: '11px' } }, 'Shift-click: quick move • Right-drag: half stack • Drop outside: throw • Double-click: wear / read / use'));
     // ---- right: tabs - or, in creative mode (F4), the palette of things to take
@@ -111,10 +115,10 @@ export class InventoryWindow {
     if (g.creative) {
       const tb = h('div', { style: { paddingTop: '2px' } });
       this.creativeTab(tb);
-      right = h('div', { style: { width: '290px' } }, h('div', { class: 'tabs' }, h('div', { class: 'tab active' }, 'Creative')), tb);
+      right = h('div', { style: { width: '290px' } }, h('div', { class: 'tabs' }, h('div', { class: 'tab active' }, icon('creative'), 'Creative')), tb);
     } else {
-      const tabs = h('div', { class: 'tabs' }, [['recipes', 'Recipes'], ['skills', 'Skills'], ['body', 'Body']].map(([k, l]) =>
-        h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l)));
+      const tabs = h('div', { class: 'tabs' }, [['recipes', 'Recipes', 'scroll'], ['skills', 'Skills', 'medal'], ['body', 'Body', 'figure']].map(([k, l, ic]) =>
+        h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, icon(ic), l)));
       const tb = h('div', { class: 'scroll', style: { height: '420px', paddingTop: '6px' } });
       if (this.tab === 'recipes') this.recipesTab(tb);
       else if (this.tab === 'skills') this.skillsTab(tb);
@@ -156,7 +160,7 @@ export class InventoryWindow {
       for (const c of chips.children) c.classList.toggle('primary', !f && c.dataset.g === this.cgroup);
     };
     for (const [name] of groups) {
-      const b = h('button', { class: 'btn small', onclick: () => { this.cgroup = name; this.cfilter = ''; search.value = ''; fill(); } }, name);
+      const b = h('button', { class: 'btn small', onclick: () => { this.cgroup = name; this.cfilter = ''; search.value = ''; fill(); } }, icon(GROUP_ICON[name] || 'crate'), name);
       b.dataset.g = name;
       chips.appendChild(b);
     }
@@ -256,7 +260,7 @@ function ingredientList(game, r, c) {
 
 // =========================================================================== containers
 export class ContainerWindow {
-  constructor(game, msg) { this.game = game; this.kind = 'container'; this.msg = msg; this.el = panel(msg.title || 'Container', { style: { width: '520px' } }); this.render(); }
+  constructor(game, msg) { this.game = game; this.kind = 'container'; this.msg = msg; this.el = panel(msg.title || 'Container', { style: { width: '520px' }, icon: 'crate' }); this.render(); }
   refresh(msg) { if (msg) this.msg = msg; this.render(); }
   dispose() { this.game.link.send({ t: 'close' }); }
   render() {
@@ -280,7 +284,7 @@ export class ContainerWindow {
 export class StationWindow {
   constructor(game, msg) {
     this.game = game; this.kind = 'station'; this.msg = msg; this.qty = 1; this.busy = null; this.filter = '';
-    this.el = panel(msg.label, { style: { width: '760px' } });
+    this.el = panel(msg.label, { style: { width: '760px' }, icon: 'craft' });
     this.render();
   }
   refresh(msg) { if (msg) this.msg = msg; this.render(); }
@@ -297,11 +301,11 @@ export class StationWindow {
     b.appendChild(head);
     // special services offered at some desks
     const extra = h('div', { class: 'row', style: { flexWrap: 'wrap', marginBottom: '8px' } });
-    if (m.store) extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'shop_open', key: m.store }) }, 'Shop here'));
-    if (m.station === 'realtor_desk') extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'realty' }) }, 'Buy a home'));
-    if (['exchange_terminal', 'teller_counter', 'ceo_desk'].includes(m.station)) extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'market_open' }) }, 'Stock exchange & investing'));
-    if (m.station === 'guard_post') extra.appendChild(h('button', { class: 'btn', onclick: () => g.link.send({ t: 'pay_fine' }) }, 'Pay fines'));
-    if (m.station === 'noble_desk') extra.appendChild(h('button', { class: 'btn', onclick: () => g.openJournal('news') }, 'Barony affairs'));
+    if (m.store) extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'shop_open', key: m.store }) }, icon('shop'), 'Shop here'));
+    if (m.station === 'realtor_desk') extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'realty' }) }, icon('home'), 'Buy a home'));
+    if (['exchange_terminal', 'teller_counter', 'ceo_desk'].includes(m.station)) extra.appendChild(h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'market_open' }) }, icon('market'), 'Stock exchange & investing'));
+    if (m.station === 'guard_post') extra.appendChild(h('button', { class: 'btn', onclick: () => g.link.send({ t: 'pay_fine' }) }, icon('scales'), 'Pay fines'));
+    if (m.station === 'noble_desk') extra.appendChild(h('button', { class: 'btn', onclick: () => g.openJournal('news') }, icon('crest'), 'Barony affairs'));
     if (extra.children.length) b.appendChild(extra);
     const search = h('input', { type: 'text', placeholder: 'Search recipes...', value: this.filter, style: { width: '260px' } });
     search.addEventListener('input', () => { this.filter = search.value; this.render(); const s = this.el.querySelector('input'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); });
@@ -314,7 +318,7 @@ export class StationWindow {
     for (const r of recs) {
       const locked = r.tier > m.tier;
       const ok = !locked && canMake(r, c);
-      const btn = h('button', { class: 'btn small' + (ok ? ' primary' : ''), disabled: !ok || !!this.busy }, locked ? 'Tier ' + r.tier : 'Craft');
+      const btn = h('button', { class: 'btn small' + (ok ? ' primary' : ''), disabled: !ok || !!this.busy }, icon(locked ? 'lock' : 'craft'), locked ? 'Tier ' + r.tier : 'Craft');
       btn.addEventListener('click', () => this.craft(r));
       list.appendChild(h('div', { class: 'rec' + (ok ? '' : ' no') }, iconBox(g, recipeOut(g, r)),
         h('div', { class: 'nm' }, recipeName(g, r), h('div', { class: 'ins' }, ingredientList(g, r, c), ' • ', r.time + 's • ', titleCase(r.skill))), btn));
@@ -328,7 +332,7 @@ export class StationWindow {
       const have = Object.entries(need).every(([k, n]) => (c[k] || 0) >= n);
       b.appendChild(h('div', { class: 'row', style: { marginTop: '10px' } }, h('h3', { style: { margin: 0 } }, 'Upgrade to tier ' + m.upgrade.tier),
         h('span', { class: 'muted' }, Object.entries(need).map(([k, n]) => `${n} ${g.reg.items[k]?.name || k} (${c[k] || 0})`).join(', ')),
-        h('button', { class: 'btn right' + (have ? ' primary' : ''), disabled: !have || !m.own, onclick: () => g.link.send({ t: 'station_upgrade', pos: m.pos }) }, 'Upgrade')));
+        h('button', { class: 'btn right' + (have ? ' primary' : ''), disabled: !have || !m.own, onclick: () => g.link.send({ t: 'station_upgrade', pos: m.pos }) }, icon('spark'), 'Upgrade')));
     }
   }
   craft(r) {
@@ -353,7 +357,7 @@ export class StationWindow {
 
 // =========================================================================== shop
 export class ShopWindow {
-  constructor(game, view) { this.game = game; this.kind = 'shop'; this.view = view; this.el = panel(view ? view.name : 'Shop', { style: { width: '860px' } }); this.render(); }
+  constructor(game, view) { this.game = game; this.kind = 'shop'; this.view = view; this.el = panel(view ? view.name : 'Shop', { style: { width: '860px' }, icon: 'shop' }); this.render(); }
   refresh(m) { if (m && m.view) this.view = m.view; if (m && m.msg) this.flash = m.msg; this.render(); }
   render() {
     const g = this.game, v = this.view;
@@ -371,8 +375,8 @@ export class ShopWindow {
       const it = row.item;
       buy.appendChild(h('div', { class: 'li', onmouseenter: (ev) => g.ui.showTip(it, undefined, ev.currentTarget), onmouseleave: () => g.ui.hideTip() }, iconBox(g, it),
         h('span', { class: 'grow' }, itemName(g, it) + (it.n > 1 ? ' ×' + it.n : '') + (it.q > 1 ? ' (Q' + it.q + ')' : '')), h('span', { class: 'price' }, fmtMoney(row.price)),
-        h('button', { class: 'btn small primary', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: 1 }) }, 'Buy'),
-        it.n > 1 ? h('button', { class: 'btn small', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: it.n }) }, 'All') : null));
+        h('button', { class: 'btn small primary', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: 1 }) }, icon('coin'), 'Buy'),
+        it.n > 1 ? h('button', { class: 'btn small', disabled: v.refuse, onclick: () => g.link.send({ t: 'shop_buy', key: v.key, i: row.i, n: it.n }) }, icon('crate'), 'All') : null));
     }
     if (!v.items.length) buy.appendChild(h('div', { class: 'muted' }, 'Sold out — come back after the next delivery.'));
     const sell = h('div', { class: 'list scroll', style: { maxHeight: '52vh' } });
@@ -385,8 +389,8 @@ export class ShopWindow {
       const val = it.k.startsWith('cloth:') ? 0 : (d ? d.value : 0) * v.sell_rate;
       sell.appendChild(h('div', { class: 'li' + (ok ? '' : ' no'), style: { opacity: ok ? 1 : 0.4 } }, iconBox(g, it),
         h('span', { class: 'grow' }, itemName(g, it) + (it.n > 1 ? ' ×' + it.n : '')), val ? h('span', { class: 'price' }, '~' + fmtMoney(val)) : null,
-        h('button', { class: 'btn small', disabled: !ok || v.refuse, onclick: () => g.link.send({ t: 'shop_sell', key: v.key, slot: i, n: 1 }) }, 'Sell'),
-        it.n > 1 ? h('button', { class: 'btn small', disabled: !ok || v.refuse, onclick: () => g.link.send({ t: 'shop_sell', key: v.key, slot: i, n: it.n }) }, 'All') : null));
+        h('button', { class: 'btn small', disabled: !ok || v.refuse, onclick: () => g.link.send({ t: 'shop_sell', key: v.key, slot: i, n: 1 }) }, icon('wallet'), 'Sell'),
+        it.n > 1 ? h('button', { class: 'btn small', disabled: !ok || v.refuse, onclick: () => g.link.send({ t: 'shop_sell', key: v.key, slot: i, n: it.n }) }, icon('crate'), 'All') : null));
     });
     b.appendChild(h('div', { class: 'row', style: { alignItems: 'flex-start', gap: '14px' } },
       h('div', { class: 'grow' }, h('h3', {}, 'For sale'), buy),
@@ -396,7 +400,7 @@ export class ShopWindow {
 
 // =========================================================================== stock market
 export class MarketWindow {
-  constructor(game, view) { this.game = game; this.kind = 'market'; this.view = view; this.sel = null; this.el = panel('Exchange', { style: { width: '940px' } }); this.render(); }
+  constructor(game, view) { this.game = game; this.kind = 'market'; this.view = view; this.sel = null; this.el = panel('Exchange', { style: { width: '940px' }, icon: 'market' }); this.render(); }
   refresh(m) { if (m && m.view) this.view = m.view; if (m && m.msg) this.flash = m.msg; this.render(); }
   render() {
     const g = this.game, v = this.view || {};
@@ -421,8 +425,8 @@ export class MarketWindow {
         h('td', { class: 'price' }, c.t), h('td', {}, c.name), h('td', { class: 'muted' }, c.sector), h('td', { class: 'muted' }, c.town || ''),
         h('td', {}, fmtMoney(c.price)), h('td', { class: ch >= 0 ? 'up' : 'down' }, (ch >= 0 ? '+' : '') + (ch * 100).toFixed(1) + '%'),
         h('td', {}, pf[c.t] || ''), h('td', {}, spark),
-        h('td', {}, h('button', { class: 'btn small primary', onclick: (e) => { e.stopPropagation(); g.link.send({ t: 'stock_buy', tick: c.t, n: 1 }); } }, 'Buy'),
-          h('button', { class: 'btn small', disabled: !pf[c.t], onclick: (e) => { e.stopPropagation(); g.link.send({ t: 'stock_sell', tick: c.t, n: 1 }); } }, 'Sell'))));
+        h('td', {}, h('button', { class: 'btn small primary', onclick: (e) => { e.stopPropagation(); g.link.send({ t: 'stock_buy', tick: c.t, n: 1 }); } }, icon('coin'), 'Buy'),
+          h('button', { class: 'btn small', disabled: !pf[c.t], onclick: (e) => { e.stopPropagation(); g.link.send({ t: 'stock_sell', tick: c.t, n: 1 }); } }, icon('wallet'), 'Sell'))));
     }
     b.appendChild(h('div', { class: 'scroll', style: { maxHeight: '44vh' } }, tbl));
     const c = comps.find((x) => x.t === this.sel);
@@ -434,8 +438,8 @@ export class MarketWindow {
       b.appendChild(h('div', { style: { marginTop: '10px' } }, h('h3', {}, `${c.name} (${c.t}) — ${c.sector}`),
         h('div', { class: 'muted' }, `Earnings ${fmtMoney(c.earn || 0)} • dividend ${((c.div || 0) * 100).toFixed(1)}%` + (c.town ? ' • based in ' + c.town : '')),
         big, h('div', { class: 'row' }, h('label', {}, 'Shares'), qty,
-          h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'stock_buy', tick: c.t, n: +qty.value || 1 }) }, 'Invest'),
-          h('button', { class: 'btn', onclick: () => g.link.send({ t: 'stock_sell', tick: c.t, n: +qty.value || 1 }) }, 'Sell'))));
+          h('button', { class: 'btn primary', onclick: () => g.link.send({ t: 'stock_buy', tick: c.t, n: +qty.value || 1 }) }, icon('stock'), 'Invest'),
+          h('button', { class: 'btn', onclick: () => g.link.send({ t: 'stock_sell', tick: c.t, n: +qty.value || 1 }) }, icon('wallet'), 'Sell'))));
     }
     if (v.events && v.events.length) b.appendChild(h('div', { style: { marginTop: '8px' } }, h('h3', {}, 'Market wire'), v.events.slice(-6).reverse().map((n) => h('div', { class: 'muted' }, n.text || String(n)))));
     if (v.predictor) b.appendChild(h('div', { class: 'muted', style: { marginTop: '6px', fontSize: '11px' } }, 'Analyst network: ' + JSON.stringify(v.predictor).slice(0, 160)));
@@ -459,7 +463,7 @@ function drawSpark(c, hist, axes) {
 
 // =========================================================================== realty
 export class RealtyWindow {
-  constructor(game, msg) { this.game = game; this.kind = 'realty'; this.msg = msg; this.el = panel('Realtor — ' + msg.town, { style: { width: '760px' } }); this.render(); }
+  constructor(game, msg) { this.game = game; this.kind = 'realty'; this.msg = msg; this.el = panel('Realtor — ' + msg.town, { style: { width: '760px' }, icon: 'home' }); this.render(); }
   refresh(m) { if (m) this.msg = m; this.render(); }
   render() {
     const g = this.game, m = this.msg;
@@ -474,23 +478,23 @@ export class RealtyWindow {
     if (!m.houses.length) b.appendChild(h('div', { class: 'muted' }, 'No vacant houses right now.'));
     for (const hs of m.houses) b.appendChild(h('div', { class: 'li' }, h('span', { class: 'grow' }, `${hs.name} — ${titleCase(hs.kind)}, ${hs.beds} bed(s), ${hs.rooms} rooms` + (hs.district ? ', ' + hs.district : '')),
       h('span', { class: 'muted' }, `beauty ${Math.round(hs.beauty * 100)}`), h('span', { class: 'price' }, fmtMoney(hs.price)),
-      hs.mine ? h('span', { class: 'tag good' }, 'Yours') : h('button', { class: 'btn small primary', disabled: m.wallet < hs.price, onclick: () => g.link.send({ t: 'realty_buy', key: hs.key }) }, 'Buy'),
-      h('button', { class: 'btn small', onclick: () => g.mapMark(hs.x, hs.z, hs.name) }, 'Map')));
+      hs.mine ? h('span', { class: 'tag good' }, 'Yours') : h('button', { class: 'btn small primary', disabled: m.wallet < hs.price, onclick: () => g.link.send({ t: 'realty_buy', key: hs.key }) }, icon('key'), 'Buy'),
+      h('button', { class: 'btn small', onclick: () => g.mapMark(hs.x, hs.z, hs.name) }, icon('map'), 'Map')));
     b.appendChild(h('h3', {}, 'Building land — the town’s builders raise a house designed for you'));
     if (!m.lots || !m.lots.length) b.appendChild(h('div', { class: 'muted' }, 'No land available.'));
     for (const l of m.lots || []) {
       b.appendChild(h('div', { class: 'li' }, h('span', { class: 'grow' }, `${l.ruin ? 'Ruin to rebuild' : 'Lot'} ${l.w}×${l.d}` + (l.district ? ' in the ' + l.district + ' district' : '')),
         h('span', { class: 'price' }, 'land ' + fmtMoney(l.price)),
         ['Cottage', 'House', 'Fine house'].map((nm, k) => h('button', { class: 'btn small' + (k === 1 ? ' primary' : ''), disabled: m.wallet < l.price + l.build[k],
-          title: 'Total ' + fmtMoney(l.price + l.build[k]), onclick: () => g.link.send({ t: 'commission', key: l.key, tier: k + 1 }) }, `${nm} ${fmtMoney(l.build[k])}`)),
-        h('button', { class: 'btn small', onclick: () => g.mapMark(l.x, l.z, 'Lot') }, 'Map')));
+          title: 'Total ' + fmtMoney(l.price + l.build[k]), onclick: () => g.link.send({ t: 'commission', key: l.key, tier: k + 1 }) }, icon('house'), `${nm} ${fmtMoney(l.build[k])}`)),
+        h('button', { class: 'btn small', onclick: () => g.mapMark(l.x, l.z, 'Lot') }, icon('map'), 'Map')));
     }
   }
 }
 
 // =========================================================================== party & reputation
 export class PartyWindow {
-  constructor(game, msg) { this.game = game; this.kind = 'party'; this.msg = msg; this.el = panel('Party & Reputation', { style: { width: '760px' } }); this.render(); }
+  constructor(game, msg) { this.game = game; this.kind = 'party'; this.msg = msg; this.el = panel('Party & Reputation', { style: { width: '760px' }, icon: 'party' }); this.render(); }
   refresh(m) { if (m) this.msg = m; this.render(); }
   render() {
     const g = this.game, m = this.msg;
@@ -501,13 +505,13 @@ export class PartyWindow {
       h('span', { class: 'grow' }, h('b', {}, p.name), ` — ${titleCase(p.prof || '')} ${p.age ? Math.floor(p.age) : ''}`, h('div', { class: 'muted' }, p.act || '')),
       p.hp !== null ? h('div', { class: 'progress', style: { width: '90px' } }, h('div', { style: { width: Math.round(p.hp * 100) + '%', background: '#d83a3a' } })) : null,
       p.rel ? h('span', { class: 'muted' }, `like ${Math.round(p.rel.like * 100)} trust ${Math.round(p.rel.trust * 100)}`) : null,
-      h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: p.wait ? 'follow' : 'wait' }) }, p.wait ? 'Follow me' : 'Wait here'),
-      h('button', { class: 'btn small danger', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: 'dismiss' }) }, 'Dismiss')));
+      h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: p.wait ? 'follow' : 'wait' }) }, icon(p.wait ? 'party' : 'pause'), p.wait ? 'Follow me' : 'Wait here'),
+      h('button', { class: 'btn small danger', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: 'dismiss' }) }, icon('door'), 'Dismiss')));
     b.appendChild(h('h3', {}, 'Animals'));
     if (!m.pets.length) b.appendChild(h('div', { class: 'muted' }, 'No animals. Feed one with animal feed to tame it.'));
     for (const p of m.pets) b.appendChild(h('div', { class: 'li' }, h('span', { class: 'grow' }, `${p.name} (${p.species})`), h('span', { class: 'muted' }, p.dist + ' m'),
-      h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: p.stay ? 'follow' : 'wait' }) }, p.stay ? 'Follow' : 'Stay'),
-      h('button', { class: 'btn small danger', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: 'release' }) }, 'Release')));
+      h('button', { class: 'btn small', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: p.stay ? 'follow' : 'wait' }) }, icon(p.stay ? 'paw' : 'pause'), p.stay ? 'Follow' : 'Stay'),
+      h('button', { class: 'btn small danger', onclick: () => g.link.send({ t: 'party_cmd', id: p.id, cmd: 'release' }) }, icon('door'), 'Release')));
     b.appendChild(h('h3', {}, 'What people call you'));
     b.appendChild(h('div', {}, Object.entries(m.tags || {}).sort((a, c) => c[1] - a[1]).map(([k, v]) => h('span', { class: 'tag' + (['thief', 'murderer', 'thug', 'enemy', 'traitor'].includes(k) ? ' bad' : '') }, `${titleCase(k)} ${Math.round(v * 100)}`))));
     b.appendChild(h('h3', {}, 'Standing with towns and realms'));
@@ -520,13 +524,13 @@ export class PartyWindow {
 
 // =========================================================================== journal
 export class JournalWindow {
-  constructor(game, tab) { this.game = game; this.kind = 'journal'; this.tab = tab || 'news'; this.el = panel('Journal', { style: { width: '760px', height: '72vh' } }); this.render(); }
+  constructor(game, tab) { this.game = game; this.kind = 'journal'; this.tab = tab || 'news'; this.el = panel('Journal', { style: { width: '760px', height: '72vh' }, icon: 'journal' }); this.render(); }
   refresh() { this.render(); }
   async render() {
     const g = this.game;
     const b = clear(this.el.body);
-    b.appendChild(h('div', { class: 'tabs' }, [['news', 'News & events'], ['town', 'This town'], ['lore', 'Chronicle'], ['log', 'Your log'], ['help', 'How to play']].map(([k, l]) =>
-      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l))));
+    b.appendChild(h('div', { class: 'tabs' }, [['news', 'News & events', 'news'], ['town', 'This town', 'crest'], ['lore', 'Chronicle', 'scroll'], ['log', 'Your log', 'quill'], ['help', 'How to play', 'help']].map(([k, l, ic]) =>
+      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, icon(ic), l))));
     const body = h('div', { class: 'scroll', style: { maxHeight: '60vh', paddingTop: '8px' } });
     b.appendChild(body);
     if (this.tab === 'news') {
@@ -549,7 +553,7 @@ export class JournalWindow {
         if (st.stock) { body.appendChild(h('h3', {}, 'Stockpile')); body.appendChild(h('div', {}, Object.entries(st.stock).map(([k, v]) => h('span', { class: 'tag' }, `${k} ${Math.round(v)}`)))); }
         if (st.projects && st.projects.length) { body.appendChild(h('h3', {}, 'Construction')); for (const p of st.projects) body.appendChild(h('div', { class: 'li' }, titleCase(p.kind) + (p.store ? ' (' + titleCase(p.store) + ')' : '') + (p.owner ? ' for ' + (p.owner === 'player' ? 'you' : p.owner) : ''), h('span', { class: 'right muted' }, `${p.progress} blocks laid`))); }
         body.appendChild(h('div', { class: 'row', style: { marginTop: '8px' } }, h('span', { class: 'muted' }, 'Donate the held stack to speed up development:'),
-          h('button', { class: 'btn small primary', onclick: () => g.link.send({ t: 'donate', town: t.id, slot: g.inv.hotbar }) }, 'Donate held item')));
+          h('button', { class: 'btn small primary', onclick: () => g.link.send({ t: 'donate', town: t.id, slot: g.inv.hotbar }) }, icon('gift'), 'Donate held item')));
         if (st.history && st.history.length) { body.appendChild(h('h3', {}, 'Recent')); for (const ev of st.history.slice(-12).reverse()) body.appendChild(h('div', { class: 'muted' }, ev.text || '')); }
         if (r.lore && r.lore.length) { body.appendChild(h('h3', {}, 'Chronicle')); for (const ev of r.lore.slice().reverse()) body.appendChild(h('div', { class: 'muted' }, (ev.y ? ev.y + ': ' : '') + (ev.text || ''))); }
       } catch (e) { body.appendChild(h('div', { class: 'muted' }, String(e.message))); }
@@ -591,7 +595,7 @@ function renderLore(body, r) {
   if ((r.routes || []).length) {
     sec('Roads of trade', `${r.routes.length}`);
     for (const t of r.routes) body.appendChild(h('div', { class: 'li' }, h('span', { class: 'tag' }, t.kind === 'foreign' ? 'between realms' : 'home'),
-      h('span', { class: 'grow' }, `${t.a} ⇄ ${t.b}`), h('span', { class: 'muted' }, `${(t.ab || []).join(', ')} / ${(t.ba || []).join(', ')}`)));
+      h('span', { class: 'grow route-pair' }, t.a, icon('road'), t.b), h('span', { class: 'muted' }, `${(t.ab || []).join(', ')} / ${(t.ba || []).join(', ')}`)));
   }
   if ((r.legends || []).length) {
     sec('Before memory', 'the peoples of the lost age');
@@ -619,7 +623,7 @@ export class NPCMenu {
     // everything said before (kept by the server with the person) comes back when the window opens again
     for (const [role, text] of msg.log || []) this.log.push([role === 'you' ? 'p' : role === 'npc' ? 'n' : 's', role === 'you' ? 'You: ' + text : role === 'npc' ? msg.name + ': ' + text : text]);
     if ((msg.log || []).length) this.log.push(['s', '— earlier —']);
-    this.el = panel(msg.name, { style: { width: '760px' } });
+    this.el = panel(msg.name, { style: { width: '760px' }, icon: 'chat' });
     // a full-length live view of them: whatever they do (wave, hug, cry, dance, walk off to follow you) shows here
     this.canvas = h('canvas', { width: 150, height: 230, class: 'npc-live' });
     this.portrait = new Portrait(this.canvas, { mode: 'full', fov: 28 });
@@ -678,11 +682,13 @@ export class NPCMenu {
     this.renderMeters();
     const acts = h('div', { class: 'npc-actions' });
     const label = { talk: 'Talk', trade: 'Trade', give: 'Give held item', compliment: 'Compliment', insult: 'Insult', flirt: 'Flirt', ask_follow: 'Ask to join', dismiss: 'Dismiss',
-      hug: 'Hug', touch_arm: 'Touch arm', push: 'Push', attack: 'Attack', thoughts: 'Read thoughts', inventory: 'Inspect', favorite: '★ Favourite',
+      hug: 'Hug', touch_arm: 'Touch arm', push: 'Push', attack: 'Attack', thoughts: 'Read thoughts', inventory: 'Inspect', favorite: 'Favourite',
       release: 'Release from the field', field: 'Field settings' };
+    const ic = { trade: 'scales', give: 'gift', compliment: 'laurel', insult: 'brand', flirt: 'hearts', ask_follow: 'party', dismiss: 'door', hug: 'hearts',
+      touch_arm: 'hand', push: 'hand', attack: 'weapon', thoughts: 'thoughts', inventory: 'inspect', favorite: 'star', release: 'stand', field: 'settings' };
     for (const a of m.menu) {
       if (a === 'talk') continue;
-      acts.appendChild(h('button', { class: 'btn small' + (a === 'attack' || a === 'push' || a === 'insult' ? ' danger' : ''), onclick: () => this.act(a) }, label[a] || titleCase(a)));
+      acts.appendChild(h('button', { class: 'btn small' + (a === 'attack' || a === 'push' || a === 'insult' ? ' danger' : ''), onclick: () => this.act(a) }, ic[a] ? icon(ic[a]) : null, label[a] || titleCase(a)));
     }
     b.appendChild(acts);
     this.logEl = h('div', { class: 'talklog scroll', style: { marginTop: '10px' } });
@@ -691,7 +697,7 @@ export class NPCMenu {
     const inp = h('input', { type: 'text', placeholder: 'Say something to ' + m.name + '...', style: { flex: 1 }, autofocus: true });
     const send = () => { const v = inp.value.trim(); if (!v) return; inp.value = ''; this.addLog('p', 'You: ' + v); this.thinking = true; this.renderLog(); g.link.send({ t: 'npc_talk', id: m.id, text: v }); };
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); e.stopPropagation(); });
-    b.appendChild(h('div', { class: 'row', style: { marginTop: '6px' } }, inp, h('button', { class: 'btn primary', onclick: send }, 'Say')));
+    b.appendChild(h('div', { class: 'row', style: { marginTop: '8px' } }, inp, h('button', { class: 'btn primary', onclick: send }, icon('chat'), 'Say')));
     setTimeout(() => { if (inp.isConnected) inp.focus(); }, 30);
   }
   renderMeters() {
@@ -735,14 +741,14 @@ export class NPCMenu {
 
 // =========================================================================== F2 inspect
 export class InspectWindow {
-  constructor(game, data) { this.game = game; this.kind = 'inspect'; this.data = data; this.tab = 'overview'; this.el = panel(data.name || 'Inspect', { style: { width: '860px', height: '80vh' } }); this.render(); }
+  constructor(game, data) { this.game = game; this.kind = 'inspect'; this.data = data; this.tab = 'overview'; this.el = panel(data.name || 'Inspect', { style: { width: '860px', height: '80vh' }, icon: 'inspect' }); this.render(); }
   refresh(m) { if (m && m.data && m.data.id === this.data.id) { this.data = m.data; this.render(); } }
   render() {
     const g = this.game, d = this.data;
     const b = clear(this.el.body);
     if (d.error) { b.appendChild(h('div', {}, d.error)); return; }
-    b.appendChild(h('div', { class: 'tabs' }, [['overview', 'Overview'], ['inventory', 'Inventory & outfit'], ['mind', 'Mind'], ['body', 'Body'], ['people', 'Relationships'], ['brain', 'Brain']].map(([k, l]) =>
-      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l))));
+    b.appendChild(h('div', { class: 'tabs' }, [['overview', 'Overview', 'eye'], ['inventory', 'Inventory & outfit', 'inventory'], ['mind', 'Mind', 'brain'], ['body', 'Body', 'figure'], ['people', 'Relationships', 'hearts'], ['brain', 'Brain', 'gears']].map(([k, l, ic]) =>
+      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, icon(ic), l))));
     const body = h('div', { class: 'scroll', style: { maxHeight: '66vh', paddingTop: '8px' } });
     b.appendChild(body);
     const app = d.appearance || {};
@@ -815,13 +821,13 @@ export class InspectWindow {
 
 // =========================================================================== read / write / thoughts / creature / pause / death
 export function readWindow(game, title, text) {
-  const p = panel(title || 'Text', { style: { width: '620px' } });
+  const p = panel(title || 'Text', { style: { width: '620px' }, icon: 'book' });
   p.body.appendChild(h('div', { class: 'reader' }, text || ''));
   return { kind: 'read', el: p };
 }
 
 export function writeWindow(game, slot, it) {
-  const p = panel(it.k === 'book_blank' ? 'Write a book' : 'Write a note', { style: { width: '620px' } });
+  const p = panel(it.k === 'book_blank' ? 'Write a book' : 'Write a note', { style: { width: '620px' }, icon: 'quill' });
   const title = h('input', { type: 'text', placeholder: 'Title', style: { width: '100%', marginBottom: '6px' } });
   const ta = h('textarea', { rows: 14, placeholder: 'Write here...' });
   for (const el of [title, ta]) el.addEventListener('keydown', (e) => e.stopPropagation());
@@ -829,38 +835,42 @@ export function writeWindow(game, slot, it) {
   p.body.appendChild(ta);
   const win = { kind: 'write', el: p };
   p.body.appendChild(h('div', { class: 'row', style: { marginTop: '8px' } },
-    h('button', { class: 'btn primary', onclick: () => { game.link.send({ t: 'write', slot, title: title.value, text: ta.value }); game.ui.closeAll(); } }, 'Sign and keep')));
+    h('button', { class: 'btn primary', onclick: () => { game.link.send({ t: 'write', slot, title: title.value, text: ta.value }); game.ui.closeAll(); } }, icon('seal'), 'Sign and keep')));
   return win;
 }
 
 export function creatureWindow(game, e) {
   const s = e.last;
-  const p = panel(s.name || titleCase(s.sp), { style: { width: '380px' } });
+  const p = panel(s.name || titleCase(s.sp), { style: { width: '380px' }, icon: 'paw' });
   p.body.appendChild(kv( 'Species', titleCase(s.sp), 'Health', Math.round((s.hp || 0) * 100) + '%', 'Temper', s.hostile ? 'hostile' : 'calm', 'Owner', s.owner ? (s.owner === 'player' ? 'you' : s.owner) : 'wild'));
   const row = h('div', { class: 'row', style: { marginTop: '10px', flexWrap: 'wrap' } });
   if (s.owner === 'player') {
-    row.appendChild(h('button', { class: 'btn', onclick: () => { game.link.send({ t: 'party_cmd', id: s.id, cmd: 'follow' }); game.ui.closeAll(); } }, 'Follow'));
-    row.appendChild(h('button', { class: 'btn', onclick: () => { game.link.send({ t: 'party_cmd', id: s.id, cmd: 'wait' }); game.ui.closeAll(); } }, 'Stay'));
+    row.appendChild(h('button', { class: 'btn', onclick: () => { game.link.send({ t: 'party_cmd', id: s.id, cmd: 'follow' }); game.ui.closeAll(); } }, icon('party'), 'Follow'));
+    row.appendChild(h('button', { class: 'btn', onclick: () => { game.link.send({ t: 'party_cmd', id: s.id, cmd: 'wait' }); game.ui.closeAll(); } }, icon('home'), 'Stay'));
   } else row.appendChild(h('div', { class: 'muted' }, 'Hold animal feed and use it on the animal to tame it. Feed two of a kind to breed them.'));
   p.body.appendChild(row);
   return { kind: 'creature', el: p };
 }
 
 export function pauseWindow(game) {
-  const p = panel('Paused', { style: { width: '360px' }, noclose: false });
-  const b = (label, fn, cls = '') => h('button', { class: 'btn ' + cls, style: { width: '100%', padding: '10px' }, onclick: fn }, label);
-  p.body.appendChild(h('div', { class: 'col' },
-    b('Resume', () => game.ui.closeAll(), 'primary'),
-    b('Settings', () => game.openSettings()),
-    b('Journal & help', () => game.openJournal('help')),
-    b('Save world', async () => { await apiPost('save', {}); game.ui.notify('system', 'World saved'); }),
-    b('Save & quit to menu', () => game.quitToMenu(), 'danger')));
+  const p = panel('Paused', { style: { width: '380px' }, noclose: false, icon: 'pause' });
+  const b = (label, ic, fn, cls = '') => h('button', { class: 'btn ' + cls, style: { width: '100%', padding: '11px 16px', justifyContent: 'flex-start', fontSize: '12.5px' }, onclick: fn }, icon(ic), label);
+  p.body.appendChild(h('div', { class: 'col', style: { gap: '9px' } },
+    h('div', { class: 'row', style: { justifyContent: 'center', gap: '10px', margin: '2px 0 8px' } }, icon('emblem', 'xl'),
+      h('div', {}, h('div', { style: { font: '600 18px var(--head)', color: 'var(--brass2)', letterSpacing: '3px' } }, 'RUST & BLOOM'),
+        h('div', { class: 'muted', style: { fontSize: '11px', letterSpacing: '1px' } }, game.worldName ? 'The world of ' + game.worldName + ' waits' : 'The world waits'))),
+    b('Resume', 'play', () => game.ui.closeAll(), 'primary'),
+    b('Settings', 'settings', () => game.openSettings()),
+    b('Journal & help', 'journal', () => game.openJournal('help')),
+    b('Save world', 'seal', async () => { await apiPost('save', {}); game.ui.notify('system', 'World saved'); }),
+    b('Save & quit to menu', 'door', () => game.quitToMenu(), 'danger')));
   return { kind: 'pause', el: p };
 }
 
 export function deathWindow(game, cause) {
-  const el = h('div', { id: 'deathscreen' }, h('h1', {}, 'YOU DIED'), h('div', { class: 'muted' }, cause || ''),
-    h('button', { class: 'btn primary', onclick: () => { game.link.send({ t: 'respawn' }); game.ui.closeAll(); } }, 'Wake up again'),
-    h('button', { class: 'btn', onclick: () => game.quitToMenu() }, 'Quit to menu'));
+  const el = h('div', { id: 'deathscreen' }, icon('skull'), h('h1', {}, 'YOU DIED'), h('div', { class: 'muted' }, cause || ''),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: () => { game.link.send({ t: 'respawn' }); game.ui.closeAll(); } }, icon('sprout'), 'Wake up again'),
+      h('button', { class: 'btn', onclick: () => game.quitToMenu() }, icon('door'), 'Quit to menu')));
   return { kind: 'death', el };
 }

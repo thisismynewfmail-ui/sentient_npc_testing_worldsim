@@ -272,8 +272,8 @@ export class Player {
     this.flying = on;
     this.fallStart = null;
     if (on) { this.vel[1] = Math.max(this.vel[1], 2.5); this.onGround = false; } else this.vel[1] = Math.min(this.vel[1], 0);
-    const badge = this.game.ui && this.game.ui.creativeEl;
-    if (badge) badge.textContent = on ? 'CREATIVE · FLYING' : 'CREATIVE';
+    const ui = this.game.ui;
+    if (ui && ui.setFlying) ui.setFlying(on);              // (the creative badge: CREATIVE · FLYING)
   }
 
   // creative flight: Space rises, crouch sinks, sprint flies faster - colliding with the world as walking does; coming
@@ -635,7 +635,11 @@ export class Player {
     const sw = this.swing;
     this.arm.position.set(0.3 + bx, -0.32 - by - (this.sprint ? 0.05 : 0), -0.42 + sw * 0.1);
     this.arm.rotation.set(0.15 - Math.sin(sw * Math.PI) * 0.9, 0.25 + Math.sin(sw * Math.PI) * 0.3, Math.sin(sw * Math.PI) * 0.2);
-    this.vmRoot.visible = !this.sleeping && !this.dead && !this.game.admin.active && !this.sitting;
+    // (the F6 view: the arm drops away as the camera flies out of your eyes, and comes back up as it flies in)
+    const adm = this.game.admin;
+    const drop = adm && adm.armDrop ? adm.armDrop() : (adm && adm.active ? 1 : 0);
+    if (drop > 0) { this.arm.position.y -= drop * 0.55; this.arm.rotation.x += drop * 0.6; }
+    this.vmRoot.visible = !this.sleeping && !this.dead && drop < 0.999 && !this.sitting;
     const L = this.game.world.lightAt(this.pos[0], this.pos[1] + 1.2, this.pos[2]);
     const day = this.game.env ? this.game.env.daylight : 1;
     const lf = clamp(Math.max(Math.pow(L[0] / 15, 1.6) * (0.15 + day), Math.pow(L[1] / 15, 1.5)), 0.08, 1.05);

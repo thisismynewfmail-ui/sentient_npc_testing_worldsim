@@ -5,6 +5,7 @@
 // gameplay setting Strong language (Settings > Gameplay), that turns on the rawer, strong-language variants of what the
 // people held in a Display Stand's field and those who see them say (sentient/ai/rating.py).
 import { h } from './util.js';
+import { icon } from './icons.js';
 
 export const MATURE_KEY = 'sentient_mature_ok';
 
@@ -20,14 +21,15 @@ export function showMatureNotice(container, onAck) {
   let card = container.querySelector('#mature-notice');
   if (card) { card._onAck = onAck || null; return card; }
   const strong = (t) => h('strong', {}, t);
-  const ack = h('button', { id: 'mature-ack', class: 'btn primary' }, 'I am 18 or older - continue');
-  const leave = h('button', { id: 'mature-leave', class: 'btn' }, 'Leave');
+  const ack = h('button', { id: 'mature-ack', class: 'btn primary' }, icon('play'), 'I am 18 or older - continue');
+  const leave = h('button', { id: 'mature-leave', class: 'btn' }, icon('door'), 'Leave');
   const btns = h('div', { class: 'mature-btns row' }, ack, leave);
   card = h('div', { id: 'mature-notice', class: 'mature-notice' },
     h('div', { class: 'panel brass mature-card' },
       h('div', { class: 'rivet tl' }), h('div', { class: 'rivet tr' }), h('div', { class: 'rivet bl' }), h('div', { class: 'rivet br' }),
       h('div', { class: 'pbody' },
-        h('p', {}, strong('For adults (18+).'), ' Sentient World is a simulation for adults. The people in it live, feel and remember, and the world contains ',
+        h('div', { class: 'mature-head' }, icon('warn'), 'For adults only'),
+        h('p', {}, strong('For adults (18+).'), ' Rust & Bloom is a simulation for adults. The people in it live, feel and remember, and the world contains ',
           strong('violence, injury and death'), '; ', strong('captivity and restraint'), ' - people can be chained, locked up, caught and held against their will; and ',
           strong('psychological distress'), ' - fear, grief, humiliation and trauma that the people you meet feel and carry with them. ',
           'Strong language may be used (Settings > Gameplay > Strong language). ', strong('There is no sexual content.')),

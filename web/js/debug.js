@@ -146,7 +146,7 @@ export class Debug {
     const L = w.lightAt(p[0], p[1] + 0.5, p[2]);
     const bid = w.get(Math.floor(p[0]), Math.floor(p[1] - 0.1), Math.floor(p[2]));
     const b = clear(this.el);
-    const btn = h('button', { class: 'btn small' + (this.npcDebug ? ' on' : ''), style: { pointerEvents: 'auto' }, onclick: () => this.setNpcDebug(!this.npcDebug) }, this.npcDebug ? 'FULL NPC DEBUG: ON' : 'FULL NPC DEBUG: OFF');
+    const btn = h('button', { class: 'btn small' + (this.npcDebug ? ' on' : ''), style: { pointerEvents: 'auto' }, onclick: () => this.setNpcDebug(!this.npcDebug) }, h('i', { class: 'ri ri-brain' }), this.npcDebug ? 'FULL NPC DEBUG: ON' : 'FULL NPC DEBUG: OFF');
     b.appendChild(h('div', { class: 'row' }, h('b', {}, 'SYSTEM DIAGNOSTICS'), h('span', { class: 'right' }, btn)));
     b.appendChild(h('h4', {}, 'render'));
     b.appendChild(h('div', {}, `fps ${g.fps ? g.fps.toFixed(0) : '?'}  calls ${r.render.calls}  tris ${(r.render.triangles / 1000).toFixed(0)}k  geo ${r.memory.geometries}  tex ${r.memory.textures}`));
@@ -177,7 +177,7 @@ export class Debug {
         b.appendChild(c);
         if (key === 'planner' && net.out) b.appendChild(h('div', { class: 'muted' }, 'outputs: ' + net.out.join(' · ')));
       }
-      for (const line of this.nn.build_log || []) b.appendChild(h('div', { class: 'muted', style: { fontSize: '11px' } }, '▸ ' + line));
+      for (const line of this.nn.build_log || []) b.appendChild(h('div', { class: 'muted build-line' }, h('i', { class: 'ri ri-chev_right' }), line));
     } else b.appendChild(h('div', { class: 'warn' }, 'networks unavailable'));
     if (this.npcDebug) b.appendChild(h('div', { class: 'warn' }, 'Vision fans, hearing rings, noises, perception lines and paths are drawn for every active NPC.'));
   }
@@ -196,7 +196,7 @@ export class Debug {
     }
     if (!this.npcDebug || !this.labels) return;
     const g = this.game;
-    const cam = g.admin.active ? g.admin.camera : g.camera;
+    const cam = g.admin.camOn ? g.admin.camera : g.camera;
     const seen = new Set();
     const w2 = window.innerWidth / 2, h2 = window.innerHeight / 2;
     const v = new THREE.Vector3();

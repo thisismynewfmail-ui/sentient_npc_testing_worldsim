@@ -7,6 +7,7 @@
 // step (a control being dragged is never overwritten by the other's echo). Escape closes it, from a slider or the name
 // box too; it closes itself when you walk off, the stand goes or you die.
 import { h, panel, clear } from './util.js';
+import { icon } from './icons.js';
 import * as DP from './display_pose.js';
 
 const SEND_MS = 160;          // at most one settings message this often while a control is dragged
@@ -36,7 +37,7 @@ class DisplayMenu {
     this.tickT = 0;
     this.closed = false;
     this.presets = [];
-    this.el = panel('NPC Display Stand', { id: 'display-panel' });
+    this.el = panel('NPC Display Stand', { id: 'display-panel', icon: 'stand' });
     this._build();
     this.refresh(m);
   }
@@ -107,17 +108,17 @@ class DisplayMenu {
     this.hint = h('div', { class: 'dp-hint' });
     b.appendChild(h('div', { class: 'dp-head' }, this.who, this.act, this.meter, this.hint));
     // motion
-    const sec = (title) => { const s = h('div', { class: 'dp-section' }, h('div', { class: 'dp-st' }, title)); b.appendChild(s); return s; };
-    let s = sec('Motion');
+    const sec = (title, ic) => { const s = h('div', { class: 'dp-section' }, h('div', { class: 'dp-st' }, ic ? icon(ic) : null, title)); b.appendChild(s); return s; };
+    let s = sec('Motion', 'compass');
     this._slider(s, 'rot', 'Rotation', -90, 90, 1, 'How fast the field turns them, and which way (seen from above)');
-    this.faceMe = h('button', { class: 'btn small', title: 'Turn them to face you and stop the rotation', onclick: () => this._faceMe() }, 'Face me');
+    this.faceMe = h('button', { class: 'btn small', title: 'Turn them to face you and stop the rotation', onclick: () => this._faceMe() }, icon('target'), 'Face me');
     this._slider(s, 'face', 'Facing', 0, 359, 1, 'The way they rest facing when the field does not turn them (compass)', this.faceMe);
     this._slider(s, 'sway', 'Sway', 0, 45, 1, 'A slow eight-second turn back and forth when not rotating');
     this._slider(s, 'height', 'Float height', 0.30, 2.50, 0.05, 'From the plate to their feet (the room overhead may limit it)');
     this._slider(s, 'bob', 'Bob', 0, 100, 1, 'A gentle float up and down (up to 6 cm)');
     this._slider(s, 'tilt', 'Tilt', -20, 20, 1, 'Leaning back (+) or forward (−)');
     // restraint
-    s = sec('Restraint');
+    s = sec('Restraint', 'lock');
     this._slider(s, 'arm', 'Arm spread', 0, 100, 1, 'How far the wrist cuffs draw the arms out (wide is a strain)');
     this._slider(s, 'leg', 'Leg spread', 0, 100, 1, 'How far the ankle cuffs part the legs (always drawn in as the hips bend or the body leans back)');
     this._slider(s, 'hip', h('span', {}, 'Ankle cuffs', h('small', {}, 'the hip bend they cause')), -20, 45, 1, 'Where the ankle cuffs hold the feet: forward draws the thighs forward, back arches the body');
@@ -134,7 +135,7 @@ class DisplayMenu {
     s.appendChild(h('div', { class: 'dp-row' }, h('span', { class: 'dp-l' }, 'Cuff style'), style, h('span', { class: 'dp-v' })));
     this.ctl.cuffs = { set: (v) => { for (const k in this.styleIn) this.styleIn[k].checked = k === v; } };
     // the field
-    s = sec('Field');
+    s = sec('Field', 'spark');
     this._colour(s, 'color', 'Energy colour', 'The cuffs, tethers, rings and the plate\'s glow');
     const sw = h('div', { class: 'dp-swatches' });
     for (const [c, nm] of SWATCHES) {
@@ -156,22 +157,23 @@ class DisplayMenu {
     this._check(s, 'scan', 'Scan lines', 'Bands of light drifting up the column');
     this._slider(s, 'light', 'Light', 0, 100, 1, 'How much the field lights the person (seen at night)');
     // presets
-    s = sec('Presets');
+    s = sec('Presets', 'scroll');
     this.presetSel = h('select', { class: 'dp-psel', 'data-k': 'preset' });
     this.presetSel.addEventListener('change', () => this._presetButtons());
-    this.loadBtn = h('button', { class: 'btn small', onclick: () => this._loadPreset() }, 'Load');
-    this.delBtn = h('button', { class: 'btn small danger', onclick: () => this._deletePreset() }, 'Delete');
+    this.loadBtn = h('button', { class: 'btn small', onclick: () => this._loadPreset() }, icon('folder'), 'Load');
+    this.delBtn = h('button', { class: 'btn small danger', onclick: () => this._deletePreset() }, icon('trash'), 'Delete');
     s.appendChild(h('div', { class: 'dp-prow' }, this.presetSel, this.loadBtn, this.delBtn));
     this.nameIn = h('input', { type: 'text', maxlength: DP.PRESET_NAME_MAX, placeholder: 'Name these settings...', class: 'dp-pname' });
     this.nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') this._savePreset(); });
-    this.saveBtn = h('button', { class: 'btn small primary', onclick: () => this._savePreset() }, 'Save');
+    this.saveBtn = h('button', { class: 'btn small primary', onclick: () => this._savePreset() }, icon('seal'), 'Save');
     s.appendChild(h('div', { class: 'dp-prow' }, this.nameIn, this.saveBtn));
     // the footer
-    this.relBtn = h('button', { class: 'btn danger', onclick: () => this._release() }, 'Release');
+    this.relTxt = h('span', {}, 'Release');                  // (its words change: "Release Mara?" while it asks)
+    this.relBtn = h('button', { class: 'btn danger', onclick: () => this._release() }, icon('door'), this.relTxt);
     b.appendChild(h('div', { class: 'dp-foot' },
-      h('button', { class: 'btn', title: 'Every setting back to its default (the facing kept)', onclick: () => this._reset() }, 'Reset'),
+      h('button', { class: 'btn', title: 'Every setting back to its default (the facing kept)', onclick: () => this._reset() }, icon('reset'), 'Reset'),
       this.relBtn, h('div', { class: 'grow' }),
-      h('button', { class: 'btn', onclick: () => this._close() }, 'Close')));
+      h('button', { class: 'btn', onclick: () => this._close() }, icon('close'), 'Close')));
   }
 
   _slider(parent, k, label, lo, hi, step, tip, extra) {
@@ -376,7 +378,7 @@ class DisplayMenu {
     if (!this.occ) return;
     if (!this._relArm) {
       this._relArm = true;
-      this.relBtn.textContent = 'Release ' + ((this.name || '').split(' ')[0] || 'them') + '?';
+      this.relTxt.textContent = 'Release ' + ((this.name || '').split(' ')[0] || 'them') + '?';
       this.relBtn.classList.add('armed');
       this._relT = setTimeout(() => this._disarm(), 3000);
       return;
@@ -389,7 +391,7 @@ class DisplayMenu {
   _disarm() {
     clearTimeout(this._relT);
     this._relArm = false;
-    this.relBtn.textContent = 'Release';
+    this.relTxt.textContent = 'Release';
     this.relBtn.classList.remove('armed');
   }
 
