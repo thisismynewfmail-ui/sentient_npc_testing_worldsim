@@ -588,7 +588,7 @@ export class Entities {
     const lc = { now, dt, frame, w2, h2, v, camera,
       live: this.lastSnap !== undefined && now - this.lastSnap < STALE,
       jumped: !this._camAt || cam.distanceToSquared(this._camAt) > 16,
-      cutY: adm && adm.active && adm.cut ? adm.cutLevel : Infinity };
+      cutY: adm && adm.cutAt ? adm.cutAt() : Infinity };
     (this._camAt || (this._camAt = new THREE.Vector3())).copy(cam);
     // nearest first (last frame's distances), so close speakers keep their bubble in place
     const list = [...this.map.values()].sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
@@ -730,8 +730,9 @@ export class Entities {
         e.labelKey = key;
         e.label.className = 'nametag' + (s.party ? ' party' : '') + (s.hostile ? ' hostile' : '');
         e.label.innerHTML = '';
-        e.label.appendChild(document.createTextNode(name + (s.fav ? ' ★' : '')));
-        if (s.act && dist < 8) e.label.appendChild(h('div', { style: { fontSize: '10px', color: '#aaa' } }, s.act));
+        e.label.appendChild(document.createTextNode(name));
+        if (s.fav) e.label.appendChild(h('i', { class: 'ri ri-star tag-fav' }));   // (a favourite: the star from icons.js)
+        if (s.act && dist < 8) e.label.appendChild(h('div', { class: 'act' }, s.act));
         if (s.hp !== undefined && s.hp < 0.999) e.label.appendChild(h('div', { class: 'hp' }, h('div', { style: { width: (s.hp * 100) + '%' } })));
       }
       e.label.style.left = (v.x * w2 + w2) + 'px'; e.label.style.top = (-v.y * h2 + h2) + 'px';

@@ -134,12 +134,10 @@ export class MarkerBeacon {
       fog: false, toneMapped: false })));
     this.star.renderOrder = 1000;
     g.scene.add(this.grp);
-    // (on a small dark plate edged in brass, like the game's own panels: readable over sky, stone or grass)
-    this.label = h('div', { class: 'mk-label', style: { position: 'fixed', pointerEvents: 'none', transform: 'translate(-50%, 0)', textAlign: 'center',
-      whiteSpace: 'nowrap', zIndex: 5, textShadow: '0 1px 2px #000', display: 'none', padding: '1px 7px 2px',
-      background: 'rgba(12,14,15,0.62)', border: '1px solid rgba(176,141,87,0.55)', borderRadius: '2px' } },
-    this.labelKind = h('div', { style: { font: '600 9px/1.1 Consolas, monospace', letterSpacing: '3px', color: '#b08d57' } }, 'MARKER'),
-    this.labelDist = h('div', { style: { font: '14px/1.2 Georgia, serif', color: '#ffe2a8' } }, ''));
+    // (on a small dark plate edged in brass, like the game's own panels: readable over sky, stone or grass - style.css)
+    this.label = h('div', { class: 'mk-label', style: { display: 'none' } },
+      this.labelKind = h('div', { class: 'mk-kind' }, 'MARKER'),
+      this.labelDist = h('div', { class: 'mk-dist' }, ''));
     document.body.appendChild(this.label);
   }
 
@@ -159,7 +157,7 @@ export class MarkerBeacon {
 
   update(dt) {
     const g = this.game, mk = g.marker;
-    const on = !!(mk && g.player && g.player.ready && !g.admin.active);
+    const on = !!(mk && g.player && g.player.ready && !g.admin.camOn);
     if (!this.grp) {
       if (!on) { this._compass(null); return; }
       this._build();
@@ -233,14 +231,14 @@ export class MarkerBeacon {
       screen: [Math.round((top.x + 1) / 2 * window.innerWidth), Math.round((1 - top.y) / 2 * window.innerHeight)] };
   }
 
-  // the marker on the compass strip: a brass diamond where it lies - at the strip's end, pointing, when behind you
+  // the marker on the compass strip: its brass compass-star where it lies - at the strip's end, an arrow pointing, when
+  // behind you (compassAt.glyph says which: ◆ in view, ◂ / ▸ at an end)
   _compass(mk, at = 1) {
     const ui = this.game.ui;
     if (!ui || !ui.compass) return;
     if (!mk) { if (this.cEl) this.cEl.style.display = 'none'; return; }
     if (!this.cEl) {
-      this.cEl = h('span', { class: 'mk-compass', style: { position: 'absolute', top: '0px', transform: 'translateX(-50%)', font: '13px/18px Georgia, serif',
-        color: '#ffb347', textShadow: '0 0 5px #ff8c3a, 0 1px 1px #000', pointerEvents: 'none', zIndex: 2 } }, '◆');
+      this.cEl = h('i', { class: 'ri ri-marker mk-compass' });
       ui.compass.appendChild(this.cEl);
     }
     const p = this.game.player;
@@ -250,11 +248,12 @@ export class MarkerBeacon {
     const off = ((bearing - hd) % 360 + 540) % 360 - 180;
     const w = ui.compass.clientWidth || 260;
     let x = w / 2 + off * 2, glyph = '◆';
-    if (x < 8) { x = 8; glyph = '◂'; } else if (x > w - 8) { x = w - 8; glyph = '▸'; }
+    if (x < 24) { x = 24; glyph = '◂'; } else if (x > w - 24) { x = w - 24; glyph = '▸'; }
     this.cEl.style.display = '';
     this.cEl.style.left = x + 'px';
     this.cEl.style.opacity = String(0.35 + 0.65 * at);
-    if (this.cEl.textContent !== glyph) this.cEl.textContent = glyph;
+    const cls = 'ri mk-compass ' + (glyph === '◆' ? 'ri-marker' : glyph === '◂' ? 'ri-chev_left edge-l' : 'ri-chev_right edge-r');
+    if (this.cEl.className !== cls) this.cEl.className = cls;
     this.compassAt = { x, glyph, off: Math.round(off) };
   }
 

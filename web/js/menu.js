@@ -5,6 +5,8 @@ import { apiGet, apiPost, Link } from './net.js';
 import { Portrait } from './portrait.js';
 import { SettingsWindow } from './settings.js';
 import { matureAck, showMatureNotice } from './mature.js';
+import { icon } from './icons.js';
+import { uiConfirm, uiAlert } from './dialog.js';
 
 const ANIM_EXPR = { wave: ['happy', 0.7], laugh: ['happy', 1], shrug: ['curious', 0.4], nod: ['content', 0.5], think: ['curious', 0.6], blush: ['blushing', 0.8], hug: ['smitten', 0.8] };
 const EMO_EXPR = { joy: 'happy', sadness: 'sad', anger: 'angry', surprise: 'surprised', affection: 'smitten', embarrassment: 'blushing', curiosity: 'curious' };
@@ -23,7 +25,7 @@ export class Menu {
   async show() {
     const root = document.getElementById('ui');
     if (this.el) this.el.remove();
-    this.el = h('div', { id: 'menu', class: 'screen' });
+    this.el = h('div', { id: 'menu', class: 'screen' }, icon('emblem', 'menu-watermark'));
     root.appendChild(this.el);
     this.boot.input.uiMode = true;
     this.boot.input.unlock();
@@ -54,15 +56,16 @@ export class Menu {
 
   renderLeft() {
     const b = clear(this.left);
-    b.appendChild(h('div', { class: 'logo' }, 'SENTIENT', h('br'), 'WORLD', h('small', {}, 'Rust & Bloom')));
+    b.appendChild(h('div', { class: 'logo' }, icon('emblem', 'logo-emblem'),
+      h('div', {}, h('div', { class: 'logo-txt' }, 'RUST', h('span', { class: 'amp' }, ' & '), h('br'), 'BLOOM'), h('small', {}, 'Sentient World'))));
     const last = this.profile && this.profile.last_world && this.saves.find((s) => s.dir === this.profile.last_world);
-    const btn = (label, fn, cls = '') => h('button', { class: 'btn ' + cls, onclick: fn }, label);
+    const btn = (label, ic, fn, cls = '') => h('button', { class: 'btn ' + cls, onclick: fn }, icon(ic), label);
     b.appendChild(h('div', { class: 'menu-btns' },
-      last ? btn('Continue — ' + last.name, () => this.load(last.dir), 'primary') : null,
-      btn('New world', () => { this.mode = 'new'; this.renderMid(); }, last ? '' : 'primary'),
-      btn('Load world (' + this.saves.length + ')', () => { this.mode = 'load'; this.renderMid(); }),
-      btn('Settings', () => this.openSettings()),
-      btn('Quit', () => this.quit(), 'danger')));
+      last ? btn('Continue — ' + last.name, 'play', () => this.load(last.dir), 'primary') : null,
+      btn('New world', 'newworld', () => { this.mode = 'new'; this.renderMid(); }, last ? '' : 'primary'),
+      btn('Load world (' + this.saves.length + ')', 'folder', () => { this.mode = 'load'; this.renderMid(); }),
+      btn('Settings', 'settings', () => this.openSettings()),
+      btn('Quit', 'power', () => this.quit(), 'danger')));
     b.appendChild(h('div', { class: 'muted', style: { marginTop: 'auto', fontSize: '12px', lineHeight: '1.6' } },
       'A living world that keeps turning while you are away. Every person has a body, a mind, a family and a past. ',
       'Click the game window to capture the mouse; Esc releases it.'));
@@ -75,10 +78,10 @@ export class Menu {
     if (this.mode === 'load') return this.loadList(b);
     if (this.mode === 'progress') return;
     // home: a little welcome
-    b.appendChild(h('div', { style: { marginTop: '18vh', maxWidth: '520px' } },
+    b.appendChild(h('div', { class: 'panel welcome' },
       h('h3', {}, 'Welcome'),
       h('p', { class: 'muted' }, 'Generate a world with centuries of history, hundreds of towns and thousands of people, or return to one you know. '
-        + 'Pick a favourite person in your world (talk to them and choose ★ Favourite) and they will wait for you here.'),
+        + 'Pick a favourite person in your world (talk to them and choose ', h('span', { class: 'inline-btn' }, icon('star'), 'Favourite'), ') and they will wait for you here.'),
       this.saves.length ? h('div', { class: 'muted' }, `${this.saves.length} saved world${this.saves.length > 1 ? 's' : ''}.`) : null));
   }
 
@@ -99,7 +102,7 @@ export class Menu {
     const defaults = () => { for (const o of opts) st.world[o.key] = Array.isArray(o.default) ? o.default.slice() : o.default; };
     if (!Object.keys(st.world).length) defaults();
     const stop = (el) => { el.addEventListener('keydown', (e) => e.stopPropagation()); return el; };
-    const p = panel('Create a new world', { cls: 'newworld', noclose: true });
+    const p = panel('Create a new world', { cls: 'newworld', noclose: true, icon: 'newworld' });
     const form = h('div', { class: 'nw-form scroll' });
     const side = h('div', { class: 'nw-side' });
     p.body.appendChild(h('div', { class: 'nw' }, form, side));
@@ -115,7 +118,7 @@ export class Menu {
     const name = stop(h('input', { type: 'text', value: st.name, maxlength: 40, oninput: () => { st.name = name.value; } }));
     const seed = stop(h('input', { type: 'text', value: st.seed, style: { width: '150px' }, oninput: () => { st.seed = seed.value; this._nwPreview(); } }));
     const dice = h('button', { class: 'btn small', title: 'Another seed', onclick: () => {
-      st.seed = seed.value = String(Math.floor(Math.random() * 2147483646) + 1); this._nwPreview(); } }, 'Roll');
+      st.seed = seed.value = String(Math.floor(Math.random() * 2147483646) + 1); this._nwPreview(); } }, icon('dice'), 'Roll');
     const size = h('select', { onchange: () => { st.size = +size.value; this._nwSummary(); this._nwPreview(); } },
       sc.sizes.map((z) => h('option', { value: z.size, selected: z.size === st.size }, `${z.label} (${z.size} × ${z.size})`)));
     form.appendChild(section('World',
@@ -190,7 +193,7 @@ export class Menu {
     this._nwImg = h('img', { class: 'nw-map', alt: '' });
     this._nwMsg = h('div', { class: 'nw-prev-msg' }, 'Drawing the land...');
     this._nwSum = h('div', { class: 'nw-sum' });
-    const go = h('button', { class: 'btn primary nw-go' }, 'Create world');
+    const go = h('button', { class: 'btn primary nw-go' }, icon('sprout'), 'Create world');
     go.addEventListener('click', async () => {
       if (!matureAck()) { showMatureNotice(this.el, () => go.click()); return; }      // (the 18+ notice first)
       go.disabled = true;
@@ -199,9 +202,9 @@ export class Menu {
           party: st.party, world: st.world });
         if (!r.ok) throw new Error('Another world is being created or loaded.');
         this.progress('Creating ' + st.name);
-      } catch (e) { go.disabled = false; alert(e.message); }
+      } catch (e) { go.disabled = false; uiAlert(e.message, { title: 'Not now', icon: 'hourglass' }); }
     });
-    const reset = h('button', { class: 'btn small', onclick: () => { defaults(); this.newForm(b); } }, 'Defaults');
+    const reset = h('button', { class: 'btn small', onclick: () => { defaults(); this.newForm(b); } }, icon('reset'), 'Defaults');
     side.appendChild(h('div', { class: 'nw-prev' }, this._nwImg, this._nwMsg));
     side.appendChild(h('div', { class: 'nw-cap muted' }, 'A quick sketch of the land from the seed and options: the real map, its rivers, towns and roads, is drawn when the world is made.'));
     side.appendChild(this._nwSum);
@@ -249,7 +252,7 @@ export class Menu {
 
   newFormBasic(b) {
     // (the form as it was, if the server cannot describe the world options)
-    const p = panel('Create a new world', { style: { maxWidth: '620px' }, noclose: true });
+    const p = panel('Create a new world', { style: { maxWidth: '620px' }, noclose: true, icon: 'newworld' });
     const field = (label, el, desc) => h('div', { class: 'set-row' }, h('div', {}, label, desc ? h('div', { class: 'desc' }, desc) : null), el);
     const stop = (el) => { el.addEventListener('keydown', (e) => e.stopPropagation()); return el; };
     const name = stop(h('input', { type: 'text', value: 'New World', maxlength: 40 }));
@@ -265,7 +268,7 @@ export class Menu {
     p.body.appendChild(field('Your name', pname));
     p.body.appendChild(field('Start in', start));
     p.body.appendChild(field('Adventuring party', party, 'Begin with companions and their animals'));
-    const go = h('button', { class: 'btn primary', style: { marginTop: '12px' } }, 'Create world');
+    const go = h('button', { class: 'btn primary', style: { marginTop: '12px' } }, icon('sprout'), 'Create world');
     go.addEventListener('click', async () => {
       if (!matureAck()) { showMatureNotice(this.el, () => go.click()); return; }      // (the 18+ notice first)
       go.disabled = true;
@@ -273,7 +276,7 @@ export class Menu {
         const r = await apiPost('new', { name: name.value, seed: seed.value || null, size: +size.value, player_name: pname.value, start: start.value, party: party.checked });
         if (!r.ok) throw new Error('Another world is being created or loaded.');
         this.progress('Creating ' + name.value);
-      } catch (e) { go.disabled = false; alert(e.message); }
+      } catch (e) { go.disabled = false; uiAlert(e.message, { title: 'Not now', icon: 'hourglass' }); }
     });
     p.body.appendChild(go);
     b.appendChild(p);
@@ -281,21 +284,21 @@ export class Menu {
   }
 
   loadList(b) {
-    const p = panel('Saved worlds', { style: { maxWidth: '760px' }, noclose: true });
+    const p = panel('Saved worlds', { style: { maxWidth: '760px' }, noclose: true, icon: 'folder' });
     const list = h('div', { class: 'saves scroll' });
     if (!this.saves.length) list.appendChild(h('div', { class: 'muted' }, 'No saved worlds yet.'));
     for (const s of this.saves) {
-      const row = h('div', { class: 'save' + (this.sel === s.dir ? ' sel' : '') },
+      const row = h('div', { class: 'save' + (this.sel === s.dir ? ' sel' : '') }, icon('globe'),
         h('div', { class: 'grow' }, h('div', { class: 'nm' }, s.name),
           h('div', { class: 'meta' }, `${s.type || 'Continents'} • ${s.size || '?'} × ${s.size || '?'} • ${s.label || 'day ' + s.day} • ${s.towns || '?'} towns • ${s.npcs || '?'} people • seed ${s.seed}`),
           h('div', { class: 'meta' }, 'Last played ' + timeAgo(s.last_played) + (s.player_town ? ' • started in ' + s.player_town : ''))),
-        h('button', { class: 'btn primary', onclick: (e) => { e.stopPropagation(); this.load(s.dir); } }, 'Play'),
+        h('button', { class: 'btn primary', onclick: (e) => { e.stopPropagation(); this.load(s.dir); } }, icon('play'), 'Play'),
         h('button', { class: 'btn danger', onclick: async (e) => {
           e.stopPropagation();
-          if (!confirm(`Delete "${s.name}" forever?`)) return;
+          if (!(await uiConfirm(`Delete "${s.name}" forever? Its people, towns and history go with it.`, { title: 'Delete a world', ok: 'Delete', okIcon: 'trash', danger: true, icon: 'trash' }))) return;
           await apiPost('delete', { dir: s.dir });
           await this.refreshSaves(); this.renderLeft(); this.renderMid();
-        } }, 'Delete'));
+        } }, icon('trash'), 'Delete'));
       row.addEventListener('click', () => { this.sel = s.dir; this.renderMid(); });
       row.addEventListener('dblclick', () => this.load(s.dir));
       list.appendChild(row);
@@ -312,7 +315,7 @@ export class Menu {
       const r = await apiPost('load', { dir });
       if (!r.ok) throw new Error('Busy, try again in a moment.');
       this.progress('Loading');
-    } catch (e) { alert(e.message); }
+    } catch (e) { uiAlert(e.message, { title: 'Not now', icon: 'hourglass' }); }
   }
 
   progress(label) {
@@ -322,7 +325,7 @@ export class Menu {
     const msg = h('div', { class: 'muted', style: { marginTop: '8px' } }, 'Starting...');
     // the chronicle, told as it is written: the lost age, the first peoples, then the centuries year by year
     const chron = h('div', { class: 'chronicle hidden' });
-    const box = panel(label, { noclose: true, style: { marginTop: '12vh', maxWidth: '640px' } });
+    const box = panel(label, { noclose: true, style: { marginTop: '12vh', maxWidth: '640px' }, icon: 'hourglass' });
     box.body.appendChild(h('div', { class: 'bar', style: { width: '100%' } }, bar));
     box.body.appendChild(msg);
     box.body.appendChild(chron);
@@ -376,9 +379,10 @@ export class Menu {
   }
 
   async quit() {
-    if (!confirm('Save and quit the game?')) return;
+    if (!(await uiConfirm('Save the world and quit the game?', { title: 'Quit', ok: 'Save & quit', okIcon: 'power', danger: true, icon: 'power' }))) return;
     try { await apiPost('shutdown', {}); } catch (e) { /* the server is going away */ }
-    document.body.innerHTML = '<div style="color:#ddd;font:18px Georgia;padding:40px">The world is saved. You can close this window.</div>';
+    document.body.innerHTML = '<div class="screen center quit-screen"><i class="ri ri-emblem"></i><div class="boot-title">RUST<span class="amp">&amp;</span>BLOOM</div>'
+      + '<div class="boot-sub">The world is saved. You can close this window.</div></div>';
     setTimeout(() => window.close(), 300);
   }
 
@@ -398,7 +402,7 @@ export class Menu {
     this.portrait.setState({ anim: 'idle', expr: ['content', 0.4] });
     const line = h('div', { class: 'fav-line' }, '');
     const inp = h('input', { type: 'text', placeholder: 'Say something to ' + (fav.name || '').split(' ')[0] + '...', style: { width: '100%', marginTop: '6px' } });
-    const card = h('div', { class: 'panel fav-card' }, h('div', { class: 'fav-name' }, fav.name + (fav.profession ? ' — ' + titleCase(fav.profession) : '')),
+    const card = h('div', { class: 'panel fav-card' }, h('div', { class: 'fav-name' }, icon('star'), fav.name + (fav.profession ? ' — ' + titleCase(fav.profession) : '')),
       h('div', { class: 'muted' }, `${Math.floor(fav.age || 0)} • from "${fav.world}"`), line, inp);
     b.appendChild(card);
     const say = (r) => {

@@ -419,7 +419,7 @@ export class Environment {
     pe.density = 1;
     this.particles.update(dt, camPos, pe);
     const pp = this.game.player && this.game.player.pos;
-    this.shadows.update(dt, sunDir, pp && !(this.game.admin && this.game.admin.active) ? v.at.set(pp[0], pp[1], pp[2]) : camPos);
+    this.shadows.update(dt, sunDir, pp && !(this.game.admin && this.game.admin.camOn) ? v.at.set(pp[0], pp[1], pp[2]) : camPos);
     this.glow.update(dt, camPos, clamp(1 - this.daylight * 1.25 + overcast * 0.2));
   }
 

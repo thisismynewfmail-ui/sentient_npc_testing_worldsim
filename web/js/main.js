@@ -10,6 +10,8 @@ import { Input } from './input.js';
 import { Audio } from './audio.js';
 import { Menu } from './menu.js';
 import { Game } from './game.js';
+import { installIcons } from './icons.js';
+import { uiAlert } from './dialog.js';
 
 const bar = document.getElementById('boot-bar');
 const msg = document.getElementById('boot-msg');
@@ -18,6 +20,7 @@ const step = (f, text) => { bar.style.width = Math.round(f * 100) + '%'; msg.tex
 class Boot {
   async start() {
     try {
+      installIcons();                     // (every icon of the interface, as CSS classes: icons.js)
       step(0.05, 'Checking graphics');
       const canvas = document.getElementById('game');
       const gl = canvas.getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
@@ -71,6 +74,7 @@ class Boot {
       g._resize && g._resize();
       if (s.gameplay && s.gameplay.subtitles === false && g.ui && g.ui.subtitle) g.ui.subtitle.textContent = '';   // switched off: clear at once
       if (reshape && g.entities) g.entities.rebuildAll();
+      if (g.ui && g.ui.updatePortrait) g.ui.updatePortrait(false);     // (your look, changed in Settings: the tray's portrait)
     }
   }
 
@@ -94,9 +98,9 @@ class Boot {
         await g.start();
       } catch (e) {
         console.error(e);
-        alert('Could not start the game: ' + e.message);
         this.game = null;
         await this.showMenu();
+        uiAlert('Could not start the game: ' + e.message, { title: 'The world would not open', icon: 'warn' });
       }
     } finally {
       this._starting = false;

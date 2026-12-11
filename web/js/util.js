@@ -89,12 +89,14 @@ export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild);
 export function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 export const $ = (sel, root = document) => root.querySelector(sel);
 
+// a window: a rounded panel of dark enamel bound in brass, bolted at the corners, its title (with an icon: opts.icon, one
+// of icons.js) on a band across the top and a round close button
 export function panel(title, opts = {}) {
-  const x = h('span', { class: 'x', title: 'Close (Esc)' }, '✕');
+  const x = h('span', { class: 'x', title: 'Close (Esc)' }, h('i', { class: 'ri ri-close' }));
   const body = h('div', { class: 'pbody' + (opts.scroll ? ' scroll' : '') });
   const el = h('div', { class: 'panel brass ' + (opts.cls || ''), id: opts.id || null, style: opts.style || null },
     h('div', { class: 'rivet tl' }), h('div', { class: 'rivet tr' }), h('div', { class: 'rivet bl' }), h('div', { class: 'rivet br' }),
-    h('div', { class: 'ptitle' }, h('span', { class: 'ttl' }, title), opts.extra || null, opts.noclose ? null : x), body);
+    h('div', { class: 'ptitle' }, opts.icon ? h('i', { class: 'ri ti ri-' + opts.icon }) : null, h('span', { class: 'ttl' }, title), opts.extra || null, opts.noclose ? null : x), body);
   el.body = body;
   el.closeBtn = x;
   el.setTitle = (t) => { el.querySelector('.ttl').textContent = t; };

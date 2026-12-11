@@ -402,7 +402,7 @@ export class DisplayFields {
     this.time += dt;
     try { this._untrack(); } catch (err) { this._fail('untrack', err); }
     this._sheaths(dt);                         // first: a held person's body is never drawn without its sheath
-    const cam = g.admin && g.admin.active ? g.admin.camera : g.camera;
+    const cam = g.admin && g.admin.camOn ? g.admin.camera : g.camera;     // (the overseer's while it is drawn)
     if (!cam) return;
     const now = performance.now() / 1000;
     this._valT -= dt;
@@ -497,7 +497,7 @@ export class DisplayFields {
     }
     const v = st.vis, cfg = st.cfg;
     const adm = this.game.admin;
-    const cut = !!(adm && adm.active && adm.cut && y >= adm.cutLevel + 0.5);
+    const cut = !!(adm && adm.cutAt && y >= adm.cutAt() + 0.5);         // (the cutaway as drawn this frame)
     v.grp.visible = dist <= LOD_ANY && !cut;
     if (!v.grp.visible) return;
     const full = dist <= LOD_FULL;
@@ -980,7 +980,7 @@ export class DisplayFields {
   }
 
   _distTo(p) {
-    const g = this.game, cam = g.admin && g.admin.active ? g.admin.camera : g.camera;
+    const g = this.game, cam = g.admin && g.admin.camOn ? g.admin.camera : g.camera;
     if (!cam || !p) return 0;
     return Math.hypot(p[0] + 0.5 - cam.position.x, p[1] - cam.position.y, p[2] + 0.5 - cam.position.z);
   }

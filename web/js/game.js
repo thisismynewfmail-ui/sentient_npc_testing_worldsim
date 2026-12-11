@@ -135,6 +135,7 @@ export class Game extends Emitter {
     const on = (t, fn) => { this._offs = this._offs || []; this._offs.push(L.on(t, fn)); };
     on('welcome', (m) => {
       this.worldName = m.world;
+      this.playerName = m.player.name || null;
       this.player.setPos(m.player.pos);
       this.player.yaw = m.player.yaw || 0;
       this.player.pitch = m.player.pitch || 0;
@@ -145,7 +146,8 @@ export class Game extends Emitter {
       this.env.setWeather(m.weather);
       this.favorite = m.favorite;
       if (this.travel) this.travel.onWelcome();
-      this.ui.notify('system', 'Welcome to ' + m.world + '.');
+      this.ui.updatePortrait(true);
+      this.ui.notify('world', 'Welcome to ' + m.world + '.');
     });
     on('inv', (m) => {
       this.inv.slots = m.inv.slots;
@@ -437,9 +439,7 @@ export class Game extends Emitter {
     if (this._quitting) return;              // a second click while saving does nothing
     this._quitting = true;
     try { this.ui.closeAll(); } catch (e) { console.error(e); }
-    const note = document.createElement('div');
-    note.className = 'saving-note';
-    note.textContent = 'Saving the world...';
+    const note = h('div', { class: 'saving-note' }, h('i', { class: 'ri ri-seal' }), 'Saving the world...');
     document.body.appendChild(note);
     // the server answers once the save is on disk; never wait forever for it
     const saved = apiPost('quit', {}).then(() => true, () => false);
@@ -577,9 +577,11 @@ export class Game extends Emitter {
     this.world.setCenter(this.admin.active ? this.admin.focus.x : p.pos[0], this.admin.active ? this.admin.focus.z : p.pos[2]);
     this.world.update();
     this.player.update(dt);
-    if (this.admin.active) this.admin.update(dt);
-    this.env.update(dt, (this.admin.active ? this.admin.camera : this.camera).position);
-    this.entities.update(dt, this.admin.active ? this.admin.camera : this.camera);
+    // the camera drawn: the overseer's (F6) while in that view or flying between it and your eyes, else your own
+    if (this.admin.camOn) this.admin.update(dt);
+    const view = this.admin.camOn ? this.admin.camera : this.camera;
+    this.env.update(dt, view.position);
+    this.entities.update(dt, view);
     this._chains(dt);
     if (this.displays) this.displays.update(dt);     // (after the people are posed: the cuffs follow their joints)
     this._waypointMarker();
@@ -590,9 +592,8 @@ export class Game extends Emitter {
     this.ui.updateCompass(p.yaw);
     this._targetText();
     document.getElementById('underwater').style.opacity = this.underwater ? '1' : '0';
-    const cam = this.admin.active ? this.admin.camera : this.camera;
-    this.renderer.render(this.scene, cam);
-    if (!this.admin.active) this.player.renderViewmodel(this.renderer);
+    this.renderer.render(this.scene, view);
+    this.player.renderViewmodel(this.renderer);          // (nothing while the arm is out of sight: player.js)
     this.input.endFrame();
   }
 
@@ -621,7 +622,7 @@ export class Game extends Emitter {
         a.set(hk[0], hk[1], hk[2]);              // fixed to its hook on the wall
         c.update(dt, a, b);
       } else if (this.leash && this.leash.id === id && !this.player.dead) {
-        if (this.admin.active) {
+        if (this.admin.camOn) {
           const p = this.player;
           a.set(p.pos[0] - Math.sin(p.yaw) * 0.35 + Math.cos(p.yaw) * 0.25, p.pos[1] + 1.05, p.pos[2] - Math.cos(p.yaw) * 0.35 - Math.sin(p.yaw) * 0.25);
         } else {
@@ -641,7 +642,7 @@ export class Game extends Emitter {
       try { this.waypointShow = localStorage.getItem('waypoint_show') !== '0'; } catch (e) { this.waypointShow = true; }
     }
     const wp = this.waypoint;
-    const on = !!(wp && this.waypointShow && !this.admin.active);
+    const on = !!(wp && this.waypointShow && !this.admin.camOn);
     if (!this._wpm) {
       if (!on) return;
       const grp = new THREE.Group();
@@ -659,8 +660,7 @@ export class Game extends Emitter {
       icon.renderOrder = 999;
       grp.add(beam, icon);
       this.scene.add(grp);
-      const label = h('div', { class: 'wp-label', style: { position: 'fixed', pointerEvents: 'none', color: '#bfe4ff', font: '600 12px sans-serif',
-        textShadow: '0 1px 3px #000', transform: 'translate(-50%, -100%)', whiteSpace: 'nowrap', zIndex: 5 } });
+      const label = h('div', { class: 'wp-label' });         // (a small plate edged in the waypoint's blue: style.css)
       document.body.appendChild(label);
       this._wpm = { grp, beam, icon, label, tex };
     }

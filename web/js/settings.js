@@ -3,6 +3,8 @@
 import { h, panel, clear, titleCase } from './util.js';
 import { apiGet, apiPost } from './net.js';
 import { ACTION_LABELS, keyName } from './input.js';
+import { icon } from './icons.js';
+import { uiConfirm } from './dialog.js';
 
 const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
 
@@ -13,7 +15,7 @@ export class SettingsWindow {
     this.kind = 'settings';
     this.s = JSON.parse(JSON.stringify(boot.settings));
     this.tab = 'controls';
-    this.el = panel('Settings', { id: 'settings' });
+    this.el = panel('Settings', { id: 'settings', icon: 'settings' });
     this.el.style.display = 'flex';
     this.el.style.flexDirection = 'column';
     this.render();
@@ -73,14 +75,15 @@ export class SettingsWindow {
   render() {
     const b = clear(this.el.body);
     b.style.display = 'flex'; b.style.flexDirection = 'column'; b.style.overflow = 'hidden';
-    const tabs = h('div', { class: 'tabs' }, [['controls', 'Controls'], ['keys', 'Key bindings'], ['graphics', 'Graphics'], ['gameplay', 'Gameplay & seasons'], ['appearance', 'Your look'], ['audio', 'Audio'], ['llm', 'AI / LLM']].map(([k, l]) =>
-      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, l)));
+    const tabs = h('div', { class: 'tabs' }, [['controls', 'Controls', 'mouse'], ['keys', 'Key bindings', 'key'], ['graphics', 'Graphics', 'monitor'], ['gameplay', 'Gameplay & seasons', 'dice'],
+      ['appearance', 'Your look', 'mirror'], ['audio', 'Audio', 'speaker'], ['llm', 'AI / LLM', 'chip']].map(([k, l, ic]) =>
+      h('div', { class: 'tab' + (this.tab === k ? ' active' : ''), onclick: () => { this.tab = k; this.render(); } }, icon(ic), l)));
     const body = h('div', { class: 'scroll', style: { flex: '1', padding: '8px 4px' } });
     b.appendChild(tabs);
     b.appendChild(body);
     this[this.tab](body);
-    b.appendChild(h('div', { class: 'row', style: { paddingTop: '8px' } }, h('span', { class: 'muted' }, 'Changes are saved immediately.'),
-      h('button', { class: 'btn danger right', onclick: async () => { if (!confirm('Reset all settings to defaults?')) return; const r = await apiPost('settings/reset', {}); this.boot.applySettings(r); this.s = JSON.parse(JSON.stringify(r)); this.render(); } }, 'Reset to defaults')));
+    b.appendChild(h('div', { class: 'row', style: { paddingTop: '10px' } }, icon('seal'), h('span', { class: 'muted' }, 'Changes are saved immediately.'),
+      h('button', { class: 'btn danger right', onclick: async () => { if (!(await uiConfirm('Every setting back to its default - your keys, graphics, gameplay, look, sound and the LLM?', { title: 'Reset settings', ok: 'Reset', okIcon: 'reset', danger: true, icon: 'settings' }))) return; const r = await apiPost('settings/reset', {}); this.boot.applySettings(r); this.s = JSON.parse(JSON.stringify(r)); this.render(); } }, icon('reset'), 'Reset to defaults')));
   }
 
   controls(el) {
@@ -183,7 +186,7 @@ export class SettingsWindow {
     el.appendChild(this.row('Timeout (s)', this.text('llm.timeout', { num: true, width: '120px' })));
     el.appendChild(this.row('Parallel requests', this.text('llm.concurrency', { num: true, width: '120px' })));
     const out = h('div', { style: { marginTop: '10px' } });
-    const btn = h('button', { class: 'btn primary', onclick: () => this.probe(out, true) }, 'Test connection & read endpoint settings');
+    const btn = h('button', { class: 'btn primary', onclick: () => this.probe(out, true) }, icon('chip'), 'Test connection & read endpoint settings');
     el.appendChild(h('div', { class: 'row', style: { marginTop: '10px' } }, btn));
     el.appendChild(out);
     this.probe(out, false);
