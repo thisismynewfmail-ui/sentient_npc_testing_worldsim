@@ -318,23 +318,22 @@ class DisplayStands:
         return nt
 
     def _holders(self):
-        """Who the records say is held where: {(x, y, z): nid} of the living."""
+        """Who the records say is held where: {(x, y, z): nid} of the living - the people in the world by their own
+        record, the rest by the index's mirror of it (as check() reads them)."""
         out = {}
         mgr = self.s.npcs
+        for nid, n in mgr.active.items():
+            if n.alive and n.d.get("display"):
+                c = cell_of(n.d["display"])
+                if c is not None:
+                    out[c] = nid
         for nid, sm in mgr.index.items():
             at = sm.get("display")
-            if not at or not sm.get("alive"):
+            if not at or not sm.get("alive") or nid in mgr.active:
                 continue
-            n = mgr.active.get(nid)
-            if n is not None:
-                d = n.d.get("display")
-                if not d:
-                    continue
-                at = d["at"]
-            try:
-                out[(int(at[0]), int(at[1]), int(at[2]))] = nid
-            except (TypeError, ValueError, IndexError):
-                continue
+            c = cell_of({"at": at})
+            if c is not None:
+                out.setdefault(c, nid)
         return out
 
     # ================================================================== persistence
