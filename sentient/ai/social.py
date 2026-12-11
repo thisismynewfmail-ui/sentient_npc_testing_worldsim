@@ -12,6 +12,8 @@ from ..core.rng import clamp
 from ..items import items as I
 from .llm import extract_json
 from . import display_mind as DM          # a person held in an NPC Display Stand's field answers from it (sim/display.py)
+from . import trauma as TR                # ... and someone who was held in one carries it (ai/trauma.py)
+from . import rating as RATING            # the 18+ helpers (mature language for the stand's people only)
 
 TOPICS = ["greeting", "weather", "work", "gossip", "compliment", "complaint", "joke", "news", "flirt", "philosophy", "faith",
           "insult", "family", "hobby", "money"]
@@ -222,7 +224,7 @@ def persona_prompt(npc, ctx, other_name="the traveller", other_id=None):
     if other_id and player is not None and other_id == player.id:
         from .society import outfit_words
         seen = " They are wearing %s." % outfit_words(player.outfit)     # people notice what you wear
-    return ("You are %s, a %d-year-old %s %s living in %s. %s\nPersonality: %s.\nValues: %s.\nCurrently: %s; feeling %s.\n"
+    out = ("You are %s, a %d-year-old %s %s living in %s. %s\nPersonality: %s.\nValues: %s.\nCurrently: %s; feeling %s.\n"
             "You are wearing: %s. You know what you look like and what you are wearing.\nYou are talking to %s. %s %s\n"
             "Stay in character, speak naturally in 1-3 short sentences, never mention being an AI or a game. "
             "Do not write actions in asterisks or brackets - choose an action in the react tool instead; whatever you agree to do, "
@@ -231,6 +233,13 @@ def persona_prompt(npc, ctx, other_name="the traveller", other_id=None):
                                       ", ".join("%s %.1f" % kv for kv in sorted(npc.values.items(), key=lambda kv: -kv[1])[:5]),
                                       npc.d.get("activity", "idle") + " at " + place, emos or "calm", outfit or "nothing at all",
                                       other_name, reltxt + seen, ("You remember: " + mem) if mem else ""))
+    # the NPC Display Stand (ai/display_mind.py, ai/trauma.py, ai/rating.py): held in a field - what that is like, and
+    # (18+, with Strong language on) the mature rule; once held in one - what still haunts them.  Empty for everyone else.
+    if npc.d.get("display"):
+        out += DM.persona_clause(npc, ctx) + RATING.persona_rule(ctx)
+    if npc.d.get("trauma"):
+        out += TR.persona(npc, ctx)
+    return out
 
 
 TOOLS = [

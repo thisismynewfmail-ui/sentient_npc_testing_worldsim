@@ -24,6 +24,8 @@ from . import actions as A
 from . import society as SOC2
 from . import situation as SIT
 from . import journey as JOURNEY          # explorers v2: expedition actions and their candidates
+from . import display_mind as DM          # the NPC Display Stand: witnesses of a held person, rescuers (sim/display.py)
+from . import trauma as TR                # lasting harm from being held in a field: keeping away from whoever did it
 
 GROUPS = ["sleep", "eat", "drink", "hygiene", "work", "shop", "social", "leisure", "dress", "safety", "curiosity", "chores",
           "travel", "worship"]
@@ -214,6 +216,9 @@ class Brain:
         drop = ctx.stuck_high(n)
         if drop:
             add(2.5, A.GetDown, "I'm stuck up here", drop=drop)
+        # once held in a Display Stand's field, and it still haunts them: keep away from the one who did it (ai/trauma.py)
+        if n.d.get("trauma"):
+            TR.candidates(ctx, n, add)
         # underdressed and minding it: they keep away from people (no company, chats, visits, outings or curiosity)
         exposed = n.modesty_exposure() > 0.25 and n.values.get("modesty", 0.5) > 0.25
         noise = None if exposed else ctx.recent_noise(n)
@@ -343,6 +348,10 @@ class Brain:
                         and not (n.d.get("indecency_reported") or {}).get(tid):
                     n.d.setdefault("indecency_reported", {})[tid] = now
                     ctx.report_indecency(n, tid)
+        # --- someone held in a Display Stand's field in sight (a look, pleading with the captor), or a strange device
+        # come across (the curious look it over): ai/display_mind.py
+        if n.d.get("display_seen") or n.d.get("device_nudge"):
+            DM.witness_candidates(ctx, n, add)
         # --- company: had enough of people / missing them ---------------------------
         crowd = SOC2.crowded(n)
         if crowd > 0.25 and getattr(n, "near_people", 0) > 1.0 and not sch["night"]:
@@ -446,6 +455,8 @@ class Brain:
             self._captive(ctx, n, sit, add, fear)
             if sit.get("b", 0.0) < 0.2 and getattr(ctx, "captives", None):
                 self._rescue(ctx, n, add)
+            if sit.get("b", 0.0) < 0.2 and getattr(ctx, "displayed", None):
+                DM.rescue_candidates(ctx, n, add)          # someone held in a Display Stand's field: free them
         return out
 
     def _captive(self, ctx, n, sit, add, fear):
