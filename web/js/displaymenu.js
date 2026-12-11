@@ -70,6 +70,7 @@ class DisplayMenu {
     if (Number(m.v) < this.v) return;                               // (a late, older state)
     this.v = Number(m.v) || 0;
     if (m.occ !== this.occ) { this.name = m.name || null; this.pf = 1; } else if (!this.name) this.name = m.name || null;
+    if (Number.isFinite(m.pf)) this.pf = m.pf;                      // (the occupant's body factor: the comfort meter)
     this.occ = m.occ || null;
     this.since = Number.isFinite(m.since) ? m.since : null;
     if (Number.isFinite(m.cool)) this.coolUntil = m.cool;

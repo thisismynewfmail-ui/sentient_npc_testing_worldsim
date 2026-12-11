@@ -298,11 +298,13 @@ class DisplayStands:
         cfg = clean_cfg(t.get("cfg"))[0]
         occ = t.get("occ")
         n = self.s.npcs.active.get(occ) if occ else None
-        lim = (n.d.get("display") or {}).get("lim") if n is not None and n.d.get("display") else None
+        held = n is not None and n.d.get("display")
+        lim = (n.d.get("display") or {}).get("lim") if held else None
         if lim is None:
             lim = self._room(cell, 1.75, cfg)
+        # pf: the occupant's body factor, so an open panel's comfort meter stays right when someone else is put in
         return {"t": "display_state", "pos": list(cell), "cfg": cfg, "v": int(t.get("v") or 0), "occ": occ, "name": t.get("name"),
-                "since": t.get("since"), "cool": t.get("cool") or 0.0, "lim": lim, "gone": False}
+                "since": t.get("since"), "cool": t.get("cool") or 0.0, "lim": lim, "pf": round(self._pf(n), 3) if held else 1.0, "gone": False}
 
     def _broadcast_state(self, cell, tile=None):
         t = tile if tile is not None else self.tile(cell, create=False)
