@@ -4705,6 +4705,8 @@ class NPCManager:
         bb = self.active.get(bid_)
         if bb is None or not bb.alive or bb.sleeping:
             return False
+        if bb.d.get("display") or a.d.get("display"):
+            return False                          # held in a Display Stand's field: no small talk (sim/display.py)
         br = self.brains.get(bid_)
         if br and br.current and br.current.group in ("work", "safety", "combat"):
             return False
@@ -4720,6 +4722,8 @@ class NPCManager:
         bb = self.active.get(bid_)
         if bb is None or not bb.alive:
             return False
+        if bb.d.get("display") or a.d.get("display"):
+            return False                          # held in a Display Stand's field: the conversation ends (sim/display.py)
         speaker, listener = (a, bb) if self.convos.get(a.id, {}).get("turn", 0) % 2 == 0 else (bb, a)
         now = self.now()
         # topics from memory and intentions (news, a crime to report, something to buy) compete with small talk
@@ -5797,6 +5801,8 @@ class NPCManager:
         if n.d.get("display") and getattr(self.s, "displays", None) is not None:
             # held in a Display Stand's field (sim/display.py): nothing gets through the field to them but words and
             # blows - and a crafted message can't get round the held menu
+            if a in ("release", "field") and not p.body.alive:
+                return
             if a == "release":
                 self.s.displays.release(n, "menu", by=p.id, conn=conn)
                 return

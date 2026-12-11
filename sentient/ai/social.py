@@ -11,6 +11,7 @@ import random
 from ..core.rng import clamp
 from ..items import items as I
 from .llm import extract_json
+from . import display_mind as DM          # a person held in an NPC Display Stand's field answers from it (sim/display.py)
 
 TOPICS = ["greeting", "weather", "work", "gossip", "compliment", "complaint", "joke", "news", "flirt", "philosophy", "faith",
           "insult", "family", "hobby", "money"]
@@ -279,6 +280,8 @@ def classify(text):
 
 
 def template_reply(rng, npc, text, ctx, player):
+    if npc.d.get("display"):
+        return DM.reply(rng, npc, text, ctx, player)      # held in a Display Stand's field (ai/display_mind.py)
     intent = classify(text)
     rel = npc.mind.rel_of(player)
     like = rel["like"]
