@@ -105,6 +105,8 @@ class Player:
         self.waypoint = None      # [x, y, z] of the waypoint block set down last: respawn there, L to go back
         self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint, 4: an NPC Display Stand)
         self.visited = None       # ids of the towns the player has been inside (fast travel, sim/travel.py); None until known
+        self.discovered = None    # ids of the towns the player has come within sight of (on their map; sim/travel.py); None until known
+        self.found_sites = None   # "site:<id>" of the sites of the lost age the player has come upon themselves (on their map)
         self.map_view = None      # the world map's view when last closed: {"cx", "cz", "scale"} (sim/travel.py)
         self.marker = None        # the map marker set with a right-click: {"x", "z", "y"} (y from the world map) or None
         self.flying = False       # flying in creative mode (a double-press of Space in the browser); never saved
@@ -223,6 +225,8 @@ class Player:
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
                 "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit,
                 "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None,
+                "discovered": sorted(self.discovered) if self.discovered is not None else None,
+                "found_sites": sorted(self.found_sites) if self.found_sites is not None else None,
                 "map_view": self.map_view, "marker": self.marker, "display_presets": self.display_presets}
 
     @classmethod
@@ -241,6 +245,11 @@ class Player:
                 setattr(p, k, d[k])
         if isinstance(d.get("visited"), list):
             p.visited = [str(v) for v in d["visited"]]   # (a save from before fast travel has none: sim/travel.py fills it in)
+        # (a save from before the map showed only what you have found has neither: sim/travel.py starts them from the visited)
+        if isinstance(d.get("discovered"), list):
+            p.discovered = [str(v) for v in d["discovered"]]
+        if isinstance(d.get("found_sites"), list):
+            p.found_sites = [str(v) for v in d["found_sites"] if str(v).startswith("site:")]
         p.map_view = clean_map_view(d.get("map_view"))   # (older saves have neither: the map opens on you, no marker)
         p.marker = clean_marker(d.get("marker"))
         p.display_presets = clean_presets(d.get("display_presets"))

@@ -9,8 +9,9 @@ road the world waits: the journey's hours are worked through over a few ticks, t
 
 Files: `sentient/sim/travel.py` (the `Travel` subsystem), `sentient/sim/session.py` (the hooks: `_tick`, `_handle`,
 `_save_locked`, `stop`), `sentient/sim/npcs.py` (`bg_dispatch`, `bg_collect`, `BG_SPAN`), `sentient/sim/player.py`
-(`visited`, `map_view`, `marker`), `sentient/sim/explorers.py` (`materialize`, `_stand_spot`), `web/js/map.js` (visited
-towns, sites, the travel panel, live explorers, the marker, creative mode), `web/js/travel.js` (the screen on the road),
+(`visited`, `discovered`, `found_sites`, `map_view`, `marker`), `sentient/sim/explorers.py` (`materialize`, `_stand_spot`),
+`web/js/map.js` (your map: the towns and sites you have found, the travel panel, live explorers, the marker, the key's
+filter, creative mode), `web/js/travel.js` (the screen on the road),
 `web/js/beacon.js` (the marker in the world), `tests/test_fast_travel.py`, `tests/test_map_creative.py`,
 `tools/travel_shots.mjs`, `tools/map_creative_check.mjs`.
 
@@ -22,6 +23,19 @@ towns, sites, the travel panel, live explorers, the marker, creative mode), `web
 `player.visited` is added, with a note that it is now on the map. Hidden towns count only once discovered
 (`Session.town_known`). A save without the field (older than fast travel) starts with the start town, the town the
 player stands in, their home's town and their bed's (`_init_visited`).
+
+### What is on your map (`Travel.look_about`, `discovered`, `found_sites`)
+
+Outside creative mode the world map shows only what the player has found. Every second (`Travel.step`) `look_about`
+puts on it every known town within sight - `SIGHT_TOWN` (80 blocks) beyond its edge, visited or not - in
+`player.discovered`, and every site of the lost age within `SIGHT_SITE` (48 blocks) in `player.found_sites`
+("site:<id>"); each is announced once (a `discovery` notice: "You can see Serapacia from here, a village: it is on your map
+now.") and an open map is told (`{"t": "map_found"}`: it asks `GET /api/travel` again). A hidden town found by the player
+is announced by `Session.discover_town` already, so it goes on quietly. `Travel.discovered()` - what `GET /api/travel`
+returns as `discovered` - is the visited towns, the seen ones and the hidden peoples' towns once anyone has found them
+(they are in the news); `found_sites()` is the sites explorers have found and told of (`_known_sites`) and the player's
+own, and `places()` lists those. Explorers away from home are always on the map. A save from before (no `discovered`)
+starts from its visited towns, and its first look about is quiet. In creative mode the map shows everything regardless.
 
 ### The plan (`Travel._compute`, `GET /api/travel/plan?to=<town id>`)
 

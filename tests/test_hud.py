@@ -8,16 +8,20 @@ HUD (ui.js), the overseer's view (admin.js) and every window.
     age, every road material, every kind and state of a party of explorers has its own picture and a line in the map
     key; every drawing function runs for every kind and state on a canvas without an error;
   * in the browser (headless Chromium, a small world of its own): the HUD's instruments - the dial's three rings with
-    the health in its heart, six needs with bars that follow the server, the mode buttons, the purse, the compass with
-    the day wheel and the weather, the portrait drawn; F4 folds the needs away into the dial (and the rings draw back,
+    the health in its heart, six needs with gauges that follow the server, the mode buttons, the purse, the compass with
+    the day wheel and the weather, the portrait drawn; the tray with no box round it, every need named in full and its
+    figure on the plate (not over the fill), large enough to read at 1280 x 720, the wellbeing gauge's mood word and
+    colour; F4 folds the needs away into the dial (and the rings draw back,
     the creative face turns) and back again; F6 flies the camera out of your eyes to the overseer's view - starting
     where your eyes are, continuous, ending at the overseer's place with its field of view - and back, ending exactly in
     your eyes, the tools sliding in and out; the mode buttons do the same when clicked; the conditions over the tray
     (all fourteen that can be at once), a notice of every kind, the weather pod for every weather; the map's key in every tab, every
     picture its own size (not stretched), a right-click over the key setting and taking away the marker, the zoom
-    buttons; every window and every tab opened (inventory, journal, settings, pause, death, a conversation, F2
+    buttons; your map in survival - only the towns you have been to or seen, an unseen town not there to click - and every
+    town and site in creative mode; the key's switches: a kind alone (its count, its chip, the badge, the tab's dot, the
+    rest hidden), hovering an entry, "Show all", the roads' lengths and a road kind alone, a double-click for one kind; every window and every tab opened (inventory, journal, settings, pause, death, a conversation, F2
     inspection, shop, exchange, realtor, party, container, station, creature, reading, writing, the sign editor, the
-    Display Stand's panel, the travel screen) - and every icon in the page a known one; a question asked in the game's
+    Display Stand's panel, the travel screen) - and every icon in the page a known one; the sign editor called Sign; a question asked in the game's
     own style (dialog.js), which Escape answers without closing the window behind it; no console errors.
 
     python tests/test_hud.py [--no-browser] [--keep] [--shots=DIR]
@@ -254,7 +258,7 @@ try {
   // ---- the instruments
   out.hud = await G(() => {
     const g = window.__boot.game, q = (s) => document.querySelectorAll(s).length, u = g.hud;
-    const bar = (k) => parseFloat(document.querySelectorAll('#meters .need .nb > div')[k].style.width);
+    const bar = (k) => parseFloat(document.querySelectorAll('#meters .need .fill')[k].style.width);
     const c = document.querySelector('#meters .portrait canvas');
     let painted = 0;
     try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++; } catch (e) { painted = -1; }
@@ -266,11 +270,40 @@ try {
       clock: document.querySelector('#topbar .pod-clock .pod-main').textContent, weather: document.querySelector('#topbar .pod-weather .pod-main').textContent,
       heading: document.querySelector('#topbar .heading').textContent };
   });
+  // the tray: no box round it; every need named and its figure on the dark plate (never over the coloured fill), both
+  // big enough to read at this size (on the screen: the HUD's scale counted)
+  out.tray = await G(() => {
+    const tray = document.querySelector('#meters .tray'), cs = getComputedStyle(tray);
+    const hs = parseFloat(getComputedStyle(document.getElementById('hud')).getPropertyValue('--hs')) || 1;
+    const px = (el) => parseFloat(getComputedStyle(el).fontSize) * hs;
+    const labs = [...document.querySelectorAll('#meters .need .lab')], vals = [...document.querySelectorAll('#meters .need .val')];
+    return { box: cs.backgroundImage === 'none' && parseFloat(cs.borderTopWidth) === 0 && cs.boxShadow === 'none', hs: Math.round(hs * 1000) / 1000,
+      compact: document.getElementById('hud').classList.contains('compact'), labels: labs.map((l) => l.textContent),
+      whole: labs.every((l) => l.offsetWidth > 0 && l.scrollWidth <= l.clientWidth + 1), outside: vals.every((v) => !v.closest('.tube') && v.textContent.length > 0),
+      valPx: Math.min(...vals.map(px)), labPx: Math.min(...labs.map(px)), vals: vals.map((v) => v.textContent),
+      wb: document.querySelector('#meters .wb .word').textContent, wbVal: document.querySelector('#meters .wb .val').textContent,
+      mood: tray.style.getPropertyValue('--mood') };
+  });
   await shot('hud');
+  // a wider window: room in the tray for your portrait - drawn as soon as it shows
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await sleep(2000);
+  out.wide = await G(() => {
+    const c = document.querySelector('#meters .portrait canvas');
+    let painted = 0;
+    try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++; } catch (e) { painted = -1; }
+    return { compact: document.getElementById('hud').classList.contains('compact'), shown: c.clientWidth > 0, painted };
+  });
+  await shot('hud_wide');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await sleep(800);
   // ---- F4: the needs fold away into the dial, and back
   await G(() => window.__boot.game.link.send({ t: 'creative', on: true }));
   await page.waitForFunction(() => window.__boot.game.creative, null, { timeout: 30000 });
-  await sleep(1300);
+  // (the fold is a CSS transition: on a busy software-rendered page its frames can come late - wait for it to end)
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#meters .tray')).opacity === '0'
+    && parseFloat(getComputedStyle(document.querySelector('#meters .dial .arc-v.hp')).strokeDashoffset) > 99.5, null, { timeout: 15000 }).catch(() => null);
+  await sleep(300);
   out.creative = await G(() => {
     const cs = (s) => getComputedStyle(document.querySelector(s));
     return { cls: document.getElementById('hud').classList.contains('creative'), tray: cs('#meters .tray').opacity, conds: cs('#meters .conds').opacity,
@@ -281,7 +314,9 @@ try {
   await shot('creative');
   await G(() => window.__boot.game.link.send({ t: 'creative', on: false }));
   await page.waitForFunction(() => !window.__boot.game.creative, null, { timeout: 30000 });
-  await sleep(2200);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#meters .tray')).opacity === '1'
+    && [...document.querySelectorAll('#meters .need')].every((n) => getComputedStyle(n).opacity === '1'), null, { timeout: 15000 }).catch(() => null);
+  await sleep(300);
   out.survival = await G(() => {
     const cs = (s) => getComputedStyle(document.querySelector(s));
     return { cls: document.getElementById('hud').classList.contains('creative'), tray: cs('#meters .tray').opacity,
@@ -360,6 +395,65 @@ try {
     }
     res.civs = ((g.mapInfo && g.mapInfo.civs) || []).length;
     key.querySelector('.mk-tab[data-k=towns]').click();
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // survival: your map - the towns you have been to or seen, nothing else (every town is known to the game)
+    const tr = await (await fetch('/api/travel')).json();
+    const found = new Set([...(tr.discovered || []), ...(tr.visited || [])]);
+    const on = m._mapTowns();
+    res.your = { all: g.mapInfo.towns.length, onMap: on.length, onlyFound: on.every((t) => found.has(t.id)), found: found.size,
+      here: tr.here ? on.some((t) => t.id === tr.here) : on.some((t) => (tr.visited || []).includes(t.id)) };
+    const unseen = g.mapInfo.towns.find((t) => !found.has(t.id));
+    if (unseen) {
+      const cx = m.cx, cz = m.cz, sc = m.scale;
+      m.cx = unseen.x; m.cz = unseen.z; m.scale = 1; m.draw();
+      res.your.unseenClick = !!m._placeAt(m.canvas.clientWidth / 2, m.canvas.clientHeight / 2);
+      m.cx = cx; m.cz = cz; m.scale = sc; m.draw();
+    }
+    // the key's switches: the kind of your home town alone, the counts, the filter's chips, "Show all"
+    const home = on.find((t) => t.id === tr.here) || on[0];
+    if (home) {
+      const r = key.querySelector('.mk-row.sw[data-cat=town][data-val=' + home.type + ']');
+      const n0 = r.querySelector('.mk-n').textContent;
+      r.click(); await wait(150);
+      const bar = key.querySelector('.mk-filter');
+      res.sw = { kind: home.type, count: n0, want: String(on.filter((t) => t.type === home.type).length), on: r.classList.contains('on'), bar: !bar.classList.contains('hidden'),
+        chip: (bar.querySelector('.mk-chip') || {}).textContent || '', badge: !key.querySelector('.mk-badge').classList.contains('hidden'),
+        dot: key.querySelector('.mk-tab[data-k=towns]').classList.contains('has'), shown: Object.assign({}, m.shown),
+        onlyKind: m._mapTowns().filter((t) => m._passTown(t)).every((t) => t.type === home.type), sitesHidden: m._sites().every((q) => !m._passSite(q)),
+        offRows: key.querySelectorAll('.mk-row.sw.off').length + key.querySelectorAll('.mk-row.sw.none').length };
+      // hover: every such place glows (the preview) - drawn without a fault
+      r.dispatchEvent(new MouseEvent('mouseenter')); await wait(120);
+      res.sw.hover = m.keyHover && m.keyHover.val === home.type;
+      r.dispatchEvent(new MouseEvent('mouseleave'));
+      key.querySelector('.mk-all').click(); await wait(150);
+      res.sw.cleared = Object.values(m.filter).every((v) => v.size === 0) && bar.classList.contains('hidden') && key.querySelector('.mk-badge').classList.contains('hidden');
+    }
+    // the roads: how long each kind is, a switch of its own (the towns stay)
+    key.querySelector('.mk-tab[data-k=routes]').click(); await wait(120);
+    res.roads = [...key.querySelectorAll('.mk-row.sw[data-cat=line]')].map((x) => x.querySelector('.mk-n').textContent);
+    const road = key.querySelector('.mk-row.sw[data-cat=line]:not(.none)');
+    if (road) {
+      road.click(); await wait(120);
+      res.roadOnly = { towns: m._mapTowns().every((t) => m._passTown(t)), others: [...key.querySelectorAll('.mk-row.sw[data-cat=line]')].filter((x) => x !== road && !x.classList.contains('none')).every((x) => x.classList.contains('off')) };
+      road.click(); await wait(120);
+    }
+    key.querySelector('.mk-tab[data-k=towns]').click(); await wait(120);
+    // creative mode (F4): every town and site on the map - and a double-click shows a kind alone
+    g.link.send({ t: 'creative', on: true });
+    for (let i = 0; i < 80 && !(g.creative && m.creative && m.places.some((q) => q.kind === 'site')); i++) await wait(150);
+    await wait(600);
+    const hiddenN = m.places.filter((q) => q.kind === 'town').length;
+    res.creative = { onMap: m._mapTowns().length, want: g.mapInfo.towns.length + hiddenN, hidden: hiddenN, sites: m._sites().length };
+    const vil = [...key.querySelectorAll('.mk-row.sw[data-cat=town]')].find((x) => !x.classList.contains('none') && x.dataset.val !== (home && home.type));
+    if (vil) {
+      vil.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(150);
+      res.creative.solo = { kind: vil.dataset.val, only: [...m.filter.town].join(','), shown: m.shown.towns, want: m._mapTowns().filter((t) => t.type === vil.dataset.val).length };
+      key.querySelector('.mk-all').click(); await wait(120);
+    }
+    g.link.send({ t: 'creative', on: false });
+    for (let i = 0; i < 80 && (g.creative || m.creative); i++) await wait(150);
+    await wait(600);
+    res.back = { onMap: m._mapTowns().length };
     const kb = key.getBoundingClientRect();
     const rc = (on) => key.dispatchEvent(new MouseEvent('mousedown', { button: 2, clientX: kb.left + kb.width / 2, clientY: kb.top + kb.height / 2, bubbles: true }));
     rc(); res.markerSet = !!g.marker;
@@ -516,7 +610,18 @@ def browser_part(node, keep, shots):
               % (hd.get("hp"), hd.get("health"), hd.get("food"), round(hd.get("hunger", 0), 1), hd.get("water"), round(hd.get("thirst", 0), 1)))
         check(hd.get("liveOn") and re.match(r"^-?¤[\d.,]+$", hd.get("wallet", "")) is not None,
               "you are Live, and your purse shows what you carry (%s, %s)" % (hd.get("wallet"), hd.get("walletV")))
-        check(hd.get("painted", 0) > 200, "your portrait is drawn in the tray (%s pixels)" % hd.get("painted"))
+        ty, wd = res.get("tray") or {}, res.get("wide") or {}
+        check((ty.get("compact") or hd.get("painted", 0) > 200) and not wd.get("compact") and wd.get("shown") and wd.get("painted", 0) > 200,
+              "your portrait is drawn in the tray - left out of a narrow window's (%s), drawn as soon as there is room (%s)"
+              % ("compact" if ty.get("compact") else "%s pixels" % hd.get("painted"), wd))
+        check(ty.get("box") and ty.get("labels") == ["Food", "Water", "Energy", "Warmth", "Hygiene", "Bladder"] and ty.get("whole") and ty.get("outside"),
+              "the tray has no box round it; every need is named in full, its figure on the plate beside the name, not over the fill (%s)"
+              % {k: ty.get(k) for k in ("box", "labels", "whole", "outside", "vals")})
+        check(ty.get("valPx", 0) >= 10.5 and ty.get("labPx", 0) >= 8.0,
+              "... large enough to read at 1280 x 720 (figures %.1f px, names %.1f px on the screen; scale %s%s)"
+              % (ty.get("valPx", 0), ty.get("labPx", 0), ty.get("hs"), ", compact: no portrait" if ty.get("compact") else ""))
+        check(ty.get("wb") in ("Thriving", "Content", "Getting by", "Uneasy", "Struggling", "Miserable") and re.match(r"^\d+%$", ty.get("wbVal", "")) and ty.get("mood"),
+              "the wellbeing gauge says how it is going in a word and a figure, its colour on the tray (%s, %s, %s)" % (ty.get("wb"), ty.get("wbVal"), ty.get("mood")))
         check(re.match(r"^\d\d:\d\d$", hd.get("clock", "")) is not None and hd.get("weather") and re.match(r"^[NESW]{1,2} \d+°$", hd.get("heading", "")) is not None,
               "the day wheel's time, the weather and your heading (%s, %s, %s)" % (hd.get("clock"), hd.get("weather"), hd.get("heading")))
         cr, sv = res.get("creative") or {}, res.get("survival") or {}
@@ -568,12 +673,33 @@ def browser_part(node, keep, shots):
               "the map's key: 13 settlements and 4 marks, 6 sites and 3 marks, 4 roads, a river and 2 journeys, 13 for life, every realm known (%s, %s realms)" % (tabs, mp.get("civs")))
         sizes = set(mp.get("sizes") or [])
         check(sizes and sizes <= {"30x24", "64x20"}, "every picture in the key its own size, none stretched (%s)" % sorted(sizes))
+        yr = mp.get("your") or {}
+        check(yr.get("onMap", 0) >= 1 and yr.get("onlyFound") and yr.get("here") and yr.get("onMap", 0) < yr.get("all", 0) and yr.get("unseenClick") is False,
+              "survival: your map shows only the towns you have been to or seen (%d of %d, your town among them), an unseen town is not there to click (%s)"
+              % (yr.get("onMap", 0), yr.get("all", 0), yr))
+        sw = mp.get("sw") or {}
+        check(sw.get("count") == sw.get("want") and sw.get("on") and sw.get("bar") and sw.get("badge") and sw.get("dot") and sw.get("onlyKind") and sw.get("sitesHidden")
+              and (sw.get("shown") or {}).get("sites") == 0 and (sw.get("shown") or {}).get("exps") == 0 and sw.get("offRows", 0) >= 12,
+              "the key: a click shows that kind alone (%s: %s on your map), the rest of the land's places hidden, its chip, the badge and the tab's dot (%s)"
+              % (sw.get("kind"), sw.get("count"), {k: sw.get(k) for k in ("on", "bar", "chip", "badge", "dot", "shown", "offRows")}))
+        check(sw.get("hover") and sw.get("cleared"), "... hovering an entry lights its places; \"Show all\" brings everything back (%s)" % {k: sw.get(k) for k in ("hover", "cleared")})
+        ro = mp.get("roadOnly") or {}
+        check(len(mp.get("roads") or []) == 5 and all(re.match(r"^[\d.]+ (k?m)$", x) for x in mp.get("roads") or []) and ro.get("towns") and ro.get("others"),
+              "the routes: how long each kind of road and the rivers are; a road kind alone leaves the towns drawn (%s, %s)" % (mp.get("roads"), ro))
+        cv = mp.get("creative") or {}
+        so = cv.get("solo") or {}
+        check(cv.get("onMap") == cv.get("want") and cv.get("sites", 0) > 0 and (mp.get("back") or {}).get("onMap") == yr.get("onMap"),
+              "creative mode: every town on the map (%d, %d of them hidden peoples'), every site (%d) - and back in survival your map again (%s)"
+              % (cv.get("onMap", 0), cv.get("hidden", 0), cv.get("sites", 0), (mp.get("back") or {}).get("onMap")))
+        check(so.get("only") == so.get("kind") and so.get("shown") == so.get("want") and so.get("want", 0) > 0,
+              "... a double-click shows one kind alone (%s: %s of them)" % (so.get("kind"), so.get("shown")))
         check(mp.get("markerSet") and mp.get("markerGone"), "a right-click over the key sets the marker there, another takes it away")
         check(abs((mp.get("zoom") or 0) - 1.25) < 0.01 and mp.get("closed") and mp.get("opened"), "the zoom button zooms in; the key folds and opens (%s)" % mp)
         wins = res.get("windows") or {}
         want_tabs = {"inventory": 3, "journal": 5, "settings": 7, "inspect": 6}
         badw = {k: v for k, v in wins.items() if v.get("error") or not v.get("open") or not v.get("titleIcon") or (k in want_tabs and v.get("tabs") != want_tabs[k])}
         check(len(wins) == 19 and not badw, "every window opens with its icon, every tab of them opened too (%d windows; %s)" % (len(wins), badw))
+        check((wins.get("sign") or {}).get("title") == "Sign", "the sign editor is called Sign (%r)" % (wins.get("sign") or {}).get("title"))
         ic = res.get("icons") or {}
         check(ic.get("n", 0) > 400 and not ic.get("bad"), "every icon in every window is a known one (%d seen; %s)" % (ic.get("n", 0), ic.get("bad")))
         dg = res.get("dialog") or {}

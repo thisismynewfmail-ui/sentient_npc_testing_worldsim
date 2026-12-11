@@ -107,6 +107,10 @@ travel) starts with the start town, the town the player stands in, their home's 
 town's `bg_t` (in its town state) is the time its background life has been simulated to; after a long jump it may lag
 the clock and is caught up by the next jobs (see travel.md).
 
+`player.json` keeps what is on the player's map too: `discovered` (the ids of the towns they have come within sight of)
+and `found_sites` ("site:<id>" of the sites of the lost age they have come upon themselves); a save without them (older)
+starts from its visited towns and fills the rest in quietly at the first look about (`Travel.look_about`, travel.md).
+
 `player.json` also keeps `map_view` (`{"cx", "cz", "scale"}`: where the world map was looking and how far it was zoomed when
 it was last closed) and `marker` (`{"x", "z", "y"}`: the map marker, y the ground height by the world map; null when none).
 Both are checked on load (`player.clean_map_view`, `clean_marker`: anything that is not numbers is dropped) and a save

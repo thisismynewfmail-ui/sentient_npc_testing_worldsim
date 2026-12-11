@@ -15,7 +15,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `ui.js` | the HUD (the vitals dial and its mode buttons, the needs tray, conditions, compass, day wheel and weather, status, notices, hotbar, canister), the window manager, item slots, tooltips |
 | `icons.js` | every interface icon (about 145 pictures under some 210 names - `trade` is `scales`, `money` is `coin`... - each a 24 x 24 vector picture served as a CSS class `ri ri-<name>`), and which icon goes with a notice kind, a weather, a season |
 | `panels.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, the overseer's view (F6) and its camera flight, diagnostics (F7) and Full NPC Debug (F10) |
-| `map.js`, `mapicons.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker, the map key), its pictures (settlement medallions, site plaques, roads by material, rivers...), and the screen while on the road |
+| `map.js`, `mapicons.js`, `travel.js` | the world map (your map: the towns and sites you have found; the travel panel, explorers away from home, live, the marker, the map key and its filter), its pictures (settlement medallions, site plaques, roads by material, rivers...), and the screen while on the road |
 | `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
 | `beacon.js` | the map marker in the world: a beacon over the spot, and its compass-star on the compass strip |
 | `display.js`, `display_pose.js`, `displaymenu.js` | the NPC Display Stand: the field, its cuffs and light; the pose maths shared with the server; the settings panel |
@@ -51,12 +51,17 @@ parses and that every icon the code names exists.
   with the mouse free (the overseer's view, before the first click) they are buttons (`.hud-click`): Live flies you back
   into your eyes, Overseer out of them, Creative switches creative mode;
 * *your purse* under the dial (the amount glows green when it grows, red when it shrinks);
-* *the tray* beside it (`.tray`): your portrait (a still drawn once by the shared portrait renderer - again when your
-  clothes or your look change: `updatePortrait`), a wellbeing meter (every need, your health, blood, pain and sickness,
-  weighed: the Sims' mood meter, drawn from the real numbers) and your six needs - food, water, energy, warmth (37 °C is
-  full; colder or hotter empties it), hygiene, bladder - each an icon, a word, a bar coloured red to green with its
-  value, and up to three arrows when it is rising or falling (`TREND_S`: the slope over the last six seconds, so the
-  server's rounding is no trend; a jump starts the reckoning afresh);
+* *the tray* beside it (`.tray`) - no box round it, each part an instrument of its own: your portrait in a brass cameo
+  (a still drawn once by the shared portrait renderer - again when your clothes or your look change: `updatePortrait`)
+  glowing with your mood; the wellbeing gauge across the top (every need, your health, blood, pain and sickness, weighed,
+  drawn from the real numbers - with the mood in a word: Thriving, Content, Getting by, Uneasy, Struggling, Miserable, in
+  its own colour, which tints the portrait's glow: `--mood`); and a gauge for each of your six needs - food, water,
+  energy, warmth (37 °C is full; colder or hotter empties it), hygiene, bladder. A gauge (`gauge` in `_buildCluster`) is a
+  brass medallion with the need's icon and a dark enamel nameplate: the name and the figure on top (a percentage; the
+  warmth in degrees) - in clear type, on the plate and never over the coloured fill - and a glass tube under them,
+  notched at each quarter, filling red to green and glowing its own colour (`_gauge`); up to three arrows beside the
+  figure while it rises or falls (`TREND_S`: the slope over the last six seconds, so the server's rounding is no trend; a
+  jump starts the reckoning afresh); a need under a fifth: the medallion glows red, the plate's rim and figure turn coral;
 * *the conditions* over the tray (`_conditions`): a chip with an icon for each thing you are going through - pain,
   bleeding, out of breath, shock, dazed, drink, nausea, freezing or overheating, wet, a drawn weapon, seated, asleep,
   God mode, potion effects - the dangerous ones pulsing.
@@ -69,7 +74,9 @@ you and a bounty; the creative badge ("CREATIVE · FLYING" in flight); the notic
 subtitles, the held item and the hotbar; the capsule canister on the right in creative mode.
 
 `UI.layout` (on every resize) scales the whole HUD (`--hs`, used with the CSS `scale` property) so the cluster and the
-hotbar never meet, and below 0.86 of full size drops the needs' words for a compact tray instead (`#hud.compact`).
+hotbar never meet; where the full cluster would be under 0.8 of its size, the tray leaves your portrait out
+(`#hud.compact`) so the needs keep their names and figures as large as can be - 11 px figures and 8.5 px names on a
+1280 x 720 screen - and the portrait is drawn as soon as there is room for it again.
 
 **F4: creative mode** (`UI.setCreative`). The HUD takes the class `creative`: the tray folds away into the dial (a CSS
 transition of its transform and opacity, the needs going one after another), the rings draw back (`stroke-dashoffset`
@@ -326,9 +333,13 @@ as a request to pause. Now:
 ## The world map and fast travel (`map.js`, `travel.js`)
 
 `MapWindow` (M) draws the server's map image, rivers, roads and towns on a base canvas (redrawn when you pan, zoom or
-something changes) and a live layer on a second canvas over it (`drawFx`, every frame while the map is open). On
-opening it asks `GET /api/travel` for the towns you have visited (`visited`, `here`): those get a gold waystone ring and a
-bold name, the one you are in "you are here". Clicking a town (a click is a press and release that did not drag) selects it
+something changes) and a live layer on a second canvas over it (`drawFx`, every frame while the map is open). It is
+your map: outside creative mode it shows only what you have found (`_mapTowns`) - on opening it asks `GET /api/travel`
+for the towns on it (`discovered`: those you have been to or come within sight of, and the hidden peoples' towns anyone
+has found - see travel.md) and the sites (`places`: those explorers have found and those you have come upon); a town
+you have not found is not drawn, has no realm disc, no name, nothing to click or hover. A town or site found while the
+map is open comes at once (`map_found`). Explorers away from home are always shown. The towns you have visited
+(`visited`, `here`) get a gold waystone ring and a bold name, the one you are in "you are here". Clicking a town (a click is a press and release that did not drag) selects it
 and opens the travel panel at the right: for a visited town it asks `GET /api/travel/plan?to=<id>` and shows the
 distance by road (and by boat), the journey's length on foot or riding with its nights and rests, when you set off and
 arrive (clock labels), where you arrive (beside your bed, in the square...), who comes along and who stays, what your
@@ -365,9 +376,10 @@ leaves and logs; `_groundY`), before that at the height the world map gives (`ma
 fades as you come within a few metres; and its brass compass-star (the `marker` icon) shows its bearing on the compass
 strip (at the strip's end, an arrow pointing, when it is behind you). The waypoint block's marker (O) stays blue: the two never look alike.
 
-**Creative mode** (F4): `GET /api/travel` adds `places` - every site of the lost age and the hidden peoples' towns (a
-dashed teal ring, the name in italics) - and every place on the map is clickable for the travel panel: a town (visited or
-not), a site (a brass plaque by kind: `mapicons.js drawSite`), a party of explorers (their icon), your marker. The legend says so in
+**Creative mode** (F4): every town is on the map, and `GET /api/travel` adds to `places` every site of the lost age and
+the hidden peoples' towns (a dashed teal ring, the name in italics) - and every place on the map is clickable for the
+travel panel: a town (visited or not), a site (a brass plaque by kind: `mapicons.js drawSite`), a party of explorers
+(their icon), your marker. The legend says so in
 green, the panel shows a CREATIVE line and an "Arrive at once" checkbox (off by default; the plan is asked for with
 `instant=1` and the journey sent with `instant: true`). Survival shows the sites someone has found (`places`), clickable for
 what they are, but travel goes only to visited towns.
@@ -381,9 +393,22 @@ soft disc of its colour; the sites of the lost age as diamond plaques (`SITE_KIN
 one material drawn layer by layer so crossings join); rivers by their width; your journey (marching dashes, red when
 refused); you as an arrow with the cone of your view; your marker, a pin, people, companions, animals and hostile
 creatures, explorers by kind and state; a compass rose, a faint grid and a scale bar of round lengths. The **map key** at
-the bottom left (`MapWindow._buildKey`, folding, its tab kept in `localStorage`) has five tabs - towns, places, routes,
-life, realms (the known realms and their colours) - and draws every entry with the same functions, so it always shows
-exactly what the map does; a right-click over it is a right-click on the map. Round buttons at the bottom right zoom and
+the bottom left (`MapWindow._buildKey`, folding, its tab kept in `localStorage`) has five tabs - towns (and the marks
+on a settlement: visited, hidden, ruined), places (sites, you and your marks), routes (roads by material, rivers, your
+journey), life (people and creatures near you, explorers by kind and by what they are doing), realms (the known realms and
+their colours) - and draws every entry with the same functions, so it always shows exactly what the map does; a
+right-click over it is a right-click on the map. Every entry is a switch with a count beside it (`_keyState`, from
+`_counts`: how many are on your map - "2/5" when the filter shows two of five - and for roads and rivers how long they
+are). A click shows only that kind (`_toggle`: the filter `game.mapFilter`, a set of values for each of town, mark,
+realm, site, line, life, exp, state - kept while you play): towns, sites, people and explorers of the kinds chosen, the
+rest hidden (`_passTown`, `_passSite`, `_passLife`, `_passExp`: within towns the kinds, marks and realms chosen each
+narrow it); roads and rivers are filtered on their own (`_passLine`), so choosing a kind of town leaves the land's roads
+drawn. More clicks add more kinds, a double-click shows a kind alone; the filter's chips sit under the tabs (each takes
+its kind away again) with "Show all", a dot marks a tab with a choice in it, and the folded key's head says "filtered".
+Hovering an entry makes every such place on your map glow (`_drawKeyHover`: `drawHalo`, `drawLineGlow` for roads and
+rivers - hidden by the filter or not, a preview); an entry the filter hides is dimmed, one with none on your map faded
+and inert. "You", "your marker", "a house or lot" and "chosen to travel to" centre the map on them. The info line counts
+the towns on your map, and while the filter is on how many places it shows. Round buttons at the bottom right zoom and
 centre on you or your marker; when the travel panel reaches down to them (a long journey on a small screen) they step
 aside to its left (`_fitZoom`, run by a `ResizeObserver` on the panel, the map and the buttons). Both canvases are drawn
 at the screen's pixel ratio. To add a kind: its pictogram in

@@ -202,6 +202,47 @@ export function drawSelection(g, x, y, r, t) {
   g.restore();
 }
 
+// the map key's preview: every place of the kind under the mouse in the key glows - a soft ember halo and a bright ring
+// breathing round it (pulse 0..1)
+export function drawHalo(g, x, y, r, pulse) {
+  g.save();
+  const R = r + 4 + pulse * 3;
+  const grad = g.createRadialGradient(x, y, r * 0.4, x, y, R + 8);
+  grad.addColorStop(0, 'rgba(255,214,120,0)');
+  grad.addColorStop(0.55, 'rgba(255,190,90,' + (0.22 + pulse * 0.18).toFixed(3) + ')');
+  grad.addColorStop(1, 'rgba(255,170,60,0)');
+  g.fillStyle = grad; g.beginPath(); g.arc(x, y, R + 8, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = 'rgba(10,8,6,.8)'; g.lineWidth = 3.4; g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = 'rgba(255,226,150,' + (0.65 + pulse * 0.35).toFixed(3) + ')'; g.lineWidth = 1.8; g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.stroke();
+  g.restore();
+}
+
+// ... and every road of the kind (or every river) glows along its length
+export function drawLineGlow(g, lines, toX, toY, width, pulse) {
+  if (!lines.length) return;
+  g.save();
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const [w, a] of [[width + 10, 0.12 + pulse * 0.1], [width + 4, 0.3 + pulse * 0.2]]) {
+    g.strokeStyle = 'rgba(255,206,110,' + a.toFixed(3) + ')';
+    g.lineWidth = w;
+    g.beginPath();
+    for (const pts of lines) {
+      if (!pts || pts.length < 2) continue;
+      g.moveTo(toX(pts[0][0]), toY(pts[0][1]));
+      for (let i = 1; i < pts.length; i++) g.lineTo(toX(pts[i][0]), toY(pts[i][1]));
+    }
+    g.stroke();
+  }
+  g.restore();
+}
+
+// the length of a road or a river (blocks, which are metres)
+export function lineLength(pts) {
+  let d = 0;
+  for (let i = 1; i < (pts || []).length; i++) d += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return d;
+}
+
 // ------------------------------------------------------------------------------------------------ sites of the lost age
 const SITE_GLYPH = {
   ziggurat(g, c) { g.fillStyle = c; g.fillRect(-5, 2, 10, 2.6); g.fillRect(-3.5, -0.6, 7, 2.6); g.fillRect(-2, -3.2, 4, 2.6); },

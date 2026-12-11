@@ -16,7 +16,7 @@ export function signEditor(game, m) {
   const tile = w.getTile(m.x, m.y, m.z) || {};
   const style = signStyle(tile, name, m.x, m.y, m.z);
   const maxLines = name === 'menu_board' ? 8 : 4;
-  const p = panel(m.text ? 'Your sign' : 'Write on the sign', { style: { width: '450px' }, icon: 'sign' });
+  const p = panel(m.text ? 'Sign' : 'Write on the sign', { style: { width: '450px' }, icon: 'sign' });
   const cv = h('canvas', { width: SIGN_W, height: SIGN_H, class: 'sign-preview',
     style: { width: '384px', height: '240px', display: 'block', margin: '2px auto 10px', boxShadow: '0 3px 14px rgba(0,0,0,.65)' } });
   const ta = h('textarea', { rows: maxLines, autofocus: true, spellcheck: false, maxlength: maxLines * (LINE_CHARS + 1),
