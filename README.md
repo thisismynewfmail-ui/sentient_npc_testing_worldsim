@@ -56,7 +56,10 @@ them, use rougher words and rawer distress; off, they say the plain versions.
 
 Bottom left is your **vitals dial**: three rings for your health, blood and stamina, your health in figures at its heart,
 your purse under it, and on its rim the **mode buttons** - Live, Overseer (F6) and Creative (F4) - lit for the mode you are
-in (with the mouse free, as in the overseer's view, they are buttons). Beside it the **tray**: your portrait, a wellbeing
+in (with the mouse free, as in the overseer's view, they are buttons). Beside it the **tray**: your portrait - live: it
+breathes, blinks and glances the way you turn, its face and body show how you are (hungry, cold, in pain, drunk, tired,
+asleep...) and react to what happens to you (a blow, a meal, a discovery), and a thought bubble shows what troubles you
+most - a wellbeing
 gauge with your mood in a word, and a gauge for each of your six needs - food, water, energy, warmth, hygiene, bladder -
 its name and figure on a brass-bound plate, a glass tube filling red to green, arrows while it rises or falls; over it,
 chips for whatever you are going through (pain, bleeding, out of breath, drunk, soaked, a drawn weapon...). At the top

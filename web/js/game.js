@@ -117,6 +117,7 @@ export class Game extends Emitter {
       () => this.debug.shutdown(),
       () => this.admin.disable(true),
       () => { for (const off of this._offs || []) off(); this._offs = []; },
+      () => this.ui.dispose(),                       // (last: your live portrait stops, the HUD leaves the page)
     ];
     for (const fn of steps) { try { fn(); } catch (e) { console.error('stop:', e); } }
   }

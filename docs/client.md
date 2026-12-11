@@ -21,6 +21,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `display.js`, `display_pose.js`, `displaymenu.js` | the NPC Display Stand: the field, its cuffs and light; the pose maths shared with the server; the settings panel |
 | `mature.js` | the 18+ notice on the start menu |
 | `dialog.js` | questions and messages in the game's own style (`uiConfirm`, `uiAlert`), in place of the browser's `confirm()` and `alert()` |
+| `portrait.js`, `selfview.js`, `selfstate.js` | portraits (one shared WebGL renderer, studio-lit): the inventory doll, a conversation's face, the menu's favourite, the canister's faces - and your own live portrait in the HUD: how you are (`selfState`, pure), what just happened to you, its thought bubble |
 
 ## The interface (`ui.js`, `icons.js`, `style.css`)
 
@@ -51,9 +52,8 @@ parses and that every icon the code names exists.
   with the mouse free (the overseer's view, before the first click) they are buttons (`.hud-click`): Live flies you back
   into your eyes, Overseer out of them, Creative switches creative mode;
 * *your purse* under the dial (the amount glows green when it grows, red when it shrinks);
-* *the tray* beside it (`.tray`) - no box round it, each part an instrument of its own: your portrait in a brass cameo
-  (a still drawn once by the shared portrait renderer - again when your clothes or your look change: `updatePortrait`)
-  glowing with your mood; the wellbeing gauge across the top (every need, your health, blood, pain and sickness, weighed,
+* *the tray* beside it (`.tray`) - no box round it, each part an instrument of its own: your portrait in a brass cameo,
+  live and glowing with your mood (below: *your live portrait*); the wellbeing gauge across the top (every need, your health, blood, pain and sickness, weighed,
   drawn from the real numbers - with the mood in a word: Thriving, Content, Getting by, Uneasy, Struggling, Miserable, in
   its own colour, which tints the portrait's glow: `--mood`); and a gauge for each of your six needs - food, water,
   energy, warmth (37 °C is full; colder or hotter empties it), hygiene, bladder. A gauge (`gauge` in `_buildCluster`) is a
@@ -72,6 +72,39 @@ up by day, the moon and stars by night) with the time, date, season and the worl
 weather pod (its icon by day or night, the temperature, wind). Top right: the town, your standing there, what people call
 you and a bounty; the creative badge ("CREATIVE · FLYING" in flight); the notices (an icon for each kind). Bottom: the
 subtitles, the held item and the hotbar; the capsule canister on the right in creative mode.
+
+*Your live portrait* (`selfview.js`, made by `UI.updatePortrait`, its figure built anew when your clothes or your look
+change). The shared portrait renderer (`portrait.js`) draws your character in the cameo frame after frame - at most 30 a
+second (`fps`), none while it can't be seen (`active()`: the HUD hidden, the tray folded away in creative mode, left out
+of a narrow window), its pixels matching its size on the screen at any HUD scale (`screen`), a three-quarter bust
+(`turn`) whose camera follows the head (`track`: seated, a child, someone tall all framed alike, the posture followed
+gently so the breathing and the small movements still show), lit as in a studio whatever the world's light. It breathes,
+blinks, shifts its weight and fidgets as anyone at rest does, and it shows how you are:
+
+* `selfState(u, wb, prev)` (`selfstate.js`, pure - tests/test_hud.py runs it in Node) turns the HUD message and your
+  wellbeing into the figure's state: the face of your strongest feeling (pain; fear when bleeding badly or drowning;
+  disgust when sick or filthy; playful, then dreamy when drunk; worried in the cold, uneasy in the heat or out of
+  breath; sad when hungry or thirsty; sleepy when tired; worried bursting for the toilet; a hard, set face with a weapon
+  drawn) or, beneath it all, your mood's (Thriving happy, Content, Getting by, Uneasy, Struggling sad, Miserable in
+  tears) - the face shown keeps its place against a rival only a little stronger (no flicker); the body's feeling
+  (`em`: slumped in sadness, tense in fear...), shivering and arms in when cold, hunched in pain; the eyelids (`lids`:
+  heavy when tired or drunk, shut asleep or out cold - upright, the head bowed a little, the face still in the frame);
+  the breath (`breath`: panting - with the mouth working - when winded, slow and deep asleep); a hand to the forehead
+  and a sway when dazed; what troubles you, most first (`why`: each an icon and a word) and the cameo's looks (`fx`);
+* what happens shows for a moment (`SelfView.react`): a blow (a flinch - `flinch` on the figure - a pained face, the cameo
+  flashing red), healing (relief, a green glow), eating (`bite`: the food from your hotbar to the mouth, chewing) and
+  drinking (`sip`), money coming in (a smile), what you say in the chat (the mouth moves: `speak`), and the notices -
+  a gift, a birth or a tamed animal (happy), a death (sad), the law or a warning (worried), a discovery (surprise, then
+  curiosity), a skill (proud), a fight (angry), creative mode (playful); a stronger moment is never cut short by a weaker;
+* it glances the way you turn (your view's turns carry its eyes and head a little that way, then back to you) and looks
+  up or down as you do; drunk, its head sways; with the mouse free it looks at the mouse over it (`.hud-look`), and the
+  cameo's tooltip says how you are ("You — Content, but hungry, cold");
+* a thought bubble beside it shows what troubles you most (that need's or condition's icon), a sleeper's Zz or, when all
+  is well, now and then a little sun; the cameo frosts over in the cold, flushes in the heat, turns sickly when you are
+  sick, glistens when soaked, dims asleep, goes grey in death and pulses red when your life is in danger.
+
+`UI.dispose()` (the last step of `Game.stop`) stops it and takes the HUD, the tooltip and the drag icon off the page (each
+game makes its own).
 
 `UI.layout` (on every resize) scales the whole HUD (`--hs`, used with the CSS `scale` property) so the cluster and the
 hotbar never meet; where the full cluster would be under 0.8 of its size, the tray leaves your portrait out
@@ -164,7 +197,11 @@ down gently to hold it.
 * `HumanModel.update(dt, state, ctx)` each frame: gait from speed, then the activity (`anim`: work motions,
   kneel, squat, dance, cheer, cry, despair, rage, phone...), then a pose (`_pose`: hands on hips, arms crossed,
   hug self, wave...), then the emotional body-language layer (`_emotionLayer`), foot planting and pelvis
-  height, smoothing, skirts, look-at with head and eye limits, the face, hair and cape sway.
+  height, smoothing, skirts, look-at with head and eye limits, the face, hair and cape sway. A portrait may also give
+  `lids` (0..1: the eyelids - shut below 0.3 without lying down), `flinch` (0..1: the head jerks back, the shoulders
+  come up), `breath` ([rate, depth]: the breathing's own phase, so panting or a sleeper's slow breath never jumps) and
+  the close-up poses `bite` (food to the mouth and down) and `sip` (the drink raised, the head tipped back) - none of
+  them used by the world's people, who move as before.
 
 Extras on the model: `setRot(r)` greys a body as it rots (the `uRot` uniform mixes the skin toward grey; the
 dead get no pose and hold nothing), `setPregnancy(f)` grows the belly (a box textured from the body's front
