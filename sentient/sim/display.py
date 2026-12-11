@@ -368,27 +368,35 @@ class DisplayStands:
 
     def check(self):
         """Bring records, tiles and the registry into step (each join, and after a load).  The records say who is held
-        where: a loaded cell that is no stand lets its person go; two records naming one stand (a damaged save) keep the
-        registry's occupant; the registry and every loaded tile then follow the records."""
+        where (the people in the world by their own record, the rest by the index's mirror of it): a loaded cell that is
+        no stand lets its person go; two records naming one stand (a damaged save) keep the registry's occupant; the
+        registry and every loaded tile then follow the records."""
         mgr = self.s.npcs
         w = self.s.world
-        claimed = {}
+        cands = []                                          # (nid, cell or None)
+        for nid, n in list(mgr.active.items()):
+            if n.alive and n.d.get("display"):
+                cands.append((nid, cell_of(n.d["display"])))
+        held_here = {nid for nid, _ in cands}
         for nid, sm in list(mgr.index.items()):
-            if not sm.get("display"):
+            if not sm.get("display") or nid in held_here:
                 continue
-            if not sm.get("alive"):
-                sm.pop("display", None)
+            if not sm.get("alive") or nid in mgr.active:
+                sm.pop("display", None)                     # (dead, or in the world and not held any more)
                 continue
-            n = mgr.active.get(nid)
-            if n is not None and not n.d.get("display"):
-                sm.pop("display", None)
-                continue
-            at = n.d["display"]["at"] if n is not None else sm["display"]
-            try:
-                cell = (int(at[0]), int(at[1]), int(at[2]))
-            except (TypeError, ValueError, IndexError):
-                self._let_go(nid, "gone")
-                sm.pop("display", None)                    # (a damaged record: never looked at again)
+            cell = cell_of({"at": sm["display"]})
+            if cell is None:                                # a damaged mirror: the record itself says where
+                cell = cell_of((mgr.load_record(nid) or {}).get("display") or {})
+                if cell is not None:
+                    sm["display"] = list(cell)
+            cands.append((nid, cell))
+        claimed = {}
+        for nid, cell in cands:
+            if cell is None:
+                self._let_go(nid, "gone")                  # (a damaged record: let go where they are)
+                sm = mgr.index.get(nid)
+                if sm is not None:
+                    sm.pop("display", None)
                 continue
             bid = w.get(*cell)
             if bid is not None and bid != B.DISPLAY_STAND:
@@ -466,8 +474,8 @@ class DisplayStands:
                 n = self.s.npcs.active.get(occ)
                 if n is not None:
                     d = n.d.get("display")
-                    if d and [int(v) for v in d["at"]] == [x, y, z]:
-                        self.release(n, why)
+                    if d and cell_of(d) == (x, y, z):
+                        self.release(n, why, col=col)
                 else:
                     self.release_record(occ, why, cell=(x, y, z))
                 self.s.app.broadcast({"t": "fx", "kind": "display_break", "at": [x, y, z], "color": col})
@@ -582,7 +590,9 @@ class DisplayStands:
         leg = 1.0
         while leg > 0.0 and BODY["hip_w"] * H + BODY["leg"] * H * math.sin(leg * LEG_RAD) > wmax:
             leg = max(0.0, leg - 0.05)
-        return {"h": round(h, 3), "arm": round(arm, 3), "leg": round(leg, 3), "ok": bool(ok)}
+        # (rounded down: a limit is never a hair above what the room allows)
+        return {"h": math.floor(h * 1000.0) / 1000.0, "arm": math.floor(arm * 1000.0 + 1e-6) / 1000.0,
+                "leg": math.floor(leg * 1000.0 + 1e-6) / 1000.0, "ok": bool(ok)}
 
     def _top(self, n, d):
         """The held body's top above its feet: the head, or the raised hands."""
@@ -1201,11 +1211,12 @@ class DisplayStands:
                 return [c[0] + 0.5, best[2] + 0.01, c[2] + 0.5]
         return [x + 0.5, y + PLATE_H + 0.01, z + 0.5]
 
-    def release(self, n, why, by=None, conn=None):
+    def release(self, n, why, by=None, conn=None, col=None):
         """Let an active person go: why "menu" (the panel's Release, the NPC menu), "broken" (the player broke the
         stand), "gone" (the stand removed some other way, found missing, walled in), "rescued" (by = the rescuer),
         "admin" (drag, teleport), "child" (made a child).  They are set down beside the plate, awake, and react
-        (DM.on_release).  Returns True if they were held."""
+        (DM.on_release).  col: the stand's energy colour when the caller knows it (a removed stand's registry entry is
+        gone by now).  Returns True if they were held."""
         d = n.d.get("display")
         if not d:
             return False
@@ -1216,7 +1227,7 @@ class DisplayStands:
         mgr = self.s.npcs
         now = mgr.now()
         held = now - _fnum(d.get("t"), -1e12, 1e12, now)
-        col = self._color(cell)
+        col = col or self._color(cell)
         try:
             self._let_go_common(n, d, why, by)
         except Exception:
@@ -1257,8 +1268,6 @@ class DisplayStands:
         fx = {"t": "fx", "kind": "display_out", "id": n.id, "at": list(cell), "pos": [round(v, 2) for v in n.pos], "color": col,
               "why": why}
         self.s.app.broadcast(fx)
-        if why == "broken":
-            self.s.app.broadcast({"t": "fx", "kind": "display_break", "at": list(cell), "color": col})
         first = n.d.get("first") or n.name
         text = {"menu": "You let %s down." % first, "broken": "The field collapses - %s drops free." % first,
                 "rescued": "%s freed %s from the field." % (mgr.name_of(by), first),
