@@ -37,6 +37,7 @@ from ..ai import society as SOCIETY
 from ..ai import situation as SIT
 from ..ai import display_mind as DM          # the NPC Display Stand: the held person's mind (sim/display.py is the stand)
 from ..ai import display_lines as DL
+from ..ai import trauma as TR                # lasting harm from a Display Stand's field: kindness eases it
 from . import background as BG
 from ..persist import writer
 from ..core import pools
@@ -1946,7 +1947,8 @@ class NPCManager:
         return cnt
 
     def guards_near(self, n):
-        return any(o.profession in ("guard", "soldier") and math.dist(o.pos, n.pos) < 20 for o in self.active.values() if o is not n)
+        return any(o.profession in ("guard", "soldier") and math.dist(o.pos, n.pos) < 20 for o in self.active.values()
+                   if o is not n and not o.d.get("display"))     # (a guard held in a Display Stand's field deters nobody)
 
     def threat_of(self, n):
         best = None
@@ -5731,7 +5733,8 @@ class NPCManager:
             first = n.mind.rel_of(p.id)["n"] <= 1
             if n.d.get("display"):
                 # held in a Display Stand's field: they answer from it, and only what reaches them through it is offered
-                self.say(n, DL.pick(self, "greet", n))
+                if not n.body.unconscious:
+                    self.say(n, DL.pick(self, "greet", n))
                 menu = ["talk", "compliment", "insult", "thoughts", "inventory", "favorite", "release", "field", "attack"]
             else:
                 self.say(n, self.rng.choice(["Yes?", "Hello there.", "Can I help you?", "Hm?"]) if first else
@@ -5861,6 +5864,8 @@ class NPCManager:
                 if liked and n.adult():
                     n.mind.adjust(p.id, romance=0.03)
                 n.mind.feel("gratitude", 0.3, p.id, "%s gave me %s" % (p.name, I.name_of(it)), None, now)
+                if n.d.get("trauma"):
+                    TR.kindness(n, p.id, 1.0)      # someone once held in a field: kindness eases it (not from the one who did it)
                 self.say(n, self.rng.choice(["For me? Thank you!", "That's so thoughtful.", "Oh! You shouldn't have."]))
                 self.s.push_inventory(conn)
         elif a == "favorite":

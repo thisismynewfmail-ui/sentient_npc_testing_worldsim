@@ -716,7 +716,7 @@ class DisplayStands:
         n.body.consciousness = max(n.body.consciousness, 0.7)
         n.sleeping = False
         n.sitting = None
-        self._strip_collar(n)
+        stripped = self._strip_collar(n)
         lim = self._room(cell, body_height(n), cfg)
         bp = n.body.pregnant
         if bp and bp.get("t0") is not None and bp.get("due"):
@@ -734,6 +734,7 @@ class DisplayStands:
         n.d["loc"] = {"kind": "street", "key": None}
         n.disp_rt = None
         rt = self._rt(n, now)                             # fresh for this hold (DM.on_enter may add to it)
+        rt["stripped"] = bool(stripped)                   # (the mind knows the collar fell away)
         # the stand, the index, the registry
         nt = self._bump(tile, occ=nid, name=n.d.get("first"), since=round(now, 1))
         rt["cfg"], rt["cfg_v"] = cfg, nt["v"]
