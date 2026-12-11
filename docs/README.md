@@ -6,7 +6,7 @@ the architecture page, then read the page for the system you want to change.
 | Page | What it covers |
 |------|----------------|
 | [architecture.md](architecture.md) | Processes and threads, the 20 Hz game tick, the lock, subsystems and their hooks, how the browser is fed |
-| [npc-mind.md](npc-mind.md) | How a person thinks: senses, needs, emotions, the brain, actions, company and personal space, emotional body language |
+| [npc-mind.md](npc-mind.md) | How a person thinks: senses, needs, emotions, the brain, actions, company and personal space, emotional body language; captivity, the collar, the NPC Display Stand (a person held in its field, the people who see them, its safety rules), trauma and the 18+ rating |
 | [memory.md](memory.md) | Episodic memory (sketch vectors), the map of places, intentions; adding memory kinds and using recall |
 | [society.md](society.md) | Conversations, news and gossip, trade between people, crime reporting and guards, player chat and the LLM |
 | [body.md](body.md) | The body model: heat balance, hunger and thirst, wounds and bleeding, consciousness, death |
@@ -17,7 +17,7 @@ the architecture page, then read the page for the system you want to change.
 | [travel.md](travel.md) | Fast travel between visited towns: the journey's plan and time, refusals, the world living through the hours on the road, arrival, explorers on the map |
 | [content.md](content.md) | Adding blocks, items, recipes, clothing, profession stations and stores, buildings |
 | [building.md](building.md) | How towns decide what to build, choose a design, and how their people raise it: the construction order, reach, scaffolding, materials and substitutes, crews, the debug view |
-| [client.md](client.md) | The browser: entity interpolation, the person model and skin, faces, animations and poses, lighting, debug views |
+| [client.md](client.md) | The browser: entity interpolation, the person model and skin, faces, animations and poses, lighting, debug views; the Display Stand's field, pose and panel, the 18+ notice |
 | [weather.md](weather.md) | The weather and what it leaves on the ground (snow, wet ground, ice), its save; sky, clouds, haze, biome colours, snow cover, ambient particles and lamp glow |
 | [persistence.md](persistence.md) | Save layout, the background save writer, keeping old saves loading |
 | [testing.md](testing.md) | The test suite, what each test proves, and how to write a new one |
