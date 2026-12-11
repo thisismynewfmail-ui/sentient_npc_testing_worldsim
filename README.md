@@ -408,7 +408,7 @@ their own, a memory and an intention to report it; a chain let go of can be pick
 python tests/test_display_stand.py          # [seed] [--no-browser] [--keep] [--shots=DIR]
 ```
 
-Five to ten minutes (Node.js, and Playwright for the browser part): the NPC Display Stand. The browser's pose maths
+About five minutes (Node.js, and Playwright for the browser part): the NPC Display Stand. The browser's pose maths
 against the server's (settings cleaned identically, the same strain, the non-sexual pose envelope through 20 000 random
 poses, no strobe); on the server the starter kit, placing, putting someone in and every refusal (never in both the
 canister and the world), stasis, the safety rules, the held person's mind, reactions and conversation, the room,
