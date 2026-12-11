@@ -236,6 +236,30 @@ export function drawLineGlow(g, lines, toX, toY, width, pulse) {
   g.restore();
 }
 
+// a place in your address book: a little ribbon of petal pink under a brass band, pinned at the top right of its picture
+export function drawBookmarkTab(g, x, y, k = 1) {
+  g.save();
+  g.translate(x, y); g.scale(k, k);
+  g.beginPath(); g.moveTo(-3.2, -5.2); g.lineTo(3.2, -5.2); g.lineTo(3.2, 5.2); g.lineTo(0, 2.6); g.lineTo(-3.2, 5.2); g.closePath();
+  g.fillStyle = '#f283ae'; g.fill();
+  g.strokeStyle = INK; g.lineWidth = 1.3; g.lineJoin = 'round'; g.stroke();
+  g.fillStyle = 'rgba(255,255,255,.5)'; g.fillRect(-2.1, -3, 1.1, 5);
+  g.fillStyle = BRASS; g.fillRect(-3.2, -5.2, 6.4, 2);
+  g.strokeStyle = INK; g.lineWidth = 0.8; g.strokeRect(-3.2, -5.2, 6.4, 2);
+  g.restore();
+}
+
+// a spot kept in your address book (the marker, saved): a brass stud in the ground, its ribbon beside it
+export function drawSpot(g, x, y) {
+  g.save();
+  g.fillStyle = 'rgba(10,8,6,.55)'; g.beginPath(); g.ellipse(x, y + 1.5, 5, 2.2, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2);
+  g.fillStyle = BRASS; g.fill(); g.strokeStyle = INK; g.lineWidth = 1.3; g.stroke();
+  g.fillStyle = 'rgba(255,255,255,.6)'; g.beginPath(); g.arc(x - 1.1, y - 1.1, 1, 0, Math.PI * 2); g.fill();
+  g.restore();
+  drawBookmarkTab(g, x + 6, y - 7, 0.95);
+}
+
 // the length of a road or a river (blocks, which are metres)
 export function lineLength(pts) {
   let d = 0;

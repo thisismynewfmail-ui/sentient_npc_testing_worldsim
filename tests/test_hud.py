@@ -17,7 +17,8 @@ HUD (ui.js), the overseer's view (admin.js) and every window.
     your eyes, the tools sliding in and out; the mode buttons do the same when clicked; the conditions over the tray
     (all fourteen that can be at once), a notice of every kind, the weather pod for every weather; the map's key in every tab, every
     picture its own size (not stretched), a right-click over the key setting and taking away the marker, the zoom
-    buttons; your map in survival - only the towns you have been to or seen, an unseen town not there to click - and every
+    buttons; the address book above the key (a place bookmarked from its panel, listed with its picture, a click on it opening
+    its panel, taken out again); your map in survival - only the towns you have been to or seen, an unseen town not there to click - and every
     town and site in creative mode; the key's switches: a kind alone (its count, its chip, the badge, the tab's dot, the
     rest hidden), hovering an entry, "Show all", the roads' lengths and a road kind alone, a double-click for one kind; every window and every tab opened (inventory, journal, settings, pause, death, a conversation, F2
     inspection, shop, exchange, realtor, party, container, station, creature, reading, writing, the sign editor, the
@@ -96,6 +97,8 @@ run('rose', () => M.drawCompassRose(g, 40, 40, 20));
 run('grid', () => M.drawGrid(g, 800, 600, 1000, 1000, 0.5, 4096));
 for (const sc of [0.01, 0.1, 1, 8]) run('scale ' + sc, () => { out.scaleM = out.scaleM || []; out.scaleM.push(M.drawScaleBar(g, 400, 580, sc)); });
 run('halo', () => M.drawHalo(g, 10, 10, 9, 0.5));
+run('bookmark', () => M.drawBookmarkTab(g, 10, 10, 0.9));
+run('spot', () => M.drawSpot(g, 10, 10));
 run('line glow', () => M.drawLineGlow(g, [seg, [[0, 0]], []], id, id, 4, 0.5));
 out.lineLength = M.lineLength([[0, 0], [3, 4], [3, 10]]);
 out.draw = { errors, calls };
@@ -503,6 +506,37 @@ try {
       key.querySelector('.mk-all').click(); await wait(150);
       res.sw.cleared = Object.values(m.filter).every((v) => v.size === 0) && bar.classList.contains('hidden') && key.querySelector('.mk-badge').classList.contains('hidden');
     }
+    // the address book: your town bookmarked from its panel (the toggle under its name), listed above the key with its
+    // picture, a click there opening its panel as a click on the map does, taken out again from the panel
+    const waitFor = async (fn, ms = 15000) => { const t0 = performance.now(); while (!fn() && performance.now() - t0 < ms) await wait(120); return fn(); };
+    if (home) {
+      for (const b of g.bookmarks || []) g.link.send({ t: 'map_bookmark', remove: b.id });
+      await waitFor(() => !(g.bookmarks || []).length);
+      await m.select(home); await wait(300);
+      const tg = m.side.querySelector('.bm-toggle');
+      const bk = { toggle: !!tg, under: !!(tg && tg.closest('.bm-row') && tg.closest('.bm-row').previousElementSibling && tg.closest('.bm-row').previousElementSibling.classList.contains('tkind')), off: tg ? tg.textContent : '' };
+      if (tg) tg.click();
+      bk.added = await waitFor(() => (g.bookmarks || []).some((b) => b.id === home.id));
+      await wait(300);
+      const rows = [...document.querySelectorAll('#mapwin .mapbook .mb-row')];
+      const cv = rows[0] && rows[0].querySelector('canvas');
+      bk.rows = rows.length; bk.name = rows[0] ? rows[0].querySelector('.mb-name').textContent : ''; bk.sub = rows[0] ? rows[0].querySelector('.mb-sub').textContent : '';
+      bk.pic = cv ? Math.round(cv.getBoundingClientRect().width) + 'x' + Math.round(cv.getBoundingClientRect().height) : '';
+      bk.count = document.querySelector('#mapwin .mb-count').textContent;
+      const kb2 = document.querySelector('#mapwin .mapbook').getBoundingClientRect(), kk = key.getBoundingClientRect();
+      bk.above = kb2.bottom <= kk.top + 1 && Math.abs(kb2.width - kk.width) < 1 && Math.abs(kb2.left - kk.left) < 1;
+      bk.on = (m.side.querySelector('.bm-toggle') || {}).textContent;
+      await m.select(null); await wait(200);
+      if (rows[0]) rows[0].click();
+      await wait(500);
+      bk.opened = !!(m.sel && m.sel.id === home.id) && !m.side.classList.contains('hidden') && document.querySelector('#mapwin .mb-row').classList.contains('sel');
+      const tg2 = m.side.querySelector('.bm-toggle');
+      if (tg2) tg2.click();
+      bk.removed = await waitFor(() => !(g.bookmarks || []).some((b) => b.id === home.id));
+      await wait(300);
+      bk.empty = !!document.querySelector('#mapwin .mapbook .mb-empty');
+      res.book = bk;
+    }
     // the roads: how long each kind is, a switch of its own (the towns stay)
     key.querySelector('.mk-tab[data-k=routes]').click(); await wait(120);
     res.roads = [...key.querySelectorAll('.mk-row.sw[data-cat=line]')].map((x) => x.querySelector('.mk-n').textContent);
@@ -755,8 +789,8 @@ def browser_part(node, keep, shots):
         check(len(wx) == 22 and len(set(wx)) >= 10, "the weather pod has an icon for every weather by day and night (%d different)" % len(set(wx)))
         mp = res.get("map") or {}
         tabs = mp.get("tabs") or {}
-        check(tabs.get("towns") == 17 and tabs.get("places") == 9 and tabs.get("routes") == 7 and tabs.get("life") == 13 and tabs.get("realms") == mp.get("civs"),
-              "the map's key: 13 settlements and 4 marks, 6 sites and 3 marks, 4 roads, a river and 2 journeys, 13 for life, every realm known (%s, %s realms)" % (tabs, mp.get("civs")))
+        check(tabs.get("towns") == 17 and tabs.get("places") == 10 and tabs.get("routes") == 7 and tabs.get("life") == 13 and tabs.get("realms") == mp.get("civs"),
+              "the map's key: 13 settlements and 4 marks, 6 sites and 4 marks, 4 roads, a river and 2 journeys, 13 for life, every realm known (%s, %s realms)" % (tabs, mp.get("civs")))
         sizes = set(mp.get("sizes") or [])
         check(sizes and sizes <= {"30x24", "64x20"}, "every picture in the key its own size, none stretched (%s)" % sorted(sizes))
         yr = mp.get("your") or {}
@@ -769,6 +803,13 @@ def browser_part(node, keep, shots):
               "the key: a click shows that kind alone (%s: %s on your map), the rest of the land's places hidden, its chip, the badge and the tab's dot (%s)"
               % (sw.get("kind"), sw.get("count"), {k: sw.get(k) for k in ("on", "bar", "chip", "badge", "dot", "shown", "offRows")}))
         check(sw.get("hover") and sw.get("cleared"), "... hovering an entry lights its places; \"Show all\" brings everything back (%s)" % {k: sw.get(k) for k in ("hover", "cleared")})
+        bk = mp.get("book") or {}
+        check(bk.get("toggle") and bk.get("under") and "Bookmark" in (bk.get("off") or "") and bk.get("added") and bk.get("rows") == 1 and bk.get("count") == "1"
+              and bk.get("name") and bk.get("sub") and bk.get("pic") == "30x30" and bk.get("above") and "Bookmarked" in (bk.get("on") or ""),
+              "the address book: a place bookmarked with the toggle under its name in its panel is listed above the key, as wide, with its picture and a line about it (%s)"
+              % {k: bk.get(k) for k in ("name", "sub", "pic", "above", "on")})
+        check(bk.get("opened") and bk.get("removed") and bk.get("empty"),
+              "... a click on it opens its panel as a click on the map does; the toggle takes it out again (%s)" % {k: bk.get(k) for k in ("opened", "removed", "empty")})
         ro = mp.get("roadOnly") or {}
         check(len(mp.get("roads") or []) == 5 and all(re.match(r"^[\d.]+ (k?m)$", x) for x in mp.get("roads") or []) and ro.get("towns") and ro.get("others"),
               "the routes: how long each kind of road and the rivers are; a road kind alone leaves the towns drawn (%s, %s)" % (mp.get("roads"), ro))

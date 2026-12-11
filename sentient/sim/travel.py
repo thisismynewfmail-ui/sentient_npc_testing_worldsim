@@ -62,6 +62,12 @@ the sites of the lost age once explorers have found them or you have come upon o
 first time is announced ("discovery") and the map, if it is open, is told ("map_found").  A save from before has only
 its visited towns to start with (and what is in sight of you, quietly).
 
+The map's address book (player.json "bookmarks", newest first, at most BOOKMARKS_MAX): {"t": "map_bookmark", "add": <a
+town id | "site:<id>" | "marker">, "name": ...} bookmarks a place on your map (creative mode: anywhere) - its name and
+place taken from the world, never from the message; the marker is kept as a spot of its own ("spot:<x>,<z>", named as the
+message says or "Marked spot") - and {"t": "map_bookmark", "remove": <id>} takes one away; every client hears
+{"t": "bookmarks", "list"}; the book comes back on joining (map_state) and with GET /api/travel.
+
 The map's view (zoom and centre) and the map marker (a right-click on the map) are kept with the player (player.json
 "map_view", "marker"): {"t": "map_view", "cx", "cz", "scale"}, {"t": "map_marker", "x", "z"} / {"t": "map_marker",
 "clear": true}; both come back on joining ("map_state").
@@ -88,7 +94,7 @@ from ..life.body import Body
 from ..life.npc import YEAR
 from . import explorers as XP
 from .clock import Clock, DAY_SECONDS
-from .player import clean_map_view, clean_marker
+from .player import clean_map_view, clean_marker, bookmark_name, BOOKMARKS_MAX
 
 GAME_HOUR = 50.0
 WALK = 3.0                     # blocks per game second over open grassland: your sustained pace on foot (you walk 4.3)
@@ -118,7 +124,7 @@ GROUND_SHAPES = ("cube", "slab", "farmland", "stairs")      # what a person can 
 OFF_STREET = 10.0              # (arrival) standing on the land over a buried street scores this much worse than the street
 COVERED = 5.0                  # (arrival) something built overhead (eaves, an arch, a balcony): this much worse than open sky
 WALK_CHECKS = 8                # (arrival) best candidates checked for a way out on foot
-TRANSIT_OK = ("join", "close", "party_view", "travel", "ping", "map_view", "map_marker")
+TRANSIT_OK = ("join", "close", "party_view", "travel", "ping", "map_view", "map_marker", "map_bookmark")
 NEAR = {"site": 32.0, "exp": 40.0, "marker": 10.0}   # (creative) this close to a place already: you are there
 SIGHT_TOWN = 80.0              # blocks beyond a town's edge from which you see it: it goes on your map (visited or not)
 SIGHT_SITE = 48.0              # blocks from a site of the lost age at which you have come upon it: on your map too
@@ -449,7 +455,7 @@ class Travel:
 
     def on_join(self, conn):
         p = self.s.player
-        self.s.send(conn, {"t": "map_state", "view": p.map_view, "marker": p.marker})
+        self.s.send(conn, {"t": "map_state", "view": p.map_view, "marker": p.marker, "bookmarks": p.bookmarks or []})
         if self.job is not None:
             self.s.send(conn, dict(self.job["depart_msg"]))
 
@@ -601,6 +607,46 @@ class Travel:
             mk["y"] = self._map_ground(mk["x"], mk["z"])
         p.marker = mk
         s.app.broadcast({"t": "marker", "marker": mk})
+
+    # ================================================================== the map's address book
+    def set_bookmark(self, msg):
+        """A place bookmarked (add: a town's id, "site:<id>", "marker") or let go (remove: a bookmark's id).  Only a place
+        on your map can be bookmarked (in creative mode, any): its name and where it is come from the world."""
+        s = self.s
+        p = s.player
+        book = [b for b in (p.bookmarks or []) if isinstance(b, dict)]
+        rem = msg.get("remove")
+        if rem is not None:
+            book = [b for b in book if b.get("id") != str(rem)]
+        else:
+            b = self._bookmark_of(str(msg.get("add") or ""), msg.get("name"))
+            if b is None:
+                return False
+            book = [b] + [x for x in book if x.get("id") != b["id"]]
+            book = book[:BOOKMARKS_MAX]
+        p.bookmarks = book
+        s.app.broadcast({"t": "bookmarks", "list": book})
+        return True
+
+    def _bookmark_of(self, to, name=None):
+        s = self.s
+        cr = self.creative()
+        at = round(s.clock.t, 1)
+        if to == "marker":
+            mk = s.player.marker
+            if not mk:
+                return None
+            return {"id": "spot:%s,%s" % (mk["x"], mk["z"]), "kind": "spot", "name": bookmark_name(name, "Marked spot"), "x": mk["x"], "z": mk["z"],
+                    "sub": None, "at": at}
+        if to.startswith("site:"):
+            q = next((q for q in getattr(s.wm, "pois", None) or [] if "site:" + str(q.get("id")) == to), None)
+            if q is None or not (cr or to in self.found_sites() or q.get("found") or q.get("discovered")):
+                return None
+            return {"id": to, "kind": "site", "name": site_name(q), "x": round(q["x"], 1), "z": round(q["z"], 1), "sub": q.get("kind"), "at": at}
+        t = s.town_by_id.get(to)
+        if t is None or not (cr or (s.town_known(t) and to in self.discovered())):
+            return None
+        return {"id": t["id"], "kind": "town", "name": t["name"], "x": round(t["x"], 1), "z": round(t["z"], 1), "sub": t["type"], "at": at}
 
     # ================================================================== the plan
     def _plan_of(self, t):
@@ -1045,6 +1091,9 @@ class Travel:
             return True
         if t == "map_marker":
             self.set_marker(msg)
+            return True
+        if t == "map_bookmark":
+            self.set_bookmark(msg)
             return True
         return False
 
@@ -2051,7 +2100,7 @@ class Travel:
             return 200, {"visited": sorted(self.visited()), "discovered": sorted(self.discovered()), "here": here["id"] if here else None,
                          "busy": self.job is not None,
                          "to": self.job["to"] if self.job else None, "creative": self.creative(), "places": self.places(),
-                         "marker": p.marker, "view": p.map_view}, "json"
+                         "marker": p.marker, "view": p.map_view, "bookmarks": p.bookmarks or []}, "json"
         if path == "travel/plan":
             return 200, self.plan(str(q.get("to") or ""), instant=str(q.get("instant") or "") in ("1", "true", "yes")), "json"
         if path == "explorers/away":

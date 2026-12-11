@@ -444,8 +444,21 @@ drawn. More clicks add more kinds, a double-click shows a kind alone; the filter
 its kind away again) with "Show all", a dot marks a tab with a choice in it, and the folded key's head says "filtered".
 Hovering an entry makes every such place on your map glow (`_drawKeyHover`: `drawHalo`, `drawLineGlow` for roads and
 rivers - hidden by the filter or not, a preview); an entry the filter hides is dimmed, one with none on your map faded
-and inert. "You", "your marker", "a house or lot" and "chosen to travel to" centre the map on them. The info line counts
-the towns on your map, and while the filter is on how many places it shows. Round buttons at the bottom right zoom and
+and inert. "You", "your marker", "a house or lot", "in your address book" and "chosen to travel to" centre the map on
+them. The info line counts the towns on your map, and while the filter is on how many places it shows.
+
+**The address book** (`MapWindow._buildBook`, above the key and as wide: the two share the left column `.mapside`, under
+the compass rose, the book giving way first when room is short and scrolling). Every place you bookmark is listed,
+newest first (`game.bookmarks`, kept by the server: travel.md): its own picture (`_placeIcon`), its name and a line about
+it (`_bookLine`: a town's kind, realm and whether you have visited it, a site's kind, a spot's coordinates - and how far
+from you, kept up to date as you go; "not on your map yet" for one kept in creative mode), a compass when you can travel
+there, an x to take it out. A click is a click on the place on the map (`_openBook`: centred, its travel panel open; a
+kept spot sets your marker there again and opens the marker's panel); hovering one makes it glow on the map; it folds like
+the key (kept in `localStorage`). The **Bookmark** toggle is in the travel panel, under the place's name and what it is
+(`_bmToggle`): "Bookmark" - in the address book - "Bookmarked"; a town, a site, your marker (kept as a spot named after
+the nearest town on your map: "Spot near Kettenwerk") - a party of explorers moves on and has none. The server's answer
+(`bookmarks`) lists the book again and redraws the panel (`onBookmarks`). On the map a bookmarked town or site wears a
+pink ribbon (`drawBookmarkTab`) and a kept spot is a brass stud with its ribbon and name (`drawSpot`). Round buttons at the bottom right zoom and
 centre on you or your marker; when the travel panel reaches down to them (a long journey on a small screen) they step
 aside to its left (`_fitZoom`, run by a `ResizeObserver` on the panel, the map and the buttons). Both canvases are drawn
 at the screen's pixel ratio. To add a kind: its pictogram in

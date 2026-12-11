@@ -70,7 +70,9 @@ them. Every window, button, tab and notice carries its icon. The **world map** i
 been to or seen, the sites of the lost age that have been found, and the explorers out on the land (in creative mode,
 everything). Its **map key** at the bottom left (towns, places, routes, life, realms) shows what each picture means and
 how many of each are on your map - click an entry to show only that kind (more clicks add more, a double-click shows it
-alone, "Show all" brings back the rest); hover one and those places glow.
+alone, "Show all" brings back the rest); hover one and those places glow. Above the key, the **address book** lists the
+places you have bookmarked (the **Bookmark** toggle under a place's name in its panel - a town, a site, or your marker
+kept as a spot): click one and the map takes you to it with its travel panel open.
 
 **Creative mode (F4)** keeps your hunger, thirst, stamina, health and the rest full. In creative mode, look at
 someone and press **J** to draw them into a capsule - it goes into the canister on the right of the screen (up

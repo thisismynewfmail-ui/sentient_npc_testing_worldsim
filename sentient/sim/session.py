@@ -304,7 +304,7 @@ class Session:
                     except queue.Empty:
                         break
                     msg = item[1]
-                    if isinstance(msg, dict) and msg.get("t") in ("map_view", "map_marker"):
+                    if isinstance(msg, dict) and msg.get("t") in ("map_view", "map_marker", "map_bookmark"):
                         try:
                             self._handle(item[0], msg)
                         except Exception:
