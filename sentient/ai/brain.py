@@ -120,6 +120,10 @@ class Brain:
         def add(score, cls, why, **kw):
             if score > 0.02:
                 out.append([score, cls, why, kw])
+        # --- held in a Display Stand's field: nothing else is possible (sim/display.py, ai/display_mind.py)
+        if n.d.get("display"):
+            add(6.0, A.Displayed, "I'm held in the field", stand=list(n.d["display"]["at"]))
+            return out
         # --- emergencies -------------------------------------------------
         fear = m.emotions.get("fear", 0.0)
         threat = ctx.threat_of(n)
@@ -612,6 +616,8 @@ class Brain:
 
     def switch(self, act, ctx):
         n = self.npc
+        if n.d.get("display") and not getattr(act, "display_ok", False):
+            return False                      # held in a field: nothing pulls them out of it (sim/display.py)
         if self.current is not None:
             self.finish(ctx, interrupted=True)
         try:
