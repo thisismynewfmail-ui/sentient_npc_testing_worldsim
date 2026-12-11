@@ -20,6 +20,17 @@ _add("marble_bench", "Marble Bench", shape="slab", tex={"all": "marble"}, hardne
   building with a door and a station becomes that kind of store (`sim/towns.py`, tested by
   `tests/test_stores.py`).
 
+The **NPC Display Stand** (`display_stand`, appended after `STATION_DEFS` and before `NUM_BLOCKS` so no id moves; never
+generated in any world) is the one block of shape `plate`: a 3/16 slab whose collision box is the same on the server
+(`blocks.collision_boxes`) and in the browser (`shapes.js` `computeBoxes`, checked by `tests/test_collision.py`). Not
+opaque (neighbours are not culled against it, sight passes over it), `light` 6 (a soft glow, below the halo threshold),
+`pass` opaque (walkable, though an occupied field's column is impassable to path planning). Textures `display_top`,
+`display_side` (also the bottom) and `display_emit` on the `front` slot (`textures.js`); its icon uses the side. Its item
+`b:display_stand` (stack 1, value 20, weight 6) drops when it is broken, with any tool. It carries a tile (below) and its
+behaviour is `sim/display.py`; settings are the pure `sim/display_cfg.py` table (`SPEC`) shared with `web/js/display_pose.js`
+- a new setting goes into both, with the same range, default and number of decimals (`tests/test_display_stand.py` checks
+they clean every input identically).
+
 ## Items - `sentient/items/items.py`
 
 ```python
@@ -34,7 +45,9 @@ have `nutrition >= 1` (`npcs.is_meal`) and drink things with `hydration > 3` (`n
 An item that does something when used on a person needs a client hook (`player.js`: right-click on an entity
 with it in hand) and a server message - the NPC Collar (`npc_collar`, sprite kind `collar` in `sprites.js`)
 sends `{t: 'collar', id}` and `{t: 'collar_tug'}`; the player starts with it in hotbar slot 8
-(`Player.give_collar`, also given once to older saves via `kit`).
+(`Player.give_collar`, also given once to older saves via `kit`). The NPC Display Stand comes the same way: a new world's
+starter kit has one in the pack, and an older save gets one once (`kit` 3 -> 4, `Player.give_display_stand`, with a notice
+on joining; a full pack gets none and is tried again next load).
 
 ## Recipes - `sentient/items/crafting.py`
 

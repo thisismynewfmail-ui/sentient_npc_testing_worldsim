@@ -4,6 +4,7 @@ import { h, clear, panel, titleCase, timeAgo } from './util.js';
 import { apiGet, apiPost, Link } from './net.js';
 import { Portrait } from './portrait.js';
 import { SettingsWindow } from './settings.js';
+import { matureAck, showMatureNotice } from './mature.js';
 
 const ANIM_EXPR = { wave: ['happy', 0.7], laugh: ['happy', 1], shrug: ['curious', 0.4], nod: ['content', 0.5], think: ['curious', 0.6], blush: ['blushing', 0.8], hug: ['smitten', 0.8] };
 const EMO_EXPR = { joy: 'happy', sadness: 'sad', anger: 'angry', surprise: 'surprised', affection: 'smitten', embarrassment: 'blushing', curiosity: 'curious' };
@@ -37,6 +38,8 @@ export class Menu {
     this.renderLeft();
     this.renderMid();
     this.renderFav();
+    // the 18+ notice, the first time in this browser (not waited for: show() resolves as before)
+    if (!matureAck()) showMatureNotice(this.el, null);
   }
 
   hide() {
@@ -189,6 +192,7 @@ export class Menu {
     this._nwSum = h('div', { class: 'nw-sum' });
     const go = h('button', { class: 'btn primary nw-go' }, 'Create world');
     go.addEventListener('click', async () => {
+      if (!matureAck()) { showMatureNotice(this.el, () => go.click()); return; }      // (the 18+ notice first)
       go.disabled = true;
       try {
         const r = await apiPost('new', { name: st.name, seed: st.seed || null, size: st.size, player_name: st.pname, start: st.start,
@@ -263,6 +267,7 @@ export class Menu {
     p.body.appendChild(field('Adventuring party', party, 'Begin with companions and their animals'));
     const go = h('button', { class: 'btn primary', style: { marginTop: '12px' } }, 'Create world');
     go.addEventListener('click', async () => {
+      if (!matureAck()) { showMatureNotice(this.el, () => go.click()); return; }      // (the 18+ notice first)
       go.disabled = true;
       try {
         const r = await apiPost('new', { name: name.value, seed: seed.value || null, size: +size.value, player_name: pname.value, start: start.value, party: party.checked });
@@ -300,6 +305,7 @@ export class Menu {
   }
 
   async load(dir) {
+    if (!matureAck()) return showMatureNotice(this.el, () => this.load(dir));       // Continue, Play: the 18+ notice first
     try {
       const st = await apiGet('state');
       if (st.session && st.world && this.saves.find((s) => s.dir === dir && s.name === st.world)) { this.boot.startGame(); return; }

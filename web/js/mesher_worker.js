@@ -354,6 +354,20 @@ function meshChunk(m) {
         if (top) list.push([5 / 16, 0.32, 5 / 16, 11 / 16, 1.0, 11 / 16, { layer: FACES[id * 6 + 1], front: true }]);
         else if (getId(x, y - 1, z) !== id) list.push([6 / 16, 0, 6 / 16, 10 / 16, 0.1, 10 / 16]);
         boxes(id, mt, x, y, z, lx, lz, list);
+      } else if (sh === 'plate') {
+        // the NPC Display Stand: an alloy plate, a raised inner deck, four glowing corner studs and a glowing central lens.
+        // Every box names its layer, so the emitter pattern (the block's 'front' slot) shows only where it is named and
+        // the facing logic never runs for it; the bottom - seen on glass, a slab, leaves or against a wall's side - is
+        // the dark side texture
+        const side = { layer: FACES[id * 6 + 2] }, top = { layer: FACES[id * 6 + 1] };
+        const emit = { layer: FRONT[id] >= 0 ? FRONT[id] : FACES[id * 6 + 1], flag: 6 };
+        boxes(id, mt, x, y, z, lx, lz, [
+          [0, 0, 0, 1, 2 / 16, 1, side],
+          [1 / 16, 2 / 16, 1 / 16, 15 / 16, 3 / 16, 15 / 16, top],
+          [1 / 16, 3 / 16, 1 / 16, 3 / 16, 4 / 16, 3 / 16, emit], [13 / 16, 3 / 16, 1 / 16, 15 / 16, 4 / 16, 3 / 16, emit],
+          [1 / 16, 3 / 16, 13 / 16, 3 / 16, 4 / 16, 15 / 16, emit], [13 / 16, 3 / 16, 13 / 16, 15 / 16, 4 / 16, 15 / 16, emit],
+          [6 / 16, 3 / 16, 6 / 16, 10 / 16, 3.5 / 16, 10 / 16, emit],
+        ]);
       } else if (sh === 'sign') {
         signBlock(id, mt, x, y, z, lx, lz);
       } else if (sh === 'gate' && (mt & 4)) {

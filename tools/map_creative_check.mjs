@@ -115,6 +115,7 @@ async function runIn(browser, attempt) {
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('response', (r) => { if (r.status() >= 400) errors.push(`HTTP ${r.status()} ${r.url()}`); });
   page.on('dialog', (d) => d.accept().catch(() => {}));
+  await page.addInitScript(() => { try { localStorage.setItem('sentient_mature_ok', '1'); } catch (e) { /* private mode */ } });   // (the 18+ notice: accepted)
   await page.goto(base + '/');
   await enter(page);
   const G = (fn, arg) => page.evaluate(fn, arg);

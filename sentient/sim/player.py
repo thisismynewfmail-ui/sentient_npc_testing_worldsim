@@ -42,6 +42,23 @@ def clean_marker(v):
     return {"x": round(x, 1), "z": round(z, 1), "y": int(y) if y is not None else None}
 
 
+def clean_presets(v):
+    """The player's Display Stand presets from player.json: {name: cfg} with names of 1-24 printable characters (never
+    a built-in one), at most 12, each cfg cleaned (a range that changed since is simply clamped)."""
+    from .display_cfg import clean_cfg, preset_name, BUILTIN_PRESETS, PRESET_MAX
+    out = {}
+    if not isinstance(v, dict):
+        return out
+    for k, cfg in v.items():
+        name = preset_name(k)
+        if name is None or name != k or name in BUILTIN_PRESETS or not isinstance(cfg, dict):
+            continue
+        out[name] = clean_cfg(cfg)[0]
+        if len(out) >= PRESET_MAX:
+            break
+    return out
+
+
 class Player:
     def __init__(self, pid="player", name="Wanderer"):
         self.id = pid
@@ -86,11 +103,13 @@ class Player:
         self.ammo_loaded = {}     # weapon key -> rounds in the magazine
         self.leash = None         # id of the person whose collar chain the player is holding
         self.waypoint = None      # [x, y, z] of the waypoint block set down last: respawn there, L to go back
-        self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint)
+        self.kit = 1              # starter-kit version (2: the NPC Collar, 3: a Waypoint, 4: an NPC Display Stand)
         self.visited = None       # ids of the towns the player has been inside (fast travel, sim/travel.py); None until known
         self.map_view = None      # the world map's view when last closed: {"cx", "cz", "scale"} (sim/travel.py)
         self.marker = None        # the map marker set with a right-click: {"x", "z", "y"} (y from the world map) or None
         self.flying = False       # flying in creative mode (a double-press of Space in the browser); never saved
+        self.display_presets = {}  # the player's own NPC Display Stand presets: {name: cfg} (sim/display.py; at most 12)
+        self.granted_stand = False  # an older save was just given its Display Stand: the session says so on join; never saved
 
     def starter_kit(self, culture, rng):
         add = self.inv.add
@@ -110,6 +129,7 @@ class Player:
         add(I.make("map_scroll", 1))
         self.give_collar()
         self.give_waypoint()
+        self.give_display_stand()
         tags = {"practical": 0.8, "outdoorsy": 0.7, "casual": 0.4}
         self.outfit = C.make_outfit(rng, rng.choice("mf"), tags, None, culture, 2, "spring", False, quality_bias=-0.8)
 
@@ -131,6 +151,18 @@ class Player:
         if not any(it and it.get("k") == "b:waypoint" for it in self.inv.slots):
             self.inv.add(I.make("b:waypoint", 1))
         self.kit = max(getattr(self, "kit", 1), 3)
+
+    def give_display_stand(self):
+        """The NPC Display Stand: into the first free slot (the hotbar left as it is - a fresh kit's hotbar is full).
+        kit 4 only once it is really there: with a full pack nothing is given, and it is tried again at the next load.
+        Returns True when one was given now."""
+        if any(it and it.get("k") == "b:display_stand" for it in self.inv.slots):
+            self.kit = max(getattr(self, "kit", 1), 4)
+            return False
+        if self.inv.add(I.make("b:display_stand", 1)) is None:
+            self.kit = max(getattr(self, "kit", 1), 4)
+            return True
+        return False
 
     # -- reputation --------------------------------------------------------
     def rep_entry(self, key):
@@ -191,7 +223,7 @@ class Player:
                 "gamemode": self.gamemode, "known_npcs": self.known_npcs, "grid": self.grid, "bounty": self.bounty,
                 "ammo_loaded": self.ammo_loaded, "capsules": self.capsules, "leash": self.leash, "kit": self.kit,
                 "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None,
-                "map_view": self.map_view, "marker": self.marker}
+                "map_view": self.map_view, "marker": self.marker, "display_presets": self.display_presets}
 
     @classmethod
     def from_json(cls, d):
@@ -211,12 +243,15 @@ class Player:
             p.visited = [str(v) for v in d["visited"]]   # (a save from before fast travel has none: sim/travel.py fills it in)
         p.map_view = clean_map_view(d.get("map_view"))   # (older saves have neither: the map opens on you, no marker)
         p.marker = clean_marker(d.get("marker"))
+        p.display_presets = clean_presets(d.get("display_presets"))
         for s in SKILLS:
             p.skills.setdefault(s, 0.15)     # skills added since the save was made
         if getattr(p, "kit", 1) < 2:
             p.give_collar()                  # a world from before the collar: it turns up in slot 8 (or the first free one)
         if getattr(p, "kit", 1) < 3 and p.waypoint is None:
             p.give_waypoint()                # ... and from before waypoints: one of those too
+        if getattr(p, "kit", 1) < 4 and p.give_display_stand():
+            p.granted_stand = True           # ... and from before the Display Stand: one, once (the session says so on join)
         return p
 
     def hud(self):

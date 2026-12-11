@@ -265,16 +265,19 @@ class World:
         c.touched = True
         return True
 
-    def update_tile(self, x, y, z, data):
+    def update_tile(self, x, y, z, data, notify=True):
         """Change a tile that browsers show (a sign's words): saved like set_tile, the chunk's version moves on (so a
         browser loading it afterwards gets the new words, not a cached payload) and tile_listeners hear of it (the
-        session sends it to the browsers at once)."""
+        session sends it to the browsers at once).  notify=False: quietly - no tile_listeners (a browser would re-mesh
+        the chunk for it); the caller tells the browsers itself (a Display Stand's settings: display_state)."""
         c = self.chunks.get((x >> 4, z >> 4))
         if c is None:
             return False
         c.set_tile(x & 15, y, z & 15, data)
         c.touched = True
         c.version += 1
+        if not notify:
+            return True
         for fn in list(self.tile_listeners):
             try:
                 fn(x, y, z, data)

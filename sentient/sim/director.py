@@ -116,7 +116,7 @@ class Director:
             self.post("%s spreads through %s. The clinic is overwhelmed." % (name, t["name"]), "plague", t["id"])
             for nid in s.npcs.by_town.get(t["id"], []):
                 n = s.npcs.active.get(nid)
-                if n and rng.random() < 0.25:
+                if n and not n.d.get("display") and rng.random() < 0.25:     # (a Display Stand's field holds the body as it is)
                     n.body.toxin += 0.25
                     n.body.toxin_kind = name
                     n.mind.feel("fear", 0.3, None, "%s is going around" % name, None, s.clock.t)

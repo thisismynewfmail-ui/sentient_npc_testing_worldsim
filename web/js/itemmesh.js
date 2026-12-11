@@ -19,6 +19,11 @@ export function makeItemMesh(inst, size = 0.4) {
   }
   const d = REG && REG.items[inst.k];
   const grp = new THREE.Group();
+  if (d && d.block && REG.blocks[d.block] && REG.blocks[d.block].shape === 'plate') {
+    // a dropped NPC Display Stand: a thin plate
+    grp.add(new THREE.Mesh(new THREE.BoxGeometry(size * 0.6, size * 0.12, size * 0.6), new THREE.MeshLambertMaterial({ map: tex })));
+    return grp;
+  }
   if (d && d.block && d.sprite && d.sprite.t === 'block' && REG.blocks[d.block] && ['cube', 'station', 'slab', 'stairs', 'chest'].includes(REG.blocks[d.block].shape)) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(size * 0.6, size * 0.6, size * 0.6), new THREE.MeshLambertMaterial({ map: tex }));
     grp.add(m);

@@ -31,7 +31,8 @@ def idx(lx, y, lz):
 def client_tile(t, culture=None):
     """What the browser gets of a tile (chunk payloads and live edits alike), or None: the text of signs, graves,
     statues and books (a sign also with its people - culture(plot key), the lettering's style - and whether it is the
-    lost age's glyphs), flowers' colour and genome, stations' and containers' kind, tier and owner."""
+    lost age's glyphs), flowers' colour and genome, stations' and containers' kind, tier and owner, a Display Stand's
+    settings and occupant."""
     ty = t.get("type")
     if ty in ("sign", "grave", "statue", "book"):
         out = {"type": ty, "text": (t.get("text") or "")[:240]}
@@ -46,6 +47,11 @@ def client_tile(t, culture=None):
         return {"type": ty, "color": t.get("color"), "genome": t.get("genome")}
     if ty in ("station", "chest", "container"):
         return {"type": ty, "station": t.get("station"), "tier": t.get("tier", 1), "owner": t.get("owner_name")}
+    if ty == "display":
+        # the NPC Display Stand (sim/display.py): its version, occupant and settings (cfg copied: tiles are replaced,
+        # never edited, but a copy costs nothing here)
+        return {"type": ty, "v": int(t.get("v") or 0), "occ": t.get("occ"), "name": t.get("name"),
+                "since": t.get("since"), "cool": t.get("cool") or 0, "cfg": dict(t.get("cfg") or {})}
     return None
 
 

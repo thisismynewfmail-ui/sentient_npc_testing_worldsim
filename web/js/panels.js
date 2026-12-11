@@ -623,20 +623,35 @@ export class NPCMenu {
     // a full-length live view of them: whatever they do (wave, hug, cry, dance, walk off to follow you) shows here
     this.canvas = h('canvas', { width: 150, height: 230, class: 'npc-live' });
     this.portrait = new Portrait(this.canvas, { mode: 'full', fov: 28 });
-    const app = game.entities.apps.get(msg.id);
-    if (app) this.portrait.setApp(app);
+    this.app = game.entities.apps.get(msg.id) || null;
+    if (this.app && !this._sheathed()) this.portrait.setApp(this.app);
+    this._fieldLook();
     this.render();
     if (msg.thought && game.settings.gameplay.show_thoughts !== false) this.addLog('s', `(${msg.name} is thinking: "${msg.thought}")`);
     this.live = setInterval(() => this._mirror(), 100);
   }
   dispose() { clearInterval(this.live); this.portrait.dispose(); }
+  // held in a Display Stand's field under its sheath of light (they went in underdressed): their picture here is the
+  // field's light, never their body
+  _sheathed() {
+    const e = this.game.entities.map.get(this.id);
+    return !!(e && e.last && e.last.disp && e.last.disp.sh);
+  }
+  _fieldLook() {
+    const sh = this._sheathed();
+    if (sh && this.portrait.model) this.portrait.setApp(null);
+    else if (!sh && !this.portrait.model && this.app) this.portrait.setApp(this.app);
+    this.canvas.style.background = sh ? 'radial-gradient(ellipse at 50% 52%, rgba(190,244,255,0.9) 0, rgba(99,230,255,0.45) 28%, rgba(99,230,255,0.08) 62%, transparent 76%)' : '';
+  }
   _mirror() {
     const e = this.game.entities.map.get(this.id);
     const s = e && e.last;
     if (!s) return;
+    this._fieldLook();
     const g = this.game, eye = g.camera ? g.camera.position : null;
     this.portrait.setState({ anim: s.anim === 'walk' || s.anim === 'run' ? s.anim : s.anim, pose: s.pose, expr: s.expr, em: s.em, cold: s.cold,
-      pain: s.pain, held: s.held, sit: s.sit, sleep: s.sleep, dead: s.dead, uncon: s.uncon, crouch: s.crouch, speech: s.speech, speed: e.speed || 0 });
+      pain: s.pain, held: s.held, sit: s.sit, sleep: s.sleep, dead: s.dead, uncon: s.uncon, crouch: s.crouch, speech: s.speech, speed: e.speed || 0,
+      disp: s.disp });
   }
   addLog(cls, text) { this.log.push([cls, text]); if (this.log.length > 60) this.log.shift(); this.renderLog(); }
   refresh(m) {
@@ -663,7 +678,8 @@ export class NPCMenu {
     this.renderMeters();
     const acts = h('div', { class: 'npc-actions' });
     const label = { talk: 'Talk', trade: 'Trade', give: 'Give held item', compliment: 'Compliment', insult: 'Insult', flirt: 'Flirt', ask_follow: 'Ask to join', dismiss: 'Dismiss',
-      hug: 'Hug', touch_arm: 'Touch arm', push: 'Push', attack: 'Attack', thoughts: 'Read thoughts', inventory: 'Inspect', favorite: '★ Favourite' };
+      hug: 'Hug', touch_arm: 'Touch arm', push: 'Push', attack: 'Attack', thoughts: 'Read thoughts', inventory: 'Inspect', favorite: '★ Favourite',
+      release: 'Release from the field', field: 'Field settings' };
     for (const a of m.menu) {
       if (a === 'talk') continue;
       acts.appendChild(h('button', { class: 'btn small' + (a === 'attack' || a === 'push' || a === 'insult' ? ' danger' : ''), onclick: () => this.act(a) }, label[a] || titleCase(a)));
@@ -712,7 +728,8 @@ export class NPCMenu {
     if (a === 'inventory') { g.link.send({ t: 'npc_inspect', id: m.id }); return; }
     if (['compliment', 'insult', 'flirt', 'ask_follow', 'dismiss'].includes(a)) this.thinking = true;
     g.link.send({ t: 'npc_action', id: m.id, a, slot: g.inv.hotbar });
-    this.addLog('s', `(you ${({ give: 'offer your ' + itemName(g, g.inv.slots[g.inv.hotbar]), touch_arm: 'touch their arm', ask_follow: 'ask them to join you', favorite: 'mark them as your favourite' })[a] || a.replace(/_/g, ' ')})`);
+    this.addLog('s', `(you ${({ give: 'offer your ' + itemName(g, g.inv.slots[g.inv.hotbar]), touch_arm: 'touch their arm', ask_follow: 'ask them to join you', favorite: 'mark them as your favourite',
+      release: 'let them down from the field', field: 'open the field\'s settings' })[a] || a.replace(/_/g, ' ')})`);
   }
 }
 

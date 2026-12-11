@@ -16,6 +16,8 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `map.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker) and the screen while on the road |
 | `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
 | `beacon.js` | the map marker in the world: a beacon over the spot, and its diamond on the compass strip |
+| `display.js`, `display_pose.js`, `displaymenu.js` | the NPC Display Stand: the field, its cuffs and light; the pose maths shared with the server; the settings panel |
+| `mature.js` | the 18+ notice on the start menu |
 
 ## Smooth movement (`entities.js`)
 
@@ -158,6 +160,69 @@ with the same collision as walking (`moveEntity` without gravity): Space rises, 
 a respawn and a journey's end (`correct` with `respawn`). The creative badge reads CREATIVE · FLYING meanwhile. The
 'input' message carries `fly: true`; the server accepts it only in creative mode (`player.flying`) and never counts a
 fall against you in creative mode, so a flight ended in mid-air never hurts. In survival a double-press does nothing.
+
+## The NPC Display Stand (`display.js`, `display_pose.js`, `displaymenu.js`)
+
+The stand is a block of shape `plate` (a 3/16 slab in `shapes.js`, collision identical to the server's; the mesher draws
+the plate with its own textures - `display_top`, `display_side`, and the glowing emitter on the `front` slot only, never the
+underside). Its tile `{type: 'display', v, occ, name, since, cool, cfg}` comes with the chunk payload and every `blocks`
+edit; live changes come as `display_state` (no re-mesh). `DisplayFields` (`game.displays`) keeps one entry per stand
+(`stands`, keyed 'x,y,z'): a payload's tile and a `display_state` are compared by the cfg version `v` and the newer always
+wins, so a chunk still loading never undoes a change made a moment ago. Visuals are built within 64 m of the camera,
+reduced past 48 m (the plate's glow and the sheath only) and gone past 72 m; each stand updates in its own try/catch.
+
+* **The field** (when someone is held): the column (a shader: drifting noise, a fresnel rim, scan lines, the field
+  colour and glow, the frosted veil, a flare ripple when they struggle), two broken rings turning with the body, the cuffs
+  at wrists and ankles (and the waist band) placed every frame from the person's own joints, tethers of light from the cuffs
+  to the rings, motes, sparks where a cuff jerks, the field's light on the person (`model.lightF`: they are seen at night),
+  the hum. Effects: `display_in` (a beam, the column growing, the cuffs snapping shut), `display_out` (collapse, ring
+  shock, sparks), `display_break` (crackle, sparks, a dim-out) and `display_tamper` (sparks toward the rescuer).
+* **No strobe** (photosensitivity): the column's throb is a +/-22 % swell of at most 2 Hz (`pulseRate`, quickening with
+  the occupant's fear), integrated as a phase so a rate change never jumps; a field recovering after a rescue dims and
+  swells smoothly (`flickerAt`: at most two eased dips a second, never a fresh random brightness per frame). Tested.
+* **The sheath**: someone held underdressed (snapshot `disp.sh`) is covered by an opaque sheath of the field's light from
+  the shoulders to the knees. It belongs to the person, not the stand: it is drawn wherever their body is drawn, at any
+  distance and whatever the stand's level of detail, and if it cannot be built their body is not drawn that frame; it
+  never grows in from nothing. Their NPC menu portrait shows the field's light instead of their body.
+* **The body** (`entities.js` calls `displays.place(e, st, dt)` right after placing a held person): the yaw is the newest
+  snapshot's yaw carried forward on the render clock by the field's turn rate (`yawAt(yaw, w, t, rt)`, clamped to a
+  second), so every browser draws the same turn for the same server instant; x/z are the stand's centre, the float bob
+  (`bobAt`, at most 6 cm) and the tilt about the hips are applied to the model. `person.js` calls `displayPose` after the
+  emotion layer: arms held out by the cuffs (`shLZ = -(0.20 + arm*2.40)`, signs in the file's header), legs by
+  `legEff * 0.5`, thighs forward by the hip bend, the torso leaning back against them; the person's own state on top -
+  a struggle pulls against the cuffs (`sg`, swing rates by mode), a flinch when the flare jumps (`fl`), sagging limp
+  (`sa`), the head bowed, lifted, lolling or thrashing by mode, eyes shut or half-lidded (`ey`), a tremble with fear or
+  strain past half. It poses from what the field really holds (`disp.cur`, the server's ramped and room-limited values),
+  not from the settings, so a late joiner or a room limit never shows a pose the person isn't in; this browser's own panel
+  previews its change at once (`model.dispPreview`) until the field's values catch up. The envelope (`envelope`, `legEff`)
+  is applied to whatever arrives - junk, presets, struggles: hip -20..45 degrees, tilt within 20, legs drawn in as the hips
+  bend or the body reclines. Guards in `person.js` keep a held body from crouching, sitting, planting its feet or holding
+  an item.
+* **The panel** (`displaymenu.js`, from `display_open`: right-click, E or X on the plate, or "Field settings" in a held
+  person's menu): docked right, the world in view; who is held and for how long (in game time), their activity, a live
+  Comfort meter computed with `display_pose.strain` on the values the room allows (`lim`) and the occupant's body factor
+  (`pf`, sent with `display_open` and every `display_state`); every setting with its range and unit (`data-k` on each
+  control), sent at most every 160 ms while dragging and once more on release (`display_cfg` with `final`); presets
+  (built-in and up to 12 of your own), Face me, Reset, Release (a second click within 3 s). A control being dragged is never
+  overwritten by another browser's echo. Escape closes it (from a slider or the name box too); it closes itself 9 m away,
+  when the stand goes or when you die; closing sends `display_close`.
+* **J at a stand** (`Game._capsule`): the crosshair's person first (catch them), then the stand under the crosshair - with
+  a capsule chosen, `{t: 'capsule', op: 'display', x, y, z, id}`; with an empty canister and someone held, catch them -
+  then the old paths. An empty canister at an empty stand is a notice in the browser.
+
+`display_pose.js` is pure (no imports): the cfg table and `cleanCfg` (bit for bit `display_cfg.clean_cfg`, the rounding rule
+`floor(v*10^d + 0.5)/10^d` included), `strain`, `comfortWord`, `limited`, the envelope, `displayPose`, `yawAt`, `bobAt`,
+`pulseRate`, `flickerAt` - all run in Node by `tests/test_display_stand.py` against the Python.
+
+## The 18+ notice (`mature.js`)
+
+The first time the start menu opens in a browser, a card over it says the game is for adults: violence, injury and death;
+captivity and restraint; psychological distress - and that there is no sexual content; Strong language is a setting
+(Settings > Gameplay). Continue, Play and both Create world buttons show it first (`showMatureNotice` with what to do on
+accepting); **I am 18 or older - continue** stores `localStorage.sentient_mature_ok = '1'` and goes on; **Leave** leaves
+the card saying "You can close this tab now." `Boot.startGame()` itself is not gated, so programmatic starts work. Both
+joins send `{t: 'join', mature: matureAck()}`; with the Strong language setting this turns on the rougher variants of the
+stand's lines (npc-mind.md). Browser harnesses accept it in an init script (testing.md).
 
 ## Escape: one press, one thing
 

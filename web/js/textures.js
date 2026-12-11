@@ -1285,6 +1285,45 @@ P.beehive_front = (t) => { P.beehive_side(t); t.rect(11, 14, 20, 19, C('#2a1a0a'
 P.waypoint_top = (t) => { rock(t, R('#3e434e', '#4a505c', '#565c68', '#626874'), { cracks: 0 }); t.ring(16, 16, 12, C('#3f9cff'), 1); t.ring(16, 16, 7, C('#a6dcff'), 0.8); t.disc(16, 16, 2, C('#e8f6ff')); t.border(C('#2a2e38'), 255, 2); return t; };
 P.waypoint_side = (t) => { rock(t, R('#3e434e', '#4a505c', '#565c68', '#626874'), { cracks: 0 }); t.rect(15, 6, 16, 25, C('#3f9cff')); t.rect(10, 11, 21, 12, C('#3f9cff')); t.rect(10, 19, 21, 20, C('#a6dcff')); t.border(C('#2a2e38'), 255, 2); return t; };
 P.waypoint_bottom = (t) => { rock(t, R('#363a44', '#40444e', '#4a4e58'), { cracks: 0 }); t.border(C('#2a2e38'), 255, 2); return t; };
+// -- the NPC Display Stand (sim/display.py): a dark alien alloy plate - a ring groove, eight angular glyph ticks (no
+// letters) with thin circuit lines toward the lens seat, emitter slits along its edge, and the bright emitter pattern of
+// its studs and lens (drawn glowing by the mesher; web/js/display.js lays the stand's energy colour over it)
+const overLine = (t, x0, y0, x1, y1, c, k) => {
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+  for (let i = 0; i <= n; i++) t.over(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), c, k);
+};
+P.display_top = (t) => {
+  metal(t, C('#222a33'), { bevel: 1 });
+  t.ring(16, 16, 13, C('#11161c'), 1);
+  const tick = C('#2fb9d6'), wire = C('#1d6f84');
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + Math.PI / 8;
+    const cx = 16 + Math.cos(a) * 11, cy = 16 + Math.sin(a) * 11;
+    // a short angular mark: two strokes meeting at a corner
+    overLine(t, cx - Math.sin(a) * 1.5, cy + Math.cos(a) * 1.5, cx + Math.cos(a) * 1.2, cy + Math.sin(a) * 1.2, tick, 160 / 255);
+    overLine(t, cx + Math.cos(a) * 1.2, cy + Math.sin(a) * 1.2, cx + Math.sin(a) * 1.5, cy - Math.cos(a) * 1.5, tick, 160 / 255);
+    // a circuit line from the mark toward the lens seat
+    overLine(t, 16 + Math.cos(a) * 9, 16 + Math.sin(a) * 9, 16 + Math.cos(a) * 6, 16 + Math.sin(a) * 6, wire, 0.8);
+  }
+  t.disc(16, 16, 5, C('#0e1318'));
+  t.ring(16, 16, 4, C('#58e2ff'), 0.6);
+  for (const [x, y] of [[2, 2], [26, 2], [2, 26], [26, 26]]) t.rect(x, y, x + 3, y + 3, C('#11161c'));
+  t.border(C('#151a21'), 255, 1);
+  return t;
+};
+P.display_side = (t) => {
+  metal(t, C('#1c232b'), { bevel: 0 });
+  t.hline(0, S - 1, 26, C('#0d1115'));
+  const slit = C('#46d4f2');
+  for (const [x0, x1] of [[5, 10], [14, 18], [22, 27]]) for (let y = 28; y <= 29; y++) for (let x = x0; x <= x1; x++) t.over(x, y, slit, 200 / 255);
+  return t;
+};
+P.display_emit = (t) => {
+  t.fill(C('#c8f6ff'));
+  t.border(C('#7fe8ff'), 255, 2);
+  for (let k = 0; k < 7; k++) t.px(t.r.int(3, 28), t.r.int(3, 28), C('#ffffff'));
+  return t;
+};
 // -- café, construction, camp
 P.coffee_cup = (t) => { t.clearAll(); const c = R('#d8d2c6', '#ece6da', '#fbf8f2'); t.rect(4, 6, 27, 27, c[1]); t.vline(4, 6, 27, c[2]); t.vline(27, 6, 27, c[0]); t.rect(6, 6, 25, 9, C('#4a2a14')); t.rect(9, 7, 20, 8, C('#c69a6a')); t.hline(4, 27, 27, c[0]); return t; };
 P.menu_board = (t) => { t.fill(C('#1e2420')); t.map(fbm(t.r, 4, 2), R('#1a201c', '#202622', '#262c28'), 0.4); t.border(C('#5a4028'), 255, 2); const ch = C('#ece8dc'); for (let y = 6; y < 27; y += 4) { t.hline(5, 5 + t.r.int(8, 16), y, ch); t.hline(23, 26, y, C('#e8c070')); } t.hline(5, 18, 4, C('#e8c070')); return t; };

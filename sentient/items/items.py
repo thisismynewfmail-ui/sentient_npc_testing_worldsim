@@ -50,6 +50,10 @@ for _b in B.BLOCKS:
 for _k, _label, _prof, _store, _col, _motif in B.STATION_DEFS:
     ITEMS["b:" + _k]["value"] = 60.0
     ITEMS["b:" + _k]["tags"] = ITEMS["b:" + _k]["tags"] + ["station", _prof]
+# the NPC Display Stand (sim/display.py): one to a stack, heavy alloy, a modest price at any pawnshop
+_ds = ITEMS["b:display_stand"]
+_ds.update({"stack": 1, "value": 20.0, "weight": 6.0})
+_ds["tags"] = _ds["tags"] + [t for t in ("restraint", "alien") if t not in _ds["tags"]]
 
 # ---------------------------------------------------------------------------
 # raw materials
