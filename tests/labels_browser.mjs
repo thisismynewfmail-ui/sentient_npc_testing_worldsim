@@ -87,6 +87,7 @@ async function main() {
   const G = (fn, arg) => page.evaluate(fn, arg);
   const send = (m) => G((m) => window.__boot.game.link.send(m), m);
   try {
+    await page.addInitScript(() => { try { localStorage.setItem('sentient_mature_ok', '1'); } catch (e) { /* private mode */ } });   // (the 18+ notice: accepted)
     await page.goto(base + '/');
     await page.waitForFunction(() => window.__boot && window.__boot.menu && document.querySelector('#menu button'), null, { timeout: 180000 });
     // ---- into the world: a double click on Continue starts one game, not two
