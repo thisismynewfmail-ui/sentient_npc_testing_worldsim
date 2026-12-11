@@ -367,8 +367,8 @@ def _mode_line(mgr, n, rt, m, now):
         kind = "help"
     elif m == "panic":
         rt["pc"] = rt.get("pc", 0) + 1
-        if rt["pc"] % 2 == 0:
-            kind = "scream"
+        if rt["pc"] % 2 == 0 and now - getattr(n, "last_scream", -1e9) >= 25.0:
+            kind = "scream"                               # (shout's own cooldown would swallow it: said plainly instead)
     elif m == "talk":
         key = "talk_visitor"
         vis = rt.get("visitor")
