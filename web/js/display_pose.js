@@ -289,7 +289,7 @@ export function flickerAt(t, seed = 0) {
   // one possible dip in each half second, at a time of its own (a hash of the half second and the stand)
   const slot = Math.floor(tt * 2);
   let f = base;
-  for (const k of [slot - 1, slot]) {
+  for (const k of [slot - 1, slot, slot + 1]) {            // (a dip near a slot's edge reaches into the next one)
     const hsh = hash01(k * 7919 + (seed | 0) * 104729);
     if (hsh > 0.6) continue;                              // (about three dips in five half seconds)
     const c = (k + 0.15 + 0.2 * hash01(k * 31 + seed * 17 + 5)) * 0.5;   // the dip's deepest moment in its half second

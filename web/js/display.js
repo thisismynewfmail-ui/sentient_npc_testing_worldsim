@@ -219,7 +219,7 @@ export class DisplayFields {
     S.sparkGeo = new THREE.BufferGeometry();
     S.sparkGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     S.sparkGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    S.sparkMat = new THREE.PointsMaterial({ size: 0.07, map: S.dotTex, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    S.sparkMat = new THREE.PointsMaterial({ size: 0.1, map: S.dotTex, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false,
       transparent: true, sizeAttenuation: true, toneMapped: false, fog: false });
     S.sparks = new THREE.Points(S.sparkGeo, S.sparkMat);
     S.sparks.frustumCulled = false;
@@ -307,8 +307,12 @@ export class DisplayFields {
     if (st.v >= 0 && vOf(m) < st.v) return;                   // (an older state, late: what we have is newer)
     const before = st.occ;
     this._fromTile(st, m);
-    // this browser's panel is dragging a control: its preview stays on top of the server's echo until it rests
-    if (st.patch && performance.now() / 1000 - st.prevT < 0.6) st.cfg = DP.cleanCfg(st.patch, st.cfg).cfg;
+    // this browser's panel is dragging a control: its preview stays on top of the server's echo until it rests; once
+    // it rests, a server state that says otherwise (another browser, a preset) ends the preview at once
+    if (st.patch) {
+      if (performance.now() / 1000 - st.prevT < 0.6) st.cfg = DP.cleanCfg(st.patch, st.cfg).cfg;
+      else if (DP.cleanCfg(st.patch, st.cfg).changed.length) { st.patch = null; st.preview = null; }
+    }
     if (before !== st.occ) st.lastMT = st.lastLocal = null;
     // the client's copy of the tile (no world.set: nothing is re-meshed)
     const w = this.game.world, c = w && w.chunk(pos[0] >> 4, pos[2] >> 4);
@@ -458,6 +462,16 @@ export class DisplayFields {
     return id > 0 && T && T[id] && !!T[id].solid;
   }
 
+  // has the field's own current pose (the occupant's snapshot) reached this browser's preview of it?
+  _caughtUp(st) {
+    const pv = st.preview;
+    if (!pv || !st.occ) return true;
+    const e = this.game.entities && this.game.entities.map.get(st.occ);
+    const cur = e && e.last && e.last.disp && e.last.disp.cur;
+    if (!Array.isArray(cur) || cur.length < 4) return true;
+    return Math.abs(cur[0] - pv.arm) < 0.011 && Math.abs(cur[1] - pv.leg) < 0.011 && Math.abs(cur[2] - pv.hip) < 0.6 && Math.abs(cur[3] - pv.tilt) < 0.6;
+  }
+
   _clockNow() {
     const env = this.game.env, c = env && env.clock;
     if (!c || !Number.isFinite(c.t)) return 0;
@@ -471,8 +485,11 @@ export class DisplayFields {
     const [x, y, z] = st.pos;
     const top = y + DP.PLATE_H;
     const dist = Math.hypot(x + 0.5 - cam.position.x, top + 0.8 - cam.position.y, z + 0.5 - cam.position.z);
-    // the panel's preview ends once the control rests and the server has answered (or plainly won't)
-    if (st.patch && now - st.prevT > 0.6 && (st.v > st.prevV || now - st.prevT > 2.5)) { st.patch = null; st.preview = null; }
+    // the panel's preview ends once the control rests, the server has answered (or plainly won't) and the field's own
+    // values have caught up with it (else the body would step back to them: the server began moving a moment later)
+    if (st.patch && now - st.prevT > 0.6 && (st.v > st.prevV || now - st.prevT > 2.5) && (this._caughtUp(st) || now - st.prevT > 4)) {
+      st.patch = null; st.preview = null;
+    }
     if (dist > FREE_R) { st.far += dt; if (st.far > 3 && st.vis) this._freeVis(st); } else st.far = 0;
     if (!st.vis) {
       if (dist > BUILD_R || this.game.world.get(x, y, z) !== this.standId) return;
@@ -565,7 +582,7 @@ export class DisplayFields {
       v.column.scale.set(st.r, colH, st.r);                      // (the veil, inside it, at 0.97 of its radius)
       const u = v.u;
       u.uTime.value = this.time;
-      u.uIntensity.value = (0.25 + 0.95 * glow) * (held ? 1 : 0.4);
+      u.uIntensity.value = (0.25 + 0.95 * glow) * (held ? 1 : 0.65);          // (recovering: a fainter field, dimming and coming back)
       u.uFlare.value = st.flare;
       u.uScan.value = cfg.scan ? 1 : 0;
       u.uHeight.value = colH;
@@ -934,7 +951,7 @@ export class DisplayFields {
       const l = Math.hypot(vx, vy, vz) || 1, sp = speed * (0.5 + Math.random() * 0.8);
       S.vel[i * 3] = vx / l * sp; S.vel[i * 3 + 1] = vy / l * sp; S.vel[i * 3 + 2] = vz / l * sp;
       S.max[i] = S.life[i] = life * (0.6 + Math.random() * 0.8);
-      const wh = Math.random() * 0.5;                                   // some sparks burn white-hot
+      const wh = 0.25 + Math.random() * 0.5;                            // sparks burn white-hot at their heart
       S.rgb[i * 3] = base[0] + (1 - base[0]) * wh; S.rgb[i * 3 + 1] = base[1] + (1 - base[1]) * wh; S.rgb[i * 3 + 2] = base[2] + (1 - base[2]) * wh;
     }
     S.live = Math.max(S.live, 1);
