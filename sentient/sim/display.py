@@ -79,7 +79,8 @@ def _r3(v):
 
 
 def height_m(phen):
-    """A phenotype's standing height in metres (the phenotype keeps it in centimetres)."""
+    """A phenotype's standing height in metres (life/genome.py human_phenotype keeps metres; a value in centimetres,
+    as an older record might hold, is read as such)."""
     h = (phen or {}).get("height", 175.0)
     try:
         h = float(h)
@@ -113,6 +114,59 @@ def _hands_up(H, arm):
     """How high the raised hands are above the feet (at shoulder height or below: the shoulders)."""
     A_ = 0.20 + arm * 2.40
     return BODY["sh_y"] * H + max(0.0, -math.cos(A_)) * BODY["arm"] * H
+
+
+def cell_of(d):
+    """The stand's cell (three ints) from a held person's record, or None (a damaged or hand-edited record)."""
+    try:
+        at = d.get("at")
+        return int(at[0]), int(at[1]), int(at[2])
+    except (TypeError, ValueError, IndexError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def _fnum(v, lo, hi, dflt):
+    try:
+        v = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return dflt
+    return min(hi, max(lo, v)) if math.isfinite(v) else dflt
+
+
+def sane_record(d, now):
+    """Make a held person's record safe to use as it comes from a save (hand-edited, damaged, older): the cell three
+    ints, times and the field's current values finite numbers in their ranges, the room limits a dict, the lists and
+    maps what they should be.  False when it can't be used at all (no cell): the person is let go."""
+    c = cell_of(d)
+    if c is None:
+        return False
+    d["at"] = list(c)
+    d["t"] = _fnum(d.get("t"), -1e12, 1e12, now)
+    d["last"] = _fnum(d.get("last"), -1e12, 1e12, now)
+    d["h"] = _fnum(d.get("h"), 0.05, 2.5, DEFAULTS["height"])
+    d["arm"] = _fnum(d.get("arm"), 0.0, 1.0, ENTER_POSE["arm"])
+    d["leg"] = _fnum(d.get("leg"), 0.0, 1.0, ENTER_POSE["leg"])
+    d["hip"] = _fnum(d.get("hip"), DC.HIP_RANGE[0], DC.HIP_RANGE[1], ENTER_POSE["hip"])
+    d["tilt"] = _fnum(d.get("tilt"), -DC.TILT_MAX, DC.TILT_MAX, 0.0)
+    d["preg0"] = _fnum(d.get("preg0"), 0.0, 1.0, 0.0)
+    for k in ("fat", "peak", "fpk"):
+        d[k] = _fnum(d.get(k), 0.0, 1.0, 0.0)
+    for k in ("spin", "shown"):
+        d[k] = _fnum(d.get(k), 0.0, 1e9, 0.0)
+    lim = d.get("lim")
+    if not isinstance(lim, dict):
+        d["lim"] = dict(NO_LIMIT)
+    else:
+        d["lim"] = {"h": _fnum(lim.get("h"), 0.05, 2.5, 2.5), "arm": _fnum(lim.get("arm"), 0.0, 1.0, 1.0),
+                    "leg": _fnum(lim.get("leg"), 0.0, 1.0, 1.0), "ok": bool(lim.get("ok", True))}
+    d["sheath"] = bool(d.get("sheath"))
+    if not isinstance(d.get("flags"), list):
+        d["flags"] = []
+    if not isinstance(d.get("seen"), dict):
+        d["seen"] = {}
+    if not isinstance(d.get("v"), int) or isinstance(d.get("v"), bool):
+        d["v"] = 0
+    return True
 
 
 class DisplayStands:
@@ -156,7 +210,11 @@ class DisplayStands:
         return self.s.world.get(cell[0], cell[1], cell[2]) == B.DISPLAY_STAND
 
     def _color(self, cell):
-        st = self.stands.get(tuple(cell))
+        try:
+            cell = (int(cell[0]), int(cell[1]), int(cell[2]))
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return DEFAULTS["color"]
+        st = self.stands.get(cell)
         if st and st.get("col"):
             return st["col"]
         t = self.s.world.get_tile(*cell)
@@ -413,7 +471,6 @@ class DisplayStands:
                 else:
                     self.release_record(occ, why, cell=(x, y, z))
                 self.s.app.broadcast({"t": "fx", "kind": "display_break", "at": [x, y, z], "color": col})
-            self._cols.pop((x, z), None)
             self._lost[(x, y, z)] = (self.s.tick_n, cause)
             self.pending.pop((x, y, z), None)
             self.bucket.pop((x, y, z), None)
@@ -434,6 +491,7 @@ class DisplayStands:
             holders = None
             mgr = self.s.npcs
             changed = False
+            fixed = []
             for i, t in tiles:
                 col, y = divmod(i, CHUNK_H)
                 x = ch.cx * 16 + (col >> 4)
@@ -458,11 +516,14 @@ class DisplayStands:
                     ch.tiles[i] = nt
                     t = nt
                     changed = True
+                    fixed.append((cell, nt))
                 self._register(cell, t)
             if changed:
                 ch.dirty = True
                 ch.touched = True
                 ch.version += 1
+            for cell, nt in fixed:
+                self._broadcast_state(cell, nt)             # (a browser that got the payload first keeps the newer v)
         except Exception:
             errors.report("a chunk's display stands")
 
@@ -783,6 +844,13 @@ class DisplayStands:
     def _update_held(self, n, dt, now):
         mgr = self.s.npcs
         d = n.d["display"]
+        if getattr(n, "disp_rt", None) is None:
+            # the first update of this hold, or of this activation (a reload, back from the background): the record as
+            # it came from the save made safe to use - and the field's light over anyone underdressed, whatever it says
+            if not sane_record(d, now):
+                return self._drop_damaged(n)
+            if C.modesty_state(n.outfit) > SHEATH_EXPO:
+                d["sheath"] = True
         rt = self._rt(n, now)
         at = d["at"]
         w = self.s.world
@@ -921,6 +989,8 @@ class DisplayStands:
         tt = self._tt()
         if tt >= rt.get("room_t", 0.0):
             rt["room_t"] = tt + 1.0
+            if not d.get("sheath") and C.modesty_state(n.outfit) > SHEATH_EXPO:
+                d["sheath"] = True                      # (never undone while held: the sheath goes with the field)
             lim = self._room(d["at"], body_height(n), cfg)
             if not lim["ok"]:
                 return True
@@ -953,10 +1023,37 @@ class DisplayStands:
         n.sitting = None
         n.sleeping = False
 
-    def _col_of(self, n, d):
+    def _col_span(self, n, d):
+        """The cells (y0, y1) of an occupied field's column: from the stand's own cell to the column's top."""
         at = d["at"]
         top = at[1] + PLATE_H + d.get("h", 0.8) + self._top(n, d) + FIELD_PAD
-        self._cols[(at[0], at[2])] = (at[1], int(math.floor(top)))
+        return int(at[1]), int(math.floor(top))
+
+    def _col_of(self, n, d):
+        """Add a field just occupied to the columns walkers are kept out of (two stands one above the other in the same
+        column share one span)."""
+        y0, y1 = self._col_span(n, d)
+        k = (int(d["at"][0]), int(d["at"][2]))
+        old = self._cols.get(k)
+        if old is not None:
+            y0, y1 = min(y0, old[0]), max(y1, old[1])
+        self._cols[k] = (y0, y1)
+
+    def _rebuild_cols(self):
+        """The occupied fields' columns afresh, from the people held in the world (a new dict: a path search already
+        under way keeps the one it started with)."""
+        cols = {}
+        for n in self.s.npcs.active.values():
+            d = n.d.get("display") if n.alive else None
+            if not d:
+                continue
+            y0, y1 = self._col_span(n, d)
+            k = (int(d["at"][0]), int(d["at"][2]))
+            old = cols.get(k)
+            if old is not None:
+                y0, y1 = min(y0, old[0]), max(y1, old[1])
+            cols[k] = (y0, y1)
+        self._cols = cols
 
     # ================================================================== the snapshot, sight, debug
     def snap(self, n):
@@ -1000,31 +1097,32 @@ class DisplayStands:
     # ================================================================== letting go - every path
     def _let_go_common(self, n, d, why, by=None):
         """What every way out shares: the record, the tile (if the cell is still a stand), the registry, the index, the
-        held set, the pregnancy shift."""
+        held set, the occupied columns, the pregnancy shift.  Returns the stand's cell (None for a damaged record)."""
         mgr = self.s.npcs
         now = mgr.now()
         n.d.pop("display", None)
-        cell = (int(d["at"][0]), int(d["at"][1]), int(d["at"][2]))
-        w = self.s.world
-        if w.get(*cell) == B.DISPLAY_STAND:
-            t = w.get_tile(*cell)
-            if t is not None and t.get("type") == "display" and t.get("occ") == n.id:
-                self._set_tile(cell, self._bump(t, occ=None, name=None, since=None))
-        st = self.stands.get(cell)
-        if st is not None and st.get("occ") == n.id:
-            st["occ"] = None
+        cell = cell_of(d)
+        if cell is not None:
+            w = self.s.world
+            if w.get(*cell) == B.DISPLAY_STAND:
+                t = w.get_tile(*cell)
+                if t is not None and t.get("type") == "display" and t.get("occ") == n.id:
+                    self._set_tile(cell, self._bump(t, occ=None, name=None, since=None))
+            st = self.stands.get(cell)
+            if st is not None and st.get("occ") == n.id:
+                st["occ"] = None
         sm = mgr.index.get(n.id)
         if sm is not None:
             sm.pop("display", None)
             sm.pop("pinned", None)            # (sync_record puts it back if a collar or a locked room still holds them)
         self.held_ids.discard(n.id)
-        self._cols.pop((cell[0], cell[2]), None)
         self.gather.pop(n.id, None)
+        self._rebuild_cols()
         # the pregnancy picks up exactly where it paused
         bp = n.body.pregnant
         if bp and bp.get("t0") is not None and bp.get("due"):
-            paused = bp.pop("paused", d.get("t", now))
-            shift = max(0.0, now - (paused if paused is not None else now))
+            paused = _fnum(bp.pop("paused", d.get("t", now)), -1e12, 1e12, now)
+            shift = max(0.0, now - paused)
             bp["t0"] = round(bp["t0"] + shift, 1)
             bp["due"] = round(bp["due"] + shift, 1)
             if sm is not None:
@@ -1035,6 +1133,37 @@ class DisplayStands:
         if rt:
             rt["ko_until"] = None
         return cell
+
+    def _drop_damaged(self, n):
+        """A held record that can't be used (no cell to hold them at - a damaged or hand-edited save): they are simply
+        let go where they are, on the nearest place to stand."""
+        mgr = self.s.npcs
+        try:
+            self._let_go_common(n, n.d.get("display") or {}, "gone")
+        except Exception:
+            errors.report("letting go of a damaged display record", who=n.id)
+            n.d.pop("display", None)
+            self.held_ids.discard(n.id)
+        n.disp_rt = None
+        try:
+            w = self.s.world
+            c = nav.nearest_standable(w, int(math.floor(n.pos[0])), int(math.floor(n.pos[1])), int(math.floor(n.pos[2])), 3)
+            if c is not None:
+                n.pos = [c[0] + 0.5, (nav.surface(w, *c) or c[1]) + 0.01, c[2] + 0.5]
+        except Exception:
+            pass
+        n.vel = [0.0, 0.0, 0.0]
+        n.on_ground = True
+        n.fall_start = None
+        n.pose = None
+        br = mgr.brains.get(n.id)
+        if br is not None and isinstance(br.current, A.Displayed):
+            br.finish(mgr, interrupted=True)
+        try:
+            mgr.sync_record(n)
+        except Exception:
+            errors.report("letting go of a damaged display record", who=n.id)
+        return None
 
     def _set_down_spot(self, at, yaw, exclude=None):
         """Where someone let go is set down: a standable cell round the stand at the plate's level (ring 1, then ring 2;
@@ -1080,10 +1209,13 @@ class DisplayStands:
         d = n.d.get("display")
         if not d:
             return False
+        cell = cell_of(d)
+        if cell is None:
+            self._drop_damaged(n)                         # (a damaged record: nowhere to set them down from)
+            return True
         mgr = self.s.npcs
         now = mgr.now()
-        held = now - (d.get("t") or now)
-        cell = (int(d["at"][0]), int(d["at"][1]), int(d["at"][2]))
+        held = now - _fnum(d.get("t"), -1e12, 1e12, now)
         col = self._color(cell)
         try:
             self._let_go_common(n, d, why, by)
@@ -1091,6 +1223,10 @@ class DisplayStands:
             errors.report("the display field letting go", who=n.id)
             n.d.pop("display", None)
             self.held_ids.discard(n.id)
+            sm = mgr.index.get(n.id)
+            if sm is not None:
+                sm.pop("display", None)
+                sm.pop("pinned", None)
         try:
             n.pos = self._set_down_spot(cell, n.yaw, exclude=n)
         except Exception:
@@ -1132,11 +1268,13 @@ class DisplayStands:
         return True
 
     def release_record(self, nid, why, cell=None):
-        """Let go of someone held while they are in the background (their stand removed while they were away)."""
+        """Let go of someone held while they are in the background (their stand removed while they were away): the
+        record on disk is let go and set down beside the stand (on the plate if its chunk isn't loaded), with the
+        memory and the harm of it - their feelings come when they meet the world again.  cell: only if held there."""
         mgr = self.s.npcs
         if nid in mgr.active:
             n = mgr.active[nid]
-            if n.d.get("display"):
+            if n.d.get("display") and (cell is None or cell_of(n.d["display"]) == tuple(int(v) for v in cell)):
                 return self.release(n, why)
             return False
         try:
@@ -1148,24 +1286,27 @@ class DisplayStands:
                     sm.pop("display", None)
                     sm.pop("pinned", None)
                 return False
-            if cell is not None and [int(v) for v in d["at"]] != [int(v) for v in cell]:
-                return False                              # (held somewhere else)
             now = mgr.now()
+            ok = sane_record(d, now)
+            if cell is not None and (not ok or tuple(d["at"]) != tuple(int(v) for v in cell)):
+                return False                              # (held somewhere else)
             n = NPC(rec)
             at = self._let_go_common(n, d, why, None)
-            loaded = self.s.world.get(*at) is not None
-            n.pos = self._set_down_spot(at, n.yaw) if loaded else [at[0] + 0.5, at[1] + PLATE_H + 0.01, at[2] + 0.5]
-            n.d["placed"] = {"t": now, "by": d.get("by"), "how": "display", "from": d.get("from")}
-            n.d["loc"] = {"kind": "street", "key": None}
-            held = now - (d.get("t") or now)
-            n.mind.remember(now, "captive", "%s held me in a column of light on a metal stand %s, on show where anyone could see" % (
-                mgr.name_of(d.get("by")), held_words(held)), d.get("by"), [round(v) for v in n.pos], -0.85, 0.95,
-                tags=["captive", "display"])
-            try:
-                sev = clamp(0.25 + min(0.4, held / (GAME_HOUR * 12) * 0.4) + d.get("peak", 0.0) * 0.25 + d.get("fpk", 0.0) * 0.2)
-                TR.add(n, "display", d.get("by"), sev, now, cue="display_stand")
-            except Exception:
-                errors.report("the display field: trauma", who=nid)
+            n.d.pop("ctx", None)                          # (what they were doing was hanging in the field)
+            if at is not None:
+                loaded = self.s.world.get(*at) is not None
+                n.pos = self._set_down_spot(at, n.yaw) if loaded else [at[0] + 0.5, at[1] + PLATE_H + 0.01, at[2] + 0.5]
+                n.d["placed"] = {"t": now, "by": d.get("by"), "how": "display", "from": d.get("from")}
+                n.d["loc"] = {"kind": "street", "key": None}
+                held = now - d["t"]
+                n.mind.remember(now, "captive", "%s held me in a column of light on a metal stand %s, on show where anyone could see" % (
+                    mgr.name_of(d.get("by")), held_words(held)), d.get("by"), [round(v) for v in n.pos], -0.85, 0.95,
+                    tags=["captive", "display"])
+                try:
+                    sev = clamp(0.25 + min(0.4, held / (GAME_HOUR * 12) * 0.4) + d["peak"] * 0.25 + d["fpk"] * 0.2)
+                    TR.add(n, "display", d.get("by"), sev, now, cue="display_stand")
+                except Exception:
+                    errors.report("the display field: trauma", who=nid)
             n.state = "background"
             mgr._write(n.to_json())
             if sm is not None:
@@ -1179,6 +1320,15 @@ class DisplayStands:
             errors.report("letting go of someone held while away", who=nid)
             return False
 
+    def _forget(self, n):
+        """The last resort of a way out that failed: nothing anywhere says they are held any more."""
+        n.d.pop("display", None)
+        self.held_ids.discard(n.id)
+        sm = self.s.npcs.index.get(n.id)
+        if sm is not None:
+            sm.pop("display", None)
+            sm.pop("pinned", None)
+
     def release_for_capture(self, n):
         """J on the occupant (NPCManager.capture, after the canister-full check): straight from the field into a
         capsule - no set-down, no reaction but a private memory."""
@@ -1187,15 +1337,15 @@ class DisplayStands:
             return
         try:
             now = self.s.npcs.now()
-            col = self._color(d["at"])
+            col = self._color(d.get("at"))
             cell = self._let_go_common(n, d, "capture", None)
             n.mind.remember(now, "uncanny", "I was pulled out of the light into darkness", None, [round(v) for v in n.pos], -0.4, 0.8,
                             tags=["uncanny", "display", "capsule"])
-            self.s.app.broadcast({"t": "fx", "kind": "display_out", "id": n.id, "at": list(cell), "pos": [round(v, 2) for v in n.pos],
-                                  "color": col, "why": "capture"})
+            self.s.app.broadcast({"t": "fx", "kind": "display_out", "id": n.id, "at": list(cell) if cell else None,
+                                  "pos": [round(v, 2) for v in n.pos], "color": col, "why": "capture"})
         except Exception:
             errors.report("the display field: into a capsule", who=n.id)
-            n.d.pop("display", None)
+            self._forget(n)
 
     def release_dead(self, n):
         """Death in the field (NPCManager._death): the body falls from where it hangs onto the plate."""
@@ -1203,13 +1353,13 @@ class DisplayStands:
         if not d:
             return
         try:
-            col = self._color(d["at"])
+            col = self._color(d.get("at"))
             cell = self._let_go_common(n, d, "death", None)
-            self.s.app.broadcast({"t": "fx", "kind": "display_out", "id": n.id, "at": list(cell), "pos": [round(v, 2) for v in n.pos],
-                                  "color": col, "why": "death"})
+            self.s.app.broadcast({"t": "fx", "kind": "display_out", "id": n.id, "at": list(cell) if cell else None,
+                                  "pos": [round(v, 2) for v in n.pos], "color": col, "why": "death"})
         except Exception:
             errors.report("the display field: a death", who=n.id)
-            n.d.pop("display", None)
+            self._forget(n)
 
     # ================================================================== settings: the panel's messages
     def open_menu(self, conn, x, y, z):
@@ -1541,15 +1691,9 @@ class DisplayStands:
         if tt - self._t1 >= 1.0:
             self._t1 = tt
             ids = {nid for nid, n in mgr.active.items() if n.alive and n.d.get("display")}
-            self.held_ids.intersection_update(ids)
+            self.held_ids.intersection_update(ids)          # (in place: the same set object as NPCManager.displayed)
             self.held_ids.update(ids)
-            cols = {}
-            for nid in ids:
-                n = mgr.active[nid]
-                d = n.d["display"]
-                top = d["at"][1] + PLATE_H + d.get("h", 0.8) + self._top(n, d) + FIELD_PAD
-                cols[(d["at"][0], d["at"][2])] = (d["at"][1], int(math.floor(top)))
-            self._cols = cols
+            self._rebuild_cols()
         if tt - self._t2 >= 2.0:
             self._t2 = tt
             try:
@@ -1561,27 +1705,44 @@ class DisplayStands:
             self._trauma_step(now)
 
     def _push_walkers(self, dt):
-        """Anyone (but the held) whose feet are inside an occupied field's column is moved out along the radius."""
+        """Anyone (but the held) whose feet are inside an occupied field's column is moved out along the radius.  Each
+        person is looked up against the (at most four) columns whose axis could be within reach - the cost does not
+        grow with the number of stands."""
+        cols = self._cols
+        if not cols:
+            return
         mgr = self.s.npcs
         w = self.s.world
-        for (x, z), (y0, y1) in list(self._cols.items()):
-            ax, az = x + 0.5, z + 0.5
-            for o in mgr.active.values():
-                if not o.alive or o.sitting or o.sleeping or o.d.get("display"):
+        xs = [k[0] for k in cols]
+        zs = [k[1] for k in cols]
+        bx0, bx1, bz0, bz1 = min(xs) - 1.0, max(xs) + 2.0, min(zs) - 1.0, max(zs) + 2.0
+        for o in list(mgr.active.values()):
+            ox, oz = o.pos[0], o.pos[2]
+            if not (bx0 < ox < bx1 and bz0 < oz < bz1):
+                continue
+            if not o.alive or o.sitting or o.sleeping or o.d.get("display"):
+                continue
+            x0, z0 = int(math.floor(ox - 0.5)), int(math.floor(oz - 0.5))
+            for cx in (x0, x0 + 1):
+                for cz in (z0, z0 + 1):
+                    span = cols.get((cx, cz))
+                    if span is None or not (span[0] - 0.5 <= o.pos[1] <= span[1] + 0.5):
+                        continue
+                    dx, dz = ox - (cx + 0.5), oz - (cz + 0.5)
+                    r = math.hypot(dx, dz)
+                    if r >= PUSH_R:
+                        continue
+                    if r < 1e-3:
+                        a = (sum(ord(ch) for ch in o.id) * 37 % 628) / 100.0      # (deterministic: a person right on the axis)
+                        dx, dz, r = math.cos(a), math.sin(a), 1.0
+                    vel = [dx / r * 1.6, 0.0, dz / r * 1.6]
+                    np_, nv, og, hit = nav.move_entity(w, o.pos, vel, dt)
+                    if og or not o.on_ground:
+                        o.pos = [np_[0], np_[1], np_[2]]
+                    break
+                else:
                     continue
-                dx, dz = o.pos[0] - ax, o.pos[2] - az
-                if abs(dx) >= PUSH_R or abs(dz) >= PUSH_R or not (y0 - 0.5 <= o.pos[1] <= y1 + 0.5):
-                    continue
-                r = math.hypot(dx, dz)
-                if r >= PUSH_R:
-                    continue
-                if r < 1e-3:
-                    a = (hash(o.id) % 628) / 100.0
-                    dx, dz, r = math.cos(a), math.sin(a), 1.0
-                vel = [dx / r * 1.6, 0.0, dz / r * 1.6]
-                np_, nv, og, hit = nav.move_entity(w, o.pos, vel, dt)
-                if og or not o.on_ground:
-                    o.pos = [np_[0], np_[1], np_[2]]
+                break
 
     def _onlookers(self, now):
         """Every 2 s: people who come across a stand - empty or not - within 12 m with a clear line to its plate, and
