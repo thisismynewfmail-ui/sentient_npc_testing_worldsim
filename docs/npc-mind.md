@@ -228,7 +228,8 @@ and `spare_garment` all use that one test (`NPCManager._fits_on`), so `PutOn` ne
 
 In creative mode the player can catch a person in a capsule (`NPCManager.capture`): they leave the world with
 index state `"capsule"` - not activated, not simulated in the background, no time passing for them - and are
-listed in `player.capsules`. Set down again (`release_capsule`) they come out `Disoriented`: a hand to the head
+listed in `player.capsules`; their needs are kept exactly as they were (`capture` writes the real ones into the index, so
+the capsule's set-down and a Display Stand give them back unchanged). Set down again (`release_capsule`) they come out `Disoriented`: a hand to the head
 (`dizzy`), a few unsteady steps (never off a ledge), a long look around, surprise and a little fear, and an
 `uncanny` memory of being pulled into the dark. `check_capsules` keeps the canister and the index in step on
 join.
@@ -305,6 +306,136 @@ Fixed to a hook (`collar_hook`): `collar["hook"] = {block, face, at, item}`. The
 (no `Leashed`) and `_tether` holds them within `COLLAR_LEN` of `at` after each update; escapes that hit the chain
 count as tries, and `Brain._captive` adds calling for help and despair for the chained. `collar_unhook` gives the
 item back (first free slot) and the chain to the hand; a hook whose block is gone drops the item there.
+
+## The NPC Display Stand (`sim/display.py`, `ai/display_mind.py`, `actions.Displayed`)
+
+A shallow alien plate (block `display_stand`, shape `plate`; content.md) that holds one grown-up in a floating stasis
+field. In creative mode J aimed at the plate with a capsule chosen puts that capsule's person in
+(`DisplayStands.place_from_capsule` -> `enter`): they are activated at the field point and taken out of the canister the
+moment that succeeds - never in both, whatever fails after (`_take`: the collar falls away, the sheath, the record) - and
+the field refuses a child (age < 18), a stand already holding someone or still recovering, no headroom, anyone (or a
+body) on the plate, more than 16 m. The body is the field's, the mind goes on:
+
+* **Holding** (`update_held`, one early hand-off in `_update_npc_inner` after the dead check): no `body.tick` at all, so
+  no meter, wound (a cut neither bleeds nor closes), organ, effect timer or age moves; a pregnancy is paused (a `paused`
+  stamp; let go, `t0`/`due` move on by exactly the time held, a pregnancy begun while held only by its own span); the
+  weather never reaches them. They are pinned at the field point and turned by the field (`rot`, `face`, `sway`), at the
+  height and spread the room allows (`_room`: a ceiling lowers them and brings raised arms down until the hands fit, close
+  walls draw the limbs in; the limits `lim` go to the panel, the values reached - `cur` - to every browser). A heavy blow
+  to the head (`consciousness <= 0.25`) leaves them out cold for 12-30 s (mode `limp`). In the background they are
+  `pinned`: no background life, explorer or catch-up moves them, and they come back in place.
+* **The brain**: while `n.d["display"]` is set, `Brain.candidates` offers exactly one action, `Displayed` (group `safety`,
+  not interruptible, `display_ok`), and `Brain.switch` refuses anything without `display_ok` - the one choke point, so no
+  interrupt, scream or switch pulls them out.
+* **Modes** (`DM.MODES`, chosen by `DM.mood` every 5-9 s and at once on events - a blow, the captor coming within 6 m or
+  opening the stand's panel, kin first seen, a settings change, a conversation starting or ending, coming round):
+  `struggle` (against the cuffs: courage, anger, rebelliousness, a new captivity; less as fatigue, hours and failed tries
+  mount), `panic` (fear and nerves against calm and self-control), `plead` (the captor or a visitor near), `call` (for
+  help: shouts that carry; never with the captor near), `defiant` (pride, honour, anger, willpower), `endure` (discipline,
+  calm, willpower, piety), `watch` (curiosity), `talk` (a visitor within 5 m), `ashamed` (hiding their face from the
+  stares - only while watched, driven by the eyes on them, never by the body), `sag` (fatigue, low energy, hope gone),
+  `despair` (weeping, when hope is low - never twice within 90 s), `dizzy` (the spin), `doze` (at night, exhausted,
+  nobody about); `engaged` while the player talks to them, `limp` while out cold. A mode held keeps a small edge, one tried
+  lately counts for less, and short-term exertion (`rt["ex"]`) winds a struggle or a panic down. Each mode has its struggle,
+  sag and eye targets (`sg`, `sa`, `ey` - the browser poses the body from them), its lines and its gaze; the gaze follows
+  people as the field turns them (`aware` really changes with the yaw: `_perceive` sees through the field by `transmit`,
+  dimmed by the veil and glare).
+* **Feelings** (`DM.tick`, once a second): the strain of the cuffs (`display_cfg.strain` on the values the field holds,
+  times the person's body factor `pf`) - discomfort and pain, fear and anxiety when it goes on, and fatigue building;
+  dizziness from a spin of about 20 deg/s or more, which habituates; fear of the height by acrophobia; the colour (warm is
+  alarming, cool calming for the calm, violet curious), glare, a pulse above 1.5 Hz, a heavy veil (cut off, lonely) and a
+  loud hum; the stares (embarrassment by modesty, shyness and pride; anger for the proud); the captor coming close or at
+  the controls; loneliness and boredom over long hours; the stasis noticed after hours ("without hunger, thirst or
+  sleep"). Every why is in words that never name the body's shape.
+* **Settings changes** (`DM.on_cfg_change`, gathered: on a slider's release or 1.2 s at rest): tighter cuffs are a flinch
+  (`fl` 1, a burst of `sg`), fear and anger and a `strain_up` line, blamed on the captor when they saw it (and remembered
+  when it hurt a lot); eased cuffs are relief (thanks or bitterness by temperament); a faster spin, a raised height for the
+  acrophobic, a new colour, glare, a stronger pulse, the waist band, a lifted or lowered veil each have their feeling and
+  line. A change nobody was seen making is uncanny ("the light changed by itself").
+* **Captivity** (`ai/situation.py`): the field is a cue of its own (0.6 + 0.1 x felt strain, constant while held), the
+  time held wears hope down, the strain and spin add to how frantic they are (`n.disp_press`), and the realisation is the
+  field's ("I'm a prisoner... on display like some kind of trophy!"; memory "I was imprisoned in a column of light and put
+  on show by ..."). Two people held side by side are fellows. Room enclosures are not looked for while held.
+* **Others who see them** (`DM.saw_displayed`, from `_perceive` for a percept with `displayed`; at most once per 4 game
+  hours per victim): surprise, then by who they are - `close` (kin, partner, friend: anger or fear, sadness), `close_child`
+  (a child of the held person: fear for their parent), `child`, `pious`, `curious`, `brave`, `shy`, else `afraid` - and
+  less liking and trust for the captor. It is a kidnapping they saw (`SOCIETY.witnessed`: a memory and a report by duty),
+  a `scandal` memory once a game day goes round as gossip, a `witness` line, and guards go for the captor (`Fight`, or a
+  pursuit if the captor is out of sight) - never for the held person. For 120 s after, `DM.witness_candidates` offers a
+  look or looking away (`ReactTo`), pleading with the captor (`Intercede`: kin, friends and the kind walk up to the player
+  and beg), and the existing report. `DM.rescue_candidates` (only while someone is held and their own belief is low):
+  the kind, brave, dutiful and family come to free them (`FreeFromField`: pry at the plate, sparks, 6-12 s; the field fails
+  and recovers for 60 s) - unless the player is within 8 m (guards come anyway); a non-guard may lose their nerve when the
+  player comes close. Anyone who comes across a stand - empty or not - within 12 m with a clear line: the curious get a
+  nudge to look it over (`Examine`), the cautious, anxious and pious are uneasy, and it becomes town talk (`noticed`).
+* **The held person's side**: kin seen bring hope and a line toward them, visitors are spoken to (and answer, `DM.respond`:
+  the brave promise help), the captor coming and leaving is noticed. Someone who stood and stared for more than 30 s and
+  walked off without helping is liked less and remembered ("... saw me hanging there and just walked away"); someone who
+  pleaded is thanked and remembered as a kindness.
+* **Let go** (`DisplayStands.release` -> `DM.on_release`): set down awake beside the plate on a standable cell; relief;
+  how they take it - `flee`, `rage`, `relief`, `cold` or `shaken` (`n.d["display_off"]`) - and what they do (dazed when the
+  field broke or failed; else flee from the captor, rage at them, sink to their knees, or a moment to gather themselves);
+  memories ("... held me in a column of light"), a report of the kidnapping, the belief fading, and the trauma it leaves
+  (below). Every way out goes through it: the panel's Release, the person's menu, a rescuer, the stand broken or removed by
+  any world edit (dazed; the stand item drops once), J on the floating person (back into a capsule, no set-down), the admin
+  drag/teleport/making them a child, death (the body falls onto the plate), a damaged record.
+* **Talking**: a held person always answers (`wont_stop_for_player` is None); their menu is talk,
+  compliment, insult, thoughts, inventory, favourite, Release from the field, Field settings, attack. `social.template_reply`
+  hands them to `DM.reply` (they can't follow, sit, dance or hug; a flirt is turned down outright; words of release are a
+  promise - broken, it costs trust); the chat actions allowed are none, cry, nod and laugh. The LLM persona gets
+  `DM.persona_clause`: where they are and who did it, the strain and the helplessness, "You cannot move your arms or legs,
+  leave or reach anything", the only actions possible, and "Never anything sexual".
+
+### The safety rules
+
+The stand is a non-sexual sci-fi stasis/restraint field for unwilling, frightened people, and these rules keep it so:
+
+* **The field never displays an undressed body.** Anyone held underdressed (clothing exposure above 0.25) is covered
+  by the field's light as an opaque sheath (`d["sheath"]`, snapshot `disp.sh`; drawn with the body wherever it is), and
+  `NPC.modesty_exposure()` reads 0 while held - the one choke point for percepts' `immodest`, shame and hiding, and the
+  brain's exposure checks. Nobody's clothes can be changed while held (`toggle_slot` is refused), and nothing can be put in
+  their hands (give, hug, flirt, touch, follow are refused by the server whatever the browser sends).
+* **The pose envelope** (`display_cfg.envelope`/`leg_eff`, identical in `display_pose.js`): hip bend -20..45 degrees, tilt
+  within 20, each leg at most 0.5 rad out and drawn in as the hips bend or the body reclines (`legEff`) - whatever a
+  setting, preset, junk message or struggle asks for.
+* **Nobody treats a held person as anything but a captive**: no attraction toward a held percept (`appraise_exposed`), no
+  indecency report (`report_indecency`), no arrest (`confront` drops a pursuit of a held suspect), no grudge fight
+  (`grudge_target`), no NPC conversation (`begin_conversation`), no plague in stasis; onlookers see a kidnapping.
+* **Words**: the persona clause describes the restraint, the strain and the helplessness - never the shape of the body
+  or which way the legs are held - and no line in `display_lines.py` names the body or anything sexual (tested).
+* Adults only: the field refuses a child, and lets go of anyone made a child.
+
+### Trauma (`ai/trauma.py`)
+
+One record per person, `n.d["trauma"] = {"ev": [{k, by, s, t, t0, cue, open}] (8 at most), "fl", "nm", "av", "dv", "tl"}`.
+**It is fed by the Display Stand alone**: an open event grows while someone is held (`TR.exposure`, made at 0.05) and is
+closed with `TR.add` when they are let go (severity from the time held, the peak strain and the peak fear; events with the
+same captor within a game day merge, `1 - (1-a)(1-b)`, never above 0.95; a blow while held adds a little, `TR.bump`). The
+API is general (`KINDS` names other captivity forms), but the collar, the chain on a hook, being locked in and the capsule
+do not feed it and their speech and behaviour are unchanged. What it does, only above thresholds and only for someone with
+a record (from `DisplayStands.step` every 5 s):
+
+* **fading** - a half-life of about three game days (`HALF`), shorter for the resilient (calm, cheerful, strong-willed),
+  shorter again with loved ones about; never while still held; time in the background counts;
+* **nightmares** (asleep, level above 0.3, 15 % per 5 s, at most once a half game day): a little fear, a private `dream`
+  memory (never told), never waking them;
+* **flashbacks** at the sight of whoever did it (s above 0.2, at most once per 10 minutes): fear and anxiety, "Not them...
+  not again.", a `flashback` line now and then;
+* **avoidance** (`TR.candidates` in the brain: s above 0.55 and the one who did it within 6 m): `Flee`;
+* **unease near a Display Stand** (`TR.near_device`, within 10 m with a clear line);
+* **the persona** (`TR.persona`, above 0.2): "Something terrible happened to you: ... It still haunts you";
+* **kindness** from anyone but the one who did it eases it (`TR.kindness`, from a gift).
+
+### The 18+ rating and Strong language (`ai/rating.py`)
+
+The game is for adults for violence, injury and death, captivity and restraint, and psychological distress - never for
+sexual content. The start menu's 18+ notice (client.md) is acknowledged once per browser and the browser says so on join
+(`{t: 'join', mature}` -> `Session.mature_ack`). `rating.mature(ctx)` is that acknowledgement AND the gameplay setting
+`strong_language` (Settings > Gameplay > Strong language, default on), so a player who accepted the notice can still
+choose the plain lines. Every line the stand's people say - the held person and the witnesses of a held person - is a
+`(plain, mature)` pair in `display_lines.py` (`DL.pick`: the mature variant 75 % of the time when on; formatting with
+`{name}`, `{full}`, `{rel}`, `{captor}`, `{job}` never raises); `rating.persona_rule` (strong language, raw fear and
+despair - "but never anything sexual") is appended only to a held person's persona. No other NPC system reads it.
 
 ## Pausing an NPC's meters (admin)
 

@@ -20,6 +20,7 @@ Run from the repository root with Python 3.10+ (and Node.js for the collision te
 | `python tests/test_compat.py` | ~10 s | the game stays valid Python 3.10+ (it runs from source on 3.10+, and the exe ships it as source for its bundled 3.12): every file parses with the 3.10 grammar, no f-string needs 3.12 (a quote of the enclosing kind, a backslash or a comment inside a replacement field), and every python3.10/3.11/3.12 found on PATH compiles every file and imports every module |
 | `python tests/test_frozen_build.py` | ~30 s (skipped without PyInstaller) | `buildhere/build.bat`'s PyInstaller recipe still makes a working game: it builds the single-file program the same way (any OS), starts it, creates a world with the frozen program's worker processes, joins it, streams chunks, sees people, saves and closes cleanly with nothing in the console |
 | `python tests/test_tools.py [seed]` | ~15 s | waypoint (starter kit, respawn, L back, broken = gone), creative palette, grave zombies only with the setting, the collar chain on a wall hook (tether, reload, take back, broken hook) |
+| `python tests/test_display_stand.py [seed] [--no-browser] [--keep] [--shots=DIR]` | ~5-10 min (Node.js; Playwright for the browser part) | the NPC Display Stand. In Node: the browser and the server clean the field's settings identically (exact halves, junk of every kind, 100 000 junk keys in milliseconds), feel the same strain, and the non-sexual pose envelope holds through 20 000 random and junk poses while struggling; the pose follows the cuffs and what the field really holds; the turn is continuous, the throb never jumps or passes 2 Hz, the recovering field never flickers. On the server: one stand in a new kit (once in an older save), placed like a block facing you; J with a capsule puts the person in (floating, out of the canister - never in both, even when the mind or the room check fails on the way in) and every refusal (a child, occupied, recovering, too far, no headroom, someone or a body on the plate, survival) leaves them in it; stasis (no meter, wound, effect or age moves for two game hours; a pregnancy paused and its due date moved on; Pause meters; a 12-30 s knock-out); the safety rules (the sheath and modesty 0, no indecency, attraction, arrest, fight, grudge, conversation or clothes changed; a persona that never names the body and ends 'Never anything sexual'); the mind over a run, temperaments, reactions to every setting; the room; walkers; settings, junk, rate limits, presets; witnesses (a guard goes for the captor, a child for their parent, a bystander judged, a plea thanked, the curious look the stand over); sight while turning; conversation; plain and mature lines; release and its aftermath; every way out; a rescue; the trauma model, fed by the stand alone - the collar, the chain on a hook, being locked in and the capsule feed none and behave as before; the background; save and reload. In the browser: the person floats and turns on the server's clock, the field in its colour front, side, at night and red, the spread, the hip bend, the envelope, a real struggle moving the cuffs, the sheath, the panel, J at an occupied stand, the 18+ notice; no console errors |
 | `python tests/test_lag.py [seed] [--quick]` | ~10-20 s (`--quick` ~1 s) | lag with many people about, on the server: a dropped item comes down on the top of what it hits in the tick it hits it (a block, a slab, after a long fall; no hovering and falling again in hops), its snapshots carry its velocity in flight and none at rest; a body standing about and moved over the ground (a push, a step while looking round) is shown walking or running, never a teleport or someone sitting, and someone talking, eating or at work keeps that anim while pushed; their own anim is kept; `find_seat` picks the very seat the old pass over everyone did, a town's spawn point is kept and equals a fresh plan; the weather a body feels is exactly the full sample's; the loop's garbage collector is settled (collected and frozen) |
 | `python tests/test_collision.py` | ~5 s | the browser and the server collide identically for every block, orientation and neighbour combination |
 | `python tests/test_placement.py [seed]` | ~10 s | a block goes under your feet the moment they clear its cell (feet at y + 1.0 placed, y + 0.85 refused) so a jump-and-place pillar builds, using the position sent with the request (a wild one ignored), never into your body (the real 0.3 box, standing or crouched) or a person; bridging at an edge; blocks on floors, walls and under ceilings, slabs (both halves), stairs, doors, beds, torches, creative mode; a refused place or dig is answered with the real cell and costs nothing; picked-up items are in no later snapshot, part of a stack sends the inventory, a full pack is said once; a NaN goes out as null; a place request that arrives with bread in hand places nothing and eats nothing (the browser hears the real cell). In Node, the browser's own code: a jump rises 1.25+ blocks at 8-144 fps, the real `player.js` holding jump + use builds an 8+ pillar and stands on it at 60/20/8 fps with the server late, a block waiting for your feet is dropped if the hand changed meanwhile, use held down with a torch puts one torch (a block goes on placing), logs and slabs are drawn at once exactly as the server lays them (12 face and height cases compared), and `entities.js` takes items out of the scene even when freeing another model fails, at once on a `pickup`, and never lets an item catch the crosshair |
@@ -59,6 +60,16 @@ conn = app.connect(FakeWS()); s._handle(conn, {"t": "join"})
 for _ in range(ticks): s._tick(0.05)                   # 20 ticks = 1 s, 1000 ticks = 1 game hour
 ```
 
+A browser harness that goes through the start menu must accept the 18+ notice first, or the notice keeps Continue,
+Play and Create world from starting a game (`Boot.startGame()` itself is not gated). Before `page.goto`:
+
+```js
+await page.addInitScript(() => { try { localStorage.setItem('sentient_mature_ok', '1'); } catch (e) { /* private mode */ } });
+```
+
+(every harness in `tests/` and `tools/` has this line; `tests/test_display_stand.py` leaves it out of one fresh context
+to check the notice itself).
+
 Then check outcomes with `check(condition, "what it proves")` and print a clear summary. Prefer checking
 results (nobody died, the guard was told, the item moved) over internals. Wrap brain methods to count how
 actions end when you need to find out why something fails (`Brain.step`, `Brain.switch`).
@@ -75,7 +86,7 @@ Useful long-run diagnostics to build into a scratch script when something goes w
 
 The browser can be driven with Playwright (Chromium is preinstalled in the cloud environment): start the
 server (`python main.py --no-browser --port 8830 --data <dir>`), open `http://127.0.0.1:8830/`, click
-Continue, and use `window.__boot.game` to set the time (`link.send({t: 'admin', op: 'time', hour: 12})`),
+Continue (after the 18+ notice: accept it, or set its key in an init script as above), and use `window.__boot.game` to set the time (`link.send({t: 'admin', op: 'time', hour: 12})`),
 move the admin camera, and take screenshots. `node tools/shots.mjs --data <dir> --shots shots.json` does all of
 this for a list of shots (place, hour, weather, season, snow depth, wet ground, graphics settings; see the comment
 at its top), keeping the camera alive in creative mode; `--options '{"terrain": "volcanic_isles", "era": "future"}'`
@@ -102,6 +113,24 @@ and pass `--disable-accelerated-2d-canvas`; `tests/test_browser_play.py` shows t
 `game.renderer.render` with a no-op keeps a test of game logic fast when nothing needs to be seen. `GET
 /api/debug/probe?cells=x,y,z;...` returns what the server holds (the player, the items within 64 blocks, the blocks
 asked for) to compare with what the page draws.
+
+The NPC Display Stand: `python tests/test_display_stand.py --keep` (or `--shots=DIR`) keeps its screenshots -
+`field_front.png`, `field_side.png` (noon), `field_night.png` (the field lighting the person), `field_colour.png` (energy
+and field colour #ff5d5d), `field_spread.png` (arm spread 80 %), `field_hip_side.png` (ankle cuffs +40, from the side),
+`field_struggle.png` (a real struggle after the cuffs are pulled tighter), `field_sheath.png` (someone held underdressed:
+the opaque sheath), `panel.png` (the settings panel) and `mature_notice.png` (the 18+ notice) - and its world, with two
+people held on a stage far from any town (its place is printed). A stand's visuals are measured by drawing the frame with
+the stand's group (`game.displays.group`, or one person's sheath, `game.displays.sheaths`) visible and hidden and
+comparing the pixels; the hue of the light it adds is taken over the changed pixels where no channel is clipped (a
+bright sky saturates the blue). Keep anyone who would come to free a captive away from a live browser check: in a town a
+guard frees them within a minute or two even with the player beside the stand.
+
+To photograph a stand in your own world: in creative mode place one (it is in the pack), catch someone with J, look at
+the plate and press J. Then `node tools/shots.mjs --data <dir> --world <name> --shots field.json` with shots 4-5 blocks
+in front of it (the plate faces whoever placed it: stand on that side; yaw 0 looks north), e.g.
+`[{"name": "stand_noon", "pos": [x + 0.5, y + 0.25, z + 4.7], "yaw": 0, "pitch": 0.04, "hour": 12, "hud": false, "send":
+[{"t": "display_cfg", "x": x, "y": y, "z": z, "cfg": {"rot": 0, "face": 180}, "final": true}]}, {"name": "stand_night",
+"pos": [x + 0.5, y + 0.25, z + 4.7], "yaw": 0, "pitch": 0.04, "hour": 0, "hud": false}]` - (x, y, z) is the plate's cell.
 
 Signs: `python tests/test_signs.py --keep` keeps its world and its screenshots (the shop's sign, the crew's, the player's
 on a wall, a post and hanging, the sign editor) in the folder it prints. To look at a sign in your own world with
