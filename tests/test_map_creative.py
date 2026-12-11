@@ -3,6 +3,9 @@ generation-2 world):
 
   * your map (survival): the towns you have been to; one you come within sight of goes on it (announced, not visited -
     once), a site of the lost age you come upon too; what you have found is saved with you;
+  * the address book: a town, a found site, the marker (as a spot) bookmarked - names and places from the world, the
+    spot's name cleaned, a place not on your map refused, a spot once - taken out again, at most BOOKMARKS_MAX, kept
+    through a save and reload and sent on joining;
   * destinations: an unvisited town, a hidden town, a site of the lost age, a party of explorers far away and the map
     marker are refused in survival and open in creative mode, where the map lists every site and the hidden town; the
     physical refusals stay in creative (seated, already there, a marker out on open water - and a marker on the water
@@ -291,6 +294,52 @@ def main():
         check(old.discovered is None and old.found_sites is None and old.visited == [home["id"]],
               "... a save from before has only its visited towns (the first look about fills the rest in, quietly)")
 
+        # ------------------------------------------------------------------ 1c. the address book
+        from sentient.sim.player import clean_bookmarks, BOOKMARKS_MAX
+        for b in list(p.bookmarks or []):
+            s._handle(conn, {"t": "map_bookmark", "remove": b["id"]})
+        i0 = len(ws.out)
+        s._handle(conn, {"t": "map_bookmark", "add": home["id"], "name": "not this name"})
+        heard = after(ws, i0, "bookmarks")
+        b0 = (p.bookmarks or [{}])[0]
+        check(b0.get("id") == home["id"] and b0.get("kind") == "town" and b0.get("name") == home["name"] and b0.get("sub") == home["type"]
+              and abs(b0.get("x", 0) - home["x"]) < 0.1 and heard and heard[-1]["list"][0]["id"] == home["id"],
+              "the address book: your town bookmarked - its name and place from the world, not the message - and every client hears of it (%s)" % b0)
+        n0 = len(p.bookmarks)
+        unseen = next((t for t in known if t["id"] not in s.travel.discovered()), None)
+        unfound = next((q for q in pois if "site:" + str(q.get("id")) not in s.travel.found_sites()), None)
+        for bad in ["no-such-place", "site:nothing", unseen and unseen["id"], unfound and "site:" + str(unfound["id"])]:
+            if bad:
+                s._handle(conn, {"t": "map_bookmark", "add": bad})
+        check(len(p.bookmarks) == n0, "... in survival a town you have not seen, a site not found, or no place at all is not bookmarked (%d)" % len(p.bookmarks))
+        mk0 = dict(p.marker) if p.marker else None
+        s._handle(conn, {"t": "map_marker", "x": p.pos[0] + 60.0, "z": p.pos[2] + 40.0})
+        s._handle(conn, {"t": "map_bookmark", "add": "marker", "name": "  Old\x00 well \n by the ford  "})
+        sp = p.bookmarks[0]
+        check(sp["kind"] == "spot" and sp["name"] == "Old well by the ford" and abs(sp["x"] - p.marker["x"]) < 0.01 and abs(sp["z"] - p.marker["z"]) < 0.01,
+              "... the marker kept as a spot of its own, its name cleaned (%r)" % sp["name"])
+        s._handle(conn, {"t": "map_bookmark", "add": "marker", "name": "The old well"})
+        spots = [b for b in p.bookmarks if b["kind"] == "spot"]
+        check(len(spots) == 1 and spots[0]["name"] == "The old well" and p.bookmarks[0]["kind"] == "spot",
+              "... the same spot again is still one bookmark (renamed, newest first)")
+        if site:
+            s._handle(conn, {"t": "map_bookmark", "add": "site:" + site["id"]})
+            check(p.bookmarks[0]["id"] == "site:" + site["id"] and p.bookmarks[0]["kind"] == "site" and p.bookmarks[0]["sub"] == site.get("kind"),
+                  "... a site you have found, bookmarked (%s)" % p.bookmarks[0]["name"])
+        s._handle(conn, {"t": "map_bookmark", "remove": home["id"]})
+        check(not any(b["id"] == home["id"] for b in p.bookmarks), "... and taken out again")
+        s._handle(conn, {"t": "map_bookmark", "add": home["id"]})
+        if mk0:
+            s._handle(conn, {"t": "map_marker", "x": mk0["x"], "z": mk0["z"]})
+        junk = [{"id": "t%d" % i, "kind": "town", "name": "T%d" % i, "x": i, "z": i} for i in range(60)]
+        junk += [{"id": "x", "kind": "castle", "x": 1, "z": 1}, {"id": "y", "kind": "town", "x": "far", "z": 2}, "junk", {"id": "t3", "kind": "town", "x": 3, "z": 3}]
+        cb = clean_bookmarks(junk)
+        check(len(cb) == BOOKMARKS_MAX and len({b["id"] for b in cb}) == BOOKMARKS_MAX and clean_bookmarks("junk") == [],
+              "... at most %d kept, damaged entries and repeats dropped from a save" % BOOKMARKS_MAX)
+        code, tr, _ = s.http_get("travel", {})
+        book_keep = [dict(b) for b in p.bookmarks]
+        check(tr.get("bookmarks") == p.bookmarks and len(book_keep) >= 2, "... GET /api/travel lists the book (%d)" % len(book_keep))
+
         # ------------------------------------------------------------------ 2. creative: everything is open
         s._handle(conn, {"t": "creative", "on": True})
         check(p.gamemode == "creative", "F4: creative mode")
@@ -534,11 +583,13 @@ def main():
         check(p.map_view == view and p.marker == mark, "after Save & quit and loading the world again: the same view and marker (%s, %s)" % (
             p.map_view, p.marker))
         check(p.gamemode == "creative" and not p.flying, "... creative mode kept, flight not (a reload starts on your feet)")
+        check(p.bookmarks == book_keep, "... and the address book as it was (%d places)" % len(p.bookmarks))
         ws = FakeWS()
         conn = app.connect(ws)
         s._handle(conn, {"t": "join"})
         ms = [m for m in ws.out if m.get("t") == "map_state"]
-        check(bool(ms) and ms[-1]["view"] == view and ms[-1]["marker"] == mark, "... and they are sent to the browser on joining ('map_state')")
+        check(bool(ms) and ms[-1]["view"] == view and ms[-1]["marker"] == mark and ms[-1].get("bookmarks") == book_keep,
+              "... and they are sent to the browser on joining ('map_state'), the address book with them")
         code, tr, _ = s.http_get("travel", {})
         check(tr.get("view") == view and tr.get("marker") == mark, "... and with GET /api/travel")
         i0 = len(ws.out)

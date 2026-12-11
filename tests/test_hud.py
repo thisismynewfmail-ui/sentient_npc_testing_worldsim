@@ -17,7 +17,8 @@ HUD (ui.js), the overseer's view (admin.js) and every window.
     your eyes, the tools sliding in and out; the mode buttons do the same when clicked; the conditions over the tray
     (all fourteen that can be at once), a notice of every kind, the weather pod for every weather; the map's key in every tab, every
     picture its own size (not stretched), a right-click over the key setting and taking away the marker, the zoom
-    buttons; your map in survival - only the towns you have been to or seen, an unseen town not there to click - and every
+    buttons; the address book above the key (a place bookmarked from its panel, listed with its picture, a click on it opening
+    its panel, taken out again); your map in survival - only the towns you have been to or seen, an unseen town not there to click - and every
     town and site in creative mode; the key's switches: a kind alone (its count, its chip, the badge, the tab's dot, the
     rest hidden), hovering an entry, "Show all", the roads' lengths and a road kind alone, a double-click for one kind; every window and every tab opened (inventory, journal, settings, pause, death, a conversation, F2
     inspection, shop, exchange, realtor, party, container, station, creature, reading, writing, the sign editor, the
@@ -95,7 +96,29 @@ run('label', () => M.drawLabel(g, 'Ashford', 10, 10, { font: 'bold 12px Georgia'
 run('rose', () => M.drawCompassRose(g, 40, 40, 20));
 run('grid', () => M.drawGrid(g, 800, 600, 1000, 1000, 0.5, 4096));
 for (const sc of [0.01, 0.1, 1, 8]) run('scale ' + sc, () => { out.scaleM = out.scaleM || []; out.scaleM.push(M.drawScaleBar(g, 400, 580, sc)); });
+run('halo', () => M.drawHalo(g, 10, 10, 9, 0.5));
+run('bookmark', () => M.drawBookmarkTab(g, 10, 10, 0.9));
+run('spot', () => M.drawSpot(g, 10, 10));
+run('line glow', () => M.drawLineGlow(g, [seg, [[0, 0]], []], id, id, 4, 0.5));
+out.lineLength = M.lineLength([[0, 0], [3, 4], [3, 10]]);
 out.draw = { errors, calls };
+// how you are, as your live portrait shows it (selfstate.js): one state at a time over an otherwise healthy body
+const S = await import('./selfstate.mjs');
+const base = { health: 1, hunger: 0.9, thirst: 0.9, energy: 0.9, temp: 37, hygiene: 0.9, bladder: 0.1, stamina: 1, conscious: 1 };
+const st = (o, wb = 0.9, prev = null) => {
+  const r = S.selfState(Object.assign({}, base, o), wb, prev);
+  return { expr: r.s.expr[0], em: r.s.em && r.s.em[0], lids: r.s.lids, anim: r.s.anim, breath: r.s.breath, speech: r.s.speech, cold: r.s.cold, pain: r.s.pain,
+    sit: r.s.sit, why: r.why.map((w) => w[0]), fx: Object.keys(r.fx).filter((k) => r.fx[k]), mood: r.mood, out: r.out, drunk: r.drunk };
+};
+out.self = {
+  well: st({}, 0.92), content: st({}, 0.7), low: st({}, 0.2), miserable: st({}, 0.05),
+  hungry: st({ hunger: 0.05 }), thirsty: st({ thirst: 0.05 }), tired: st({ energy: 0.08 }), cold: st({ temp: 35.0, wet: 0.9 }), hot: st({ temp: 38.9 }),
+  pain: st({ pain: 0.8 }), bleeding: st({ bleed: 0.8, health: 0.25 }), drowning: st({ breath: 0.2 }), sick: st({ nausea: 0.8 }), drunk: st({ bac: 0.18 }),
+  winded: st({ stamina: 0.04 }), dazed: st({ conscious: 0.5 }), asleep: st({ sleeping: true }), outcold: st({ conscious: 0.1 }), dead: st({ alive: false }),
+  bladder: st({ bladder: 0.95 }), dirty: st({ hygiene: 0.05 }), drawn: st({ drawn: true }), seated: st({ sitting: true }),
+  // two close feelings (a little cold, rather tired): the one shown keeps its place unless the other is clearly stronger
+  keepA: st({ temp: 35.9, energy: 0.22 }, 0.9, 'worried'), keepB: st({ temp: 35.9, energy: 0.22 }, 0.9, 'sleepy'), noPrev: st({ temp: 35.9, energy: 0.22 }),
+};
 console.log(JSON.stringify(out));
 """
 
@@ -205,6 +228,37 @@ def node_part(node):
     check({"npc", "party", "animal", "hostile"} <= set(mp["life"]), "people, companions, animals and hostile creatures are keyed")
     dr = res["draw"]
     check(not dr["errors"] and dr["calls"] > 500, "every map picture draws for every kind and state (%d strokes; %s)" % (dr["calls"], dr["errors"][:4]))
+    check(abs(res.get("lineLength", 0) - 11) < 1e-6, "the key measures a road's length (%s)" % res.get("lineLength"))
+    se = res.get("self") or {}
+    g = lambda k, f: (se.get(k) or {}).get(f)
+    check(g("well", "expr") == "happy" and g("well", "mood") == "Thriving" and not g("well", "why") and g("content", "expr") == "content"
+          and g("low", "expr") == "sad" and g("miserable", "expr") == "crying",
+          "your portrait: beneath it all your mood - thriving happy, content, struggling sad, miserable in tears (%s)"
+          % [g(k, "expr") for k in ("well", "content", "low", "miserable")])
+    check(g("hungry", "why")[:1] == ["food"] and g("hungry", "expr") == "sad" and g("thirsty", "why")[:1] == ["water"]
+          and g("tired", "expr") == "sleepy" and g("tired", "lids") < 0.7 and g("tired", "why")[:1] == ["energy"]
+          and g("bladder", "why")[:1] == ["bladder"] and g("dirty", "why")[:1] == ["hygiene"],
+          "... hungry or thirsty sad, tired heavy-lidded, each need its bubble (%s)" % {k: (g(k, "expr"), (g(k, "why") or [None])[0]) for k in ("hungry", "thirsty", "tired", "bladder", "dirty")})
+    check(g("cold", "expr") == "worried" and g("cold", "cold") > 0.4 and {"cold", "wet"} <= set(g("cold", "fx") or []) and g("cold", "why")[:1] == ["cold"]
+          and g("hot", "why")[:1] == ["hot"] and "hot" in (g("hot", "fx") or []),
+          "... cold - worried, shivering, the cameo frosted (and soaked) - and hot (%s, %s)" % (g("cold", "fx"), g("hot", "fx")))
+    check(g("pain", "expr") == "pain" and g("pain", "pain") > 0.7 and g("bleeding", "expr") == "scared" and "danger" in (g("bleeding", "fx") or [])
+          and g("drowning", "expr") == "scared" and g("drowning", "why")[:1] == ["air"],
+          "... in pain (hunched), bleeding badly or drowning afraid, the cameo pulsing red in danger")
+    check(g("sick", "expr") == "disgusted" and "sick" in (g("sick", "fx") or []) and g("drunk", "expr") == "dreamy" and g("drunk", "drunk") > 0.5
+          and g("drunk", "lids") < 1 and g("drawn", "expr") == "angry" and g("seated", "sit"),
+          "... sick, drunk (swaying, heavy-lidded), a weapon drawn, seated (%s)" % [g(k, "expr") for k in ("sick", "drunk", "drawn")])
+    check((g("winded", "breath") or [0])[0] > 3 and g("winded", "speech") == 1 and g("dazed", "anim") == "dizzy" and g("dazed", "why")[:1] == ["spark"],
+          "... out of breath panting, dazed with a hand to the head (%s, %s)" % (g("winded", "breath"), g("dazed", "anim")))
+    check(g("asleep", "lids") == 0 and g("asleep", "out") and g("asleep", "why")[:1] == ["sleep"] and "sleep" in (g("asleep", "fx") or [])
+          and g("asleep", "anim") == "look_down" and g("outcold", "out") and g("outcold", "lids") == 0
+          and g("dead", "out") and "dead" in (g("dead", "fx") or []) and g("dead", "lids") == 0,
+          "... asleep or out cold the eyes shut and the head bowed (upright), dead grey")
+    check(g("keepA", "expr") == "worried" and g("keepB", "expr") == "sleepy" and g("noPrev", "expr") == "sleepy",
+          "... two close feelings: the one shown keeps its place (no flicker) unless the other is clearly stronger (%s)"
+          % [g(k, "expr") for k in ("keepA", "keepB", "noPrev")])
+    used = {w for v in se.values() for w in (v.get("why") or [])} | {"sun"}
+    check(used <= names, "... every thought bubble's icon is a real one (%s)" % sorted(used - names))
     sm = res.get("scaleM") or []
     check(len(sm) == 4 and all(isinstance(v, (int, float)) and v > 0 for v in sm) and sm == sorted(sm, reverse=True),
           "the scale bar picks a round length for any zoom, shorter as you zoom in (%s)" % sm)
@@ -288,11 +342,35 @@ try {
   // a wider window: room in the tray for your portrait - drawn as soon as it shows
   await page.setViewportSize({ width: 1600, height: 900 });
   await sleep(2000);
-  out.wide = await G(() => {
+  out.wide = await G(async () => {
     const c = document.querySelector('#meters .portrait canvas');
     let painted = 0;
     try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++; } catch (e) { painted = -1; }
-    return { compact: document.getElementById('hud').classList.contains('compact'), shown: c.clientWidth > 0, painted };
+    const hud = document.getElementById('hud'), g = window.__boot.game, sv = g.ui.selfView, cam = document.querySelector('#meters .portrait');
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const r = { compact: hud.classList.contains('compact'), shown: c.clientWidth > 0, painted, live: !!(sv && sv.pt) };
+    if (!r.live) return r;
+    // live: drawn frame after frame while it shows - and not once while the tray is folded away
+    const d0 = sv.pt.drawn; await wait(1600); r.frames = sv.pt.drawn - d0;
+    hud.classList.add('creative'); await wait(200); const f0 = sv.pt.drawn; await wait(900); r.folded = sv.pt.drawn - f0; hud.classList.remove('creative');
+    // how you are: in pain, asleep (the state given straight to it; the next message from the server puts it back)
+    sv.update(Object.assign({}, g.hud, { pain: 0.85 }), 0.4);
+    r.pain = { expr: sv.res.s.expr[0], bubble: sv._bubble, title: cam.title };
+    sv.update(Object.assign({}, g.hud, { sleeping: true }), 0.4);
+    r.sleep = { lids: sv._compose().lids, bubble: sv._bubble, dim: cam.classList.contains('p-sleep') };
+    sv.update(g.hud, 0.9);
+    // what happens to you: a discovery (surprise), a meal (a bite, chewing), a blow (a flinch, a red flash), words said
+    g.ui.notify('discovery', 'You have come upon a stone circle.');
+    r.surprised = sv.cur && sv.cur.name;
+    sv.react('eat');
+    const ce = sv._compose();
+    r.eat = { pose: ce.pose, chew: ce.speech };
+    sv.react('hurt', 1);
+    r.hurt = { cur: sv.cur && sv.cur.name, flinch: sv.flinch, flash: cam.classList.contains('p-hit') };
+    sv.speak('Good morning!');
+    r.speech = sv._compose().speech;
+    r.hover = getComputedStyle(cam).pointerEvents;
+    return r;
   });
   await shot('hud_wide');
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -427,6 +505,37 @@ try {
       r.dispatchEvent(new MouseEvent('mouseleave'));
       key.querySelector('.mk-all').click(); await wait(150);
       res.sw.cleared = Object.values(m.filter).every((v) => v.size === 0) && bar.classList.contains('hidden') && key.querySelector('.mk-badge').classList.contains('hidden');
+    }
+    // the address book: your town bookmarked from its panel (the toggle under its name), listed above the key with its
+    // picture, a click there opening its panel as a click on the map does, taken out again from the panel
+    const waitFor = async (fn, ms = 15000) => { const t0 = performance.now(); while (!fn() && performance.now() - t0 < ms) await wait(120); return fn(); };
+    if (home) {
+      for (const b of g.bookmarks || []) g.link.send({ t: 'map_bookmark', remove: b.id });
+      await waitFor(() => !(g.bookmarks || []).length);
+      await m.select(home); await wait(300);
+      const tg = m.side.querySelector('.bm-toggle');
+      const bk = { toggle: !!tg, under: !!(tg && tg.closest('.bm-row') && tg.closest('.bm-row').previousElementSibling && tg.closest('.bm-row').previousElementSibling.classList.contains('tkind')), off: tg ? tg.textContent : '' };
+      if (tg) tg.click();
+      bk.added = await waitFor(() => (g.bookmarks || []).some((b) => b.id === home.id));
+      await wait(300);
+      const rows = [...document.querySelectorAll('#mapwin .mapbook .mb-row')];
+      const cv = rows[0] && rows[0].querySelector('canvas');
+      bk.rows = rows.length; bk.name = rows[0] ? rows[0].querySelector('.mb-name').textContent : ''; bk.sub = rows[0] ? rows[0].querySelector('.mb-sub').textContent : '';
+      bk.pic = cv ? Math.round(cv.getBoundingClientRect().width) + 'x' + Math.round(cv.getBoundingClientRect().height) : '';
+      bk.count = document.querySelector('#mapwin .mb-count').textContent;
+      const kb2 = document.querySelector('#mapwin .mapbook').getBoundingClientRect(), kk = key.getBoundingClientRect();
+      bk.above = kb2.bottom <= kk.top + 1 && Math.abs(kb2.width - kk.width) < 1 && Math.abs(kb2.left - kk.left) < 1;
+      bk.on = (m.side.querySelector('.bm-toggle') || {}).textContent;
+      await m.select(null); await wait(200);
+      if (rows[0]) rows[0].click();
+      await wait(500);
+      bk.opened = !!(m.sel && m.sel.id === home.id) && !m.side.classList.contains('hidden') && document.querySelector('#mapwin .mb-row').classList.contains('sel');
+      const tg2 = m.side.querySelector('.bm-toggle');
+      if (tg2) tg2.click();
+      bk.removed = await waitFor(() => !(g.bookmarks || []).some((b) => b.id === home.id));
+      await wait(300);
+      bk.empty = !!document.querySelector('#mapwin .mapbook .mb-empty');
+      res.book = bk;
     }
     // the roads: how long each kind is, a switch of its own (the towns stay)
     key.querySelector('.mk-tab[data-k=routes]').click(); await wait(120);
@@ -611,6 +720,17 @@ def browser_part(node, keep, shots):
         check(hd.get("liveOn") and re.match(r"^-?¤[\d.,]+$", hd.get("wallet", "")) is not None,
               "you are Live, and your purse shows what you carry (%s, %s)" % (hd.get("wallet"), hd.get("walletV")))
         ty, wd = res.get("tray") or {}, res.get("wide") or {}
+        check(wd.get("live") and wd.get("frames", 0) > 0 and wd.get("folded") == 0,
+              "your portrait is live: drawn frame after frame while it shows (%s in 1.6 s here), not once while the tray is folded away (%s)"
+              % (wd.get("frames"), wd.get("folded")))
+        pn, sl = wd.get("pain") or {}, wd.get("sleep") or {}
+        check(pn.get("expr") == "pain" and pn.get("bubble") == "pain" and "pain" in (pn.get("title") or "") and sl.get("lids") == 0 and sl.get("bubble") == "sleep" and sl.get("dim"),
+              "... its face and its thought bubble follow how you are (in pain: %s; asleep: %s)" % (pn, sl))
+        ea, hu = wd.get("eat") or {}, wd.get("hurt") or {}
+        check(wd.get("surprised") == "surprised" and ea.get("pose") == "bite" and ea.get("chew") == 1 and hu.get("cur") == "hurt" and hu.get("flinch", 0) > 0.9
+              and hu.get("flash") and wd.get("speech") == 1 and wd.get("hover") == "auto",
+              "... and what happens to you: a discovery surprises it, a meal goes to its mouth, a blow makes it flinch (the cameo flashing), it says what you say; the mouse over it while free (%s)"
+              % {k: wd.get(k) for k in ("surprised", "eat", "hurt", "speech", "hover")})
         check((ty.get("compact") or hd.get("painted", 0) > 200) and not wd.get("compact") and wd.get("shown") and wd.get("painted", 0) > 200,
               "your portrait is drawn in the tray - left out of a narrow window's (%s), drawn as soon as there is room (%s)"
               % ("compact" if ty.get("compact") else "%s pixels" % hd.get("painted"), wd))
@@ -669,8 +789,8 @@ def browser_part(node, keep, shots):
         check(len(wx) == 22 and len(set(wx)) >= 10, "the weather pod has an icon for every weather by day and night (%d different)" % len(set(wx)))
         mp = res.get("map") or {}
         tabs = mp.get("tabs") or {}
-        check(tabs.get("towns") == 17 and tabs.get("places") == 9 and tabs.get("routes") == 7 and tabs.get("life") == 13 and tabs.get("realms") == mp.get("civs"),
-              "the map's key: 13 settlements and 4 marks, 6 sites and 3 marks, 4 roads, a river and 2 journeys, 13 for life, every realm known (%s, %s realms)" % (tabs, mp.get("civs")))
+        check(tabs.get("towns") == 17 and tabs.get("places") == 10 and tabs.get("routes") == 7 and tabs.get("life") == 13 and tabs.get("realms") == mp.get("civs"),
+              "the map's key: 13 settlements and 4 marks, 6 sites and 4 marks, 4 roads, a river and 2 journeys, 13 for life, every realm known (%s, %s realms)" % (tabs, mp.get("civs")))
         sizes = set(mp.get("sizes") or [])
         check(sizes and sizes <= {"30x24", "64x20"}, "every picture in the key its own size, none stretched (%s)" % sorted(sizes))
         yr = mp.get("your") or {}
@@ -683,6 +803,13 @@ def browser_part(node, keep, shots):
               "the key: a click shows that kind alone (%s: %s on your map), the rest of the land's places hidden, its chip, the badge and the tab's dot (%s)"
               % (sw.get("kind"), sw.get("count"), {k: sw.get(k) for k in ("on", "bar", "chip", "badge", "dot", "shown", "offRows")}))
         check(sw.get("hover") and sw.get("cleared"), "... hovering an entry lights its places; \"Show all\" brings everything back (%s)" % {k: sw.get(k) for k in ("hover", "cleared")})
+        bk = mp.get("book") or {}
+        check(bk.get("toggle") and bk.get("under") and "Bookmark" in (bk.get("off") or "") and bk.get("added") and bk.get("rows") == 1 and bk.get("count") == "1"
+              and bk.get("name") and bk.get("sub") and bk.get("pic") == "30x30" and bk.get("above") and "Bookmarked" in (bk.get("on") or ""),
+              "the address book: a place bookmarked with the toggle under its name in its panel is listed above the key, as wide, with its picture and a line about it (%s)"
+              % {k: bk.get(k) for k in ("name", "sub", "pic", "above", "on")})
+        check(bk.get("opened") and bk.get("removed") and bk.get("empty"),
+              "... a click on it opens its panel as a click on the map does; the toggle takes it out again (%s)" % {k: bk.get(k) for k in ("opened", "removed", "empty")})
         ro = mp.get("roadOnly") or {}
         check(len(mp.get("roads") or []) == 5 and all(re.match(r"^[\d.]+ (k?m)$", x) for x in mp.get("roads") or []) and ro.get("towns") and ro.get("others"),
               "the routes: how long each kind of road and the rivers are; a road kind alone leaves the towns drawn (%s, %s)" % (mp.get("roads"), ro))

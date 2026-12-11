@@ -42,6 +42,36 @@ def clean_marker(v):
     return {"x": round(x, 1), "z": round(z, 1), "y": int(y) if y is not None else None}
 
 
+BOOKMARKS_MAX = 40            # the address book's places, at most
+BOOKMARK_KINDS = ("town", "site", "spot")
+
+
+def bookmark_name(v, default=""):
+    """A bookmark's name: printable, one line, at most 48 characters (else the default)."""
+    s = " ".join("".join(ch for ch in str(v or "") if ch.isprintable()).split())[:48].strip()
+    return s or default
+
+
+def clean_bookmarks(v):
+    """The map's address book from player.json: [{"id", "kind" (town, site, spot), "name", "x", "z", "sub" (a town's
+    type, a site's kind), "at" (the game time it was added)}], at most BOOKMARKS_MAX, each id once - anything damaged
+    dropped."""
+    out, seen = [], set()
+    for b in v if isinstance(v, list) else []:
+        if not isinstance(b, dict):
+            continue
+        bid, kind = str(b.get("id") or "")[:64], b.get("kind")
+        x, z = _num(b.get("x")), _num(b.get("z"))
+        if not bid or bid in seen or kind not in BOOKMARK_KINDS or x is None or z is None:
+            continue
+        seen.add(bid)
+        out.append({"id": bid, "kind": kind, "name": bookmark_name(b.get("name"), "A place"), "x": round(x, 1), "z": round(z, 1),
+                    "sub": str(b.get("sub") or "")[:32] or None, "at": _num(b.get("at")) or 0.0})
+        if len(out) >= BOOKMARKS_MAX:
+            break
+    return out
+
+
 def clean_presets(v):
     """The player's Display Stand presets from player.json: {name: cfg} with names of 1-24 printable characters (never
     a built-in one), at most 12, each cfg cleaned (a range that changed since is simply clamped)."""
@@ -109,6 +139,7 @@ class Player:
         self.found_sites = None   # "site:<id>" of the sites of the lost age the player has come upon themselves (on their map)
         self.map_view = None      # the world map's view when last closed: {"cx", "cz", "scale"} (sim/travel.py)
         self.marker = None        # the map marker set with a right-click: {"x", "z", "y"} (y from the world map) or None
+        self.bookmarks = []       # the map's address book: the places bookmarked, newest first (clean_bookmarks; sim/travel.py)
         self.flying = False       # flying in creative mode (a double-press of Space in the browser); never saved
         self.display_presets = {}  # the player's own NPC Display Stand presets: {name: cfg} (sim/display.py; at most 12)
         self.granted_stand = False  # an older save was just given its Display Stand: the session says so on join; never saved
@@ -227,7 +258,7 @@ class Player:
                 "waypoint": self.waypoint, "visited": sorted(self.visited) if self.visited is not None else None,
                 "discovered": sorted(self.discovered) if self.discovered is not None else None,
                 "found_sites": sorted(self.found_sites) if self.found_sites is not None else None,
-                "map_view": self.map_view, "marker": self.marker, "display_presets": self.display_presets}
+                "map_view": self.map_view, "marker": self.marker, "bookmarks": self.bookmarks, "display_presets": self.display_presets}
 
     @classmethod
     def from_json(cls, d):
@@ -252,6 +283,7 @@ class Player:
             p.found_sites = [str(v) for v in d["found_sites"] if str(v).startswith("site:")]
         p.map_view = clean_map_view(d.get("map_view"))   # (older saves have neither: the map opens on you, no marker)
         p.marker = clean_marker(d.get("marker"))
+        p.bookmarks = clean_bookmarks(d.get("bookmarks"))      # (an older save has none: an empty address book)
         p.display_presets = clean_presets(d.get("display_presets"))
         for s in SKILLS:
             p.skills.setdefault(s, 0.15)     # skills added since the save was made

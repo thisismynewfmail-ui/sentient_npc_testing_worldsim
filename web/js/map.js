@@ -16,15 +16,20 @@
 // a switch with a count beside it (how many are on your map): a click shows only that kind of thing (more clicks add
 // more kinds, a double-click shows it alone, "Show all" brings everything back - the filter is kept while you play),
 // hovering it makes every such place glow on the map; "you", "your marker", "a house or lot" and "chosen" centre the
-// map on them. Round buttons at the bottom right zoom, centre on you and on your marker; a compass rose and a scale
-// frame the view.
+// map on them. Above the key, as wide, the Address Book: the places you have bookmarked (the Bookmark toggle under a
+// place's name in its travel panel - a town, a site, your marker kept as a spot), newest first, each with its own picture,
+// its name and a line about it (what it is, its realm, how far, whether you can travel there); a click there is a click
+// on the place on the map (centred, its travel panel open), hovering makes it glow, x takes it out. The book is kept with
+// you on the server (map_bookmark, bookmarks); bookmarked places wear a pink ribbon on the map, and a kept spot a brass
+// stud. Round buttons at the bottom right zoom, centre on you and on your marker; a compass rose and a scale frame the
+// view.
 import { h, panel, clear, titleCase, clamp } from './util.js';
 import { apiGet } from './net.js';
 import { icon } from './icons.js';
 import {
   TOWN_KINDS, SITE_KINDS, ROAD_KINDS, LIFE_KINDS, EXP_KINDS, EXP_STATES, EXP_COL, townRadius, drawTown, drawWaystone, drawSelection,
   drawSite, drawRoads, drawRivers, strokeRoads, drawRoute, drawPlayer, drawPin, drawMarkerPin, drawDot, drawExplorer, drawLabel,
-  drawCompassRose, drawGrid, drawScaleBar, keyCanvas, keySegment, drawHalo, drawLineGlow, lineLength,
+  drawCompassRose, drawGrid, drawScaleBar, keyCanvas, keySegment, drawHalo, drawLineGlow, lineLength, drawBookmarkTab, drawSpot,
 } from './mapicons.js';
 
 const POLL_MS = 1500;
@@ -33,6 +38,7 @@ const STATE_WORD = { travelling: 'Travelling to', returning: 'Returning to', cam
 const KIND_WORD = { expedition: 'expedition', outing: 'outing', work: 'work party' };
 const KEY_TABS = [['towns', 'settlements', 'Towns'], ['places', 'ruin', 'Places'], ['routes', 'road', 'Routes'], ['life', 'people', 'Life'], ['realms', 'realm', 'Realms']];
 const KEY_STORE = 'rb_mapkey';
+const BOOK_STORE = 'rb_mapbook';
 // the key's switches - each kind of thing it can show alone - and the tab each lives on
 const FILTERS = { town: 'towns', mark: 'towns', site: 'places', line: 'routes', life: 'life', exp: 'life', state: 'life', realm: 'realms' };
 const MARKS = [['visited', 'Visited'], ['hidden', "Hidden people's town"], ['ruined', 'Ruined']];
@@ -104,6 +110,7 @@ export class MapWindow {
     this.exps = new Map(); // explorers away from home: id -> {a, b, t, d} (positions interpolated between polls)
     this.hoverExp = null;
     this.keyHover = null;  // the key's entry under the mouse, {cat, val}: every such place glows on the map
+    this.bookHover = null; // the address book's entry under the mouse: that place glows
     this.filter = game.mapFilter || (game.mapFilter = newFilter());   // what the key shows alone (kept while you play)
     this.shown = null;     // what was drawn last: {towns, sites, exps, of} (the info line)
     this.disposed = false;
@@ -113,7 +120,9 @@ export class MapWindow {
     this.fx = h('canvas', { class: 'fx' });
     this.tip = h('div', { class: 'etip hidden' });
     this.side = h('div', { class: 'tpanel hidden' });
-    this.wrap = h('div', { class: 'mapwrap' }, this.canvas, this.fx, this.tip, this.side, this._buildKey(), this._buildZoom());
+    // the left: the address book above the key, as wide (a column: the book takes what room the key leaves it)
+    this.leftCol = h('div', { class: 'mapside' }, this._buildBook(), this._buildKey());
+    this.wrap = h('div', { class: 'mapwrap' }, this.canvas, this.fx, this.tip, this.side, this.leftCol, this._buildZoom());
     this.info = h('div', { class: 'info legend' });
     this.el.body.style.display = 'flex';
     this.el.body.style.flexDirection = 'column';
@@ -271,6 +280,7 @@ export class MapWindow {
       row((g) => { g.translate(15, 14); g.scale(0.72, 0.72); drawPlayer(g, 0, 0, 0); }, 'You (the way you face)', { go: () => [pp()[0], pp()[2]], wide: true });
       row((g) => { g.translate(15, 22); g.scale(0.62, 0.62); drawMarkerPin(g, 0, 0, 0.5); }, 'Your marker (right-click)', { go: () => this.game.marker && [this.game.marker.x, this.game.marker.z], wide: true });
       row((g) => { g.translate(15, 22); g.scale(0.78, 0.78); drawPin(g, 0, 0); }, 'A house or lot (its "Map")', { go: () => this.game.mapPin && [this.game.mapPin.x, this.game.mapPin.z], wide: true });
+      row((g) => { drawTown(g, 'town', 13, 14, { k: 0.7 }); drawBookmarkTab(g, 21, 7, 0.95); }, 'In your address book (a spot: a stud)', { go: () => { const b = (this.game.bookmarks || [])[0]; return b && [b.x, b.z]; }, wide: true });
       note(this.creative ? 'Creative mode: every site is on the map.' : 'A site is on your map once explorers have found it or you have come upon it.');
     } else if (tab === 'routes') {
       const seg = keySegment(64, 20);
@@ -455,6 +465,157 @@ export class MapWindow {
     return this._ll;
   }
 
+  // ------------------------------------------------------------------ the address book
+  // the places you have bookmarked, newest first: each with its own picture, its name and a line about it; a click is a
+  // click on the place itself (centred, its travel panel open), hovering makes it glow, x takes it out. It folds like the
+  // key (kept in localStorage); a right-click over it is a right-click on the map.
+  _buildBook() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(BOOK_STORE) || '{}') || {}; } catch (e) { saved = {}; }
+    const book = h('div', { class: 'mapbook' + (saved.closed ? ' closed' : '') });
+    this.bookCount = h('span', { class: 'mb-count', title: 'Places in your address book' }, '0');
+    const head = h('div', { class: 'mk-head mb-head', title: 'Show or hide your address book' }, icon('addressbook'), 'Address book', this.bookCount, icon('chev_down', 'tog'));
+    head.addEventListener('click', () => {
+      book.classList.toggle('closed');
+      try { localStorage.setItem(BOOK_STORE, JSON.stringify({ closed: book.classList.contains('closed') })); } catch (e) { /* private mode */ }
+    });
+    this.bookList = h('div', { class: 'mb-list scroll' });
+    book.appendChild(head); book.appendChild(this.bookList);
+    book.addEventListener('contextmenu', (e) => e.preventDefault());
+    book.addEventListener('mousedown', (e) => { if (e.button === 2) { e.preventDefault(); this._rightClick(e); } });
+    book.addEventListener('mouseleave', () => { this.bookHover = null; });
+    this.book = book;
+    this._fillBook();
+    return book;
+  }
+
+  // the book changed (here or on the server): listed again, the open panel's toggle brought up to date
+  onBookmarks() {
+    this._fillBook();
+    if (this.sel) this._panel();
+    this.draw();
+    this._keyState();
+  }
+
+  // a bookmark as a place on the map: the live one where the map knows it, else as it was kept
+  _bookPlace(b) {
+    if (b.kind === 'spot') return { kind: 'spot', id: b.id, name: b.name, x: b.x, z: b.z };
+    if (b.kind === 'site') return this.places.find((q) => q.id === b.id) || { kind: 'site', id: b.id, name: b.name, x: b.x, z: b.z, site: b.sub };
+    const mi = this.game.mapInfo;
+    return (mi && mi.towns.find((t) => t.id === b.id)) || this.places.find((q) => q.kind === 'town' && q.id === b.id)
+      || { kind: 'town', id: b.id, name: b.name, x: b.x, z: b.z, type: b.sub, r: 40 };
+  }
+
+  // on your map just now (a place kept in creative mode may not be, in survival)
+  _bookOnMap(b) {
+    if (b.kind === 'spot') return true;
+    if (b.kind === 'site') return this._sites().some((q) => q.id === b.id);
+    return this._mapTowns().some((t) => t.id === b.id);
+  }
+
+  // what a bookmark is, in a line: its kind (a town's realm), how far from you - or that it is not on your map
+  _bookLine(b, q) {
+    const p = this.game.player.pos;
+    const far = fmtLen(Math.hypot(q.x - p[0], q.z - p[2]));
+    if (!this._bookOnMap(b)) return 'not on your map yet · ' + far;
+    if (b.kind === 'spot') return 'your spot · x ' + Math.round(q.x) + '  z ' + Math.round(q.z) + ' · ' + far;
+    if (b.kind === 'site') return ((SITE_KINDS.find((k) => k[0] === (q.site || b.sub)) || [])[1] || 'Site of the lost age') + ' · ' + far;
+    const civ = ((this.game.mapInfo && this.game.mapInfo.civs) || []).find((c) => c.id === q.civ);
+    const kind = (TOWN_KINDS.find((k) => k[0] === (q.type || b.sub)) || [])[1] || 'Town';
+    return [kind, civ ? civ.name : null, this.visited.has(q.id) ? 'visited' : null, far].filter(Boolean).join(' · ');
+  }
+
+  // whether you could travel there now (a visited town; in creative mode anywhere)
+  _bookCanGo(b, q) { return b.kind === 'spot' ? this.creative : this._bookOnMap(b) && this._canTravel(q); }
+
+  _fillBook() {
+    if (!this.bookList) return;
+    const list = this.game.bookmarks || [];
+    const box = clear(this.bookList);
+    this.bookCount.textContent = String(list.length);
+    this.bookRows = [];
+    if (!list.length) {
+      box.appendChild(h('div', { class: 'mb-empty' }, icon('bookmark'),
+        h('span', {}, 'No addresses yet. Choose a place on the map and press ', h('b', {}, 'Bookmark'), ' under its name.')));
+      return;
+    }
+    for (const b of list) {
+      const q = this._bookPlace(b);
+      const sub = h('div', { class: 'mb-sub' }, this._bookLine(b, q));
+      const go = h('i', { class: 'ri ri-compass mb-go' + (this._bookCanGo(b, q) ? '' : ' no'), title: 'You can travel there' });
+      const x = h('span', { class: 'mb-x', title: 'Take it out of your address book' }, icon('close'));
+      const row = h('div', { class: 'mb-row' + (this._bookOnMap(b) ? '' : ' away'), 'data-id': b.id, title: b.name + ' - click for it on the map' },
+        this._placeIcon(q), h('div', { class: 'mb-txt' }, h('div', { class: 'mb-name' }, b.name), sub), go, x);
+      row.addEventListener('click', () => this._openBook(b));
+      row.addEventListener('mouseenter', () => { this.bookHover = b; });
+      row.addEventListener('mouseleave', () => { this.bookHover = null; });
+      x.addEventListener('click', (e) => { e.stopPropagation(); this.game.link.send({ t: 'map_bookmark', remove: b.id }); row.classList.add('going'); });
+      this.bookRows.push({ b, row, sub, go });
+      box.appendChild(row);
+    }
+    this._bookState();
+  }
+
+  // the book's rows brought up to date where you are (distances, travel) and with the place chosen (lit)
+  _bookState() {
+    for (const r of this.bookRows || []) {
+      const q = this._bookPlace(r.b);
+      const line = this._bookLine(r.b, q);
+      if (r.sub.textContent !== line) r.sub.textContent = line;
+      r.go.classList.toggle('no', !this._bookCanGo(r.b, q));
+      const s = this.sel;
+      r.row.classList.toggle('sel', !!s && (s.id === r.b.id || (r.b.kind === 'spot' && s.kind === 'marker' && Math.abs(s.x - r.b.x) < 0.05 && Math.abs(s.z - r.b.z) < 0.05)));
+    }
+  }
+
+  // a click in the book: as a click on the place itself - the map centred on it, its travel panel open (a spot: your
+  // marker set there again, and its panel)
+  _openBook(b) {
+    const q = this._bookPlace(b);
+    this.cx = q.x; this.cz = q.z;
+    if (b.kind === 'spot') {
+      const mk = this.game.marker;
+      if (!mk || Math.abs(mk.x - b.x) > 0.05 || Math.abs(mk.z - b.z) > 0.05) {
+        this._markerTouched = true;
+        this.game.marker = { x: b.x, z: b.z, y: null };
+        this.game.link.send({ t: 'map_marker', x: b.x, z: b.z });
+        this._legend();
+      }
+      this.select(this._markerPlace());
+    } else this.select(q);
+    this.draw();
+  }
+
+  // the bookmark of a place on the map, if it has one (your marker: a spot kept where it is)
+  _bmOf(t) {
+    const list = this.game.bookmarks || [];
+    if ((t.kind || 'town') === 'marker') return list.find((b) => b.kind === 'spot' && Math.abs(b.x - t.x) < 0.05 && Math.abs(b.z - t.z) < 0.05) || null;
+    return list.find((b) => b.id === t.id) || null;
+  }
+
+  // the travel panel's Bookmark toggle, under the place's name: in your address book or not (a party of explorers moves
+  // on - nothing to keep). Your marker is kept as a spot named after the nearest town on your map.
+  _bmToggle(t) {
+    const kind = t.kind || 'town';
+    if (kind === 'exp') return null;
+    const bm = this._bmOf(t);
+    const btn = h('button', { class: 'btn small bm-toggle' + (bm ? ' on' : ''),
+      title: bm ? 'In your address book - click to take it out' : 'Keep this place in your address book (left, above the map key)' },
+    icon(bm ? 'check' : 'bookmark'), bm ? 'Bookmarked' : 'Bookmark');
+    btn.addEventListener('click', () => {
+      const cur = this._bmOf(t);
+      if (cur) this.game.link.send({ t: 'map_bookmark', remove: cur.id });
+      else if (kind === 'marker') {
+        let near = null;
+        for (const tw of this._mapTowns()) { const d = Math.hypot(tw.x - t.x, tw.z - t.z); if (d < 700 && (!near || d < near[0])) near = [d, tw]; }
+        this.game.link.send({ t: 'map_bookmark', add: 'marker', name: near ? 'Spot near ' + near[1].name : 'Marked spot' });
+      } else this.game.link.send({ t: 'map_bookmark', add: t.id });
+      btn.disabled = true;                     // (until the server answers: the book and this panel drawn again)
+      setTimeout(() => { if (!this.disposed && btn.isConnected) this._panel(); }, 2500);
+    });
+    return h('div', { class: 'bm-row' }, btn, h('span', { class: 'bm-note' }, bm ? 'in your address book' : 'keep it in your address book'));
+  }
+
   _buildZoom() {
     const z = this.zoomEl = h('div', { class: 'mapzoom' });
     const b = (ic, tip, fn) => { const x = h('button', { class: 'btn round', title: tip }, icon(ic)); x.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); return x; };
@@ -493,6 +654,7 @@ export class MapWindow {
       this.places = r.places || [];
       if (r.creative !== undefined) this.creative = !!r.creative;
       if (r.marker !== undefined && !this._markerTouched) this.game.marker = r.marker || null;
+      if (Array.isArray(r.bookmarks)) this.game.bookmarks = r.bookmarks;
       const v0 = this._view0;
       if (r.view && v0 && this.cx === v0[0] && this.cz === v0[1] && this.scale === v0[2]) {   // (untouched since it opened)
         this.cx = r.view.cx; this.cz = r.view.cz; this.scale = clamp(r.view.scale, 0.01, 8);
@@ -503,7 +665,7 @@ export class MapWindow {
       if (this.sel) this._panel();
     } catch (e) { /* the map works without it */ } finally {
       this._travelKnown = true;
-      if (!this.disposed) { this.draw(); this._keyState(); this._infoLine(); }
+      if (!this.disposed) { this.draw(); this._keyState(); this._fillBook(); this._infoLine(); }
     }
   }
 
@@ -524,6 +686,7 @@ export class MapWindow {
       for (const id of [...this.exps.keys()]) if (!seen.has(id)) this.exps.delete(id);
       this._infoLine();
       this._keyState();                        // (the explorers' counts, and the people about you)
+      this._bookState();                       // (how far each address is now)
       // the journey shown in the panel follows the clock (setting off later can mean a night on the road)
       this._polls = (this._polls || 0) + 1;
       if (this._polls % 6 === 0 && this.sel && this.plan && this.plan.dur !== undefined) this._replan(this.sel);
@@ -738,6 +901,7 @@ export class MapWindow {
     this.sel = t;
     this.plan = null;
     this._keyState();                        // ("chosen to travel to" in the key: somewhere to centre on, or not)
+    this._bookState();                       // (its row in the address book lit)
     if (!t) { this.side.classList.add('hidden'); this.draw(); return; }
     this._panel();
     this.draw();
@@ -784,6 +948,7 @@ export class MapWindow {
       if (kind === 'site') drawSite(g, t.site, 15, 15);
       else if (kind === 'exp') drawExplorer(g, (t.d || {}).kind, (t.d || {}).state, 15, 15, { pulse: 0.5 });
       else if (kind === 'marker') { g.translate(15, 27); g.scale(0.7, 0.7); drawMarkerPin(g, 0, 0, 0.5); }
+      else if (kind === 'spot') drawSpot(g, 13, 18);
       else drawTown(g, t.type, 15, 15, { k: 1, ring: civ && civ.color, state: t.destroyed ? 'ruined' : t.hidden ? 'hidden' : null });
     });
   }
@@ -798,6 +963,8 @@ export class MapWindow {
     s.appendChild(h('div', { class: 'tname' }, this._placeIcon(t), h('span', {}, t.name)));
     s.appendChild(h('div', { class: 'tkind' }, this._heading(t).filter(Boolean).join(' · ')));
     if (kind === 'exp' && t.d && t.d.members && t.d.members.length > 1) s.appendChild(h('div', { class: 'lore' }, t.d.members.join(', ')));
+    const bmt = this._bmToggle(t);
+    if (bmt) s.appendChild(bmt);
     if (this.creative) s.appendChild(h('div', { class: 'crt' }, icon('creative'), 'CREATIVE — every place on the map is open to you'));
     const p = this.game.player.pos;
     const crow = Math.round(Math.hypot(t.x - p[0], t.z - p[2]));
@@ -924,6 +1091,7 @@ export class MapWindow {
       // the towns on your map (creative mode: every one, the hidden peoples' too) that the key's filter lets through
       const all = this._mapTowns();
       const towns = all.filter((t) => this._passTown(t, eng));
+      const marked = new Set((this.game.bookmarks || []).map((b) => b.id));      // (in your address book: a ribbon)
       shown.towns = towns.length; shown.of += all.length;
       // the land each town holds: a soft disc in its realm's colour (once it is big enough to see)
       for (const t of towns) {
@@ -938,9 +1106,11 @@ export class MapWindow {
         const x = toX(t.x), y = toY(t.z);
         if (x < -50 || y < -50 || x > w + 50 || y > hh + 50) continue;
         const R = townRadius(t.type) * k;
+        const tab = () => { if (marked.has(t.id)) drawBookmarkTab(g, x + R * 0.8, y - R * 0.9, Math.max(0.75, k)); };
         if (t.hidden) {
           // creative mode: a hidden people's town nobody has found - teal, the name in italics
           drawTown(g, t.type, x, y, { k, state: 'hidden' });
+          tab();
           drawLabel(g, t.name, x, y - R - 8, { font: 'italic 12px Georgia, serif', color: '#a8eef7' });
           drawLabel(g, 'hidden', x, y + R + 15, { font: '10px Consolas, monospace', color: '#7fd8e4' });
           continue;
@@ -948,6 +1118,7 @@ export class MapWindow {
         const vis = this.visited.has(t.id);
         if (vis) drawWaystone(g, x, y, R);
         drawTown(g, t.type, x, y, { k, ring: (civ[t.civ] && civ[t.civ].color) || '#e0c07a', state: t.destroyed ? 'ruined' : null });
+        tab();
         if (this.scale > 0.22 || ['city', 'metropolis'].includes(t.type) || vis) {
           drawLabel(g, t.name, x, y - R - (vis ? 9 : 6), { font: (vis ? 'bold ' : '') + '12px Georgia, serif', color: t.destroyed ? '#b9b2a4' : vis ? '#ffe2a8' : '#f4ead4' });
         }
@@ -963,8 +1134,17 @@ export class MapWindow {
         if (x < -30 || y < -30 || x > w + 30 || y > hh + 30) continue;
         const on = !!(this.sel && this.sel.id === q.id);
         drawSite(g, q.site, x, y, on);
+        if (marked.has(q.id)) drawBookmarkTab(g, x + 8.5, y - 9.5);
         if (this.scale > 0.3 || on) drawLabel(g, q.name, x, y - 15, { font: 'italic 11px Georgia, serif', color: on ? '#fff2d6' : '#e8d3a2' });
       }
+    }
+    // the spots kept in your address book: a brass stud, its ribbon, its name close up
+    for (const b of this.game.bookmarks || []) {
+      if (b.kind !== 'spot') continue;
+      const x = toX(b.x), y = toY(b.z);
+      if (x < -30 || y < -30 || x > w + 30 || y > hh + 30) continue;
+      drawSpot(g, x, y);
+      if (this.scale > 0.3) drawLabel(g, b.name, x, y + 16, { font: 'italic 11px Georgia, serif', color: '#ffd0e0' });
     }
     for (const x of this.exps.values()) { shown.of++; if (this._passExp(x.d, eng)) shown.exps++; }
     this.shown = shown;
@@ -1044,6 +1224,12 @@ export class MapWindow {
     }
     // the key's entry under the mouse: every place of that kind on your map glows (shown by the filter or not)
     if (this.keyHover) this._drawKeyHover(g, toX, toY, now);
+    // the address book's entry under the mouse: that place glows
+    if (this.bookHover) {
+      const q = this._bookPlace(this.bookHover);
+      const r = q.kind === 'spot' ? 6 : q.kind === 'site' ? 11 : townRadius(q.type) * zoomK(this.scale);
+      drawHalo(g, toX(q.x), toY(q.z), r, 0.5 + 0.5 * Math.sin(now / 260));
+    }
     // the place chosen for the travel panel: a turning ring
     const s = this.sel;
     if (s && s.kind !== 'exp') {

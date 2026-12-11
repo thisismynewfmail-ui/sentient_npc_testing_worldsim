@@ -3,7 +3,9 @@
 // Bottom left, the vitals cluster: a round brass dial whose three rings are your health, blood and stamina (the number
 // in its heart is your health), the mode buttons on its rim (Live, Overseer = the F6 view, Creative = F4: lit for the
 // one you are in, and clickable whenever the mouse is free), your purse under it; beside it the tray - no box of its own,
-// each part an instrument: your portrait in a brass cameo glowing with your mood, the wellbeing gauge (a mood word and
+// each part an instrument: your portrait in a brass cameo, live (selfview.js: breathing, blinking, glancing the way you
+// turn, its face and body showing how you are and what just happened to you, a thought bubble with what troubles you
+// most) and glowing with your mood, the wellbeing gauge (a mood word and
 // how well it is going on the whole) and six gauges for your needs - a brass medallion with the need's icon, a nameplate
 // with its name and value in clear figures, a glass tube filling red to green, arrows while it rises or falls - and
 // above the tray the conditions you are in (pain, bleeding, drink, out of breath, a drawn weapon...).
@@ -14,6 +16,7 @@ import { h, clear, clamp, fmtMoney, titleCase } from './util.js';
 import { itemIcon } from './sprites.js';
 import { keyName } from './input.js';
 import { Portrait } from './portrait.js';
+import { SelfView } from './selfview.js';
 import { icon, iconUrl, kindIcon, weatherIcon, SEASON_ICON } from './icons.js';
 
 // your needs, as the tray shows them: [key, label, icon, how well it is going (1: all is well)]
@@ -265,6 +268,9 @@ export class UI {
     // medallion and a nameplate (no box round them all)
     this.portraitCv = h('canvas', { width: 140, height: 160 });
     this.portraitName = h('div', { class: 'pname' }, '');
+    // (the cameo: your live portrait, a layer for its looks - frost, a flush, a flash - and a thought bubble beside it)
+    this.thought = h('div', { class: 'thought hidden' }, h('span', { class: 'tb tb1' }), h('span', { class: 'tb tb2' }), this.thoughtIc = h('i', { class: 'ri ri-sun' }));
+    this.portraitEl = h('div', { class: 'portrait hud-look' }, h('div', { class: 'pframe' }, this.portraitCv, h('div', { class: 'pfx' })), this.portraitName, this.thought);
     const gauge = (cls, ic, label, extra) => {
       const fill = h('div', { class: 'fill' }), num = h('span', { class: 'val' }), tr = h('span', { class: 'tr' });
       const el = h('div', { class: cls }, h('div', { class: 'medal' }, icon(ic)),
@@ -286,7 +292,7 @@ export class UI {
       gauges.appendChild(n.el);
     });
     this.tray = h('div', { class: 'tray' },
-      h('div', { class: 'portrait' }, h('div', { class: 'pframe' }, this.portraitCv), this.portraitName),
+      this.portraitEl,
       gauges);
     this.conds = h('div', { class: 'conds' });
     for (const el of [this.tray, this.conds, this.dial, ...Object.values(this.modeBtns), this.walletEl]) this.meters.appendChild(el);
@@ -302,9 +308,7 @@ export class UI {
     if (s < 0.8) { s = fit(532); compact = true; }
     s = Math.max(0.6, s);
     this.hud.style.setProperty('--hs', s.toFixed(3));
-    const was = this.hud.classList.contains('compact');
     this.hud.classList.toggle('compact', compact);
-    if (was && !compact && this._portraitDue) this.updatePortrait(true);     // (room for your portrait again)
     this._cHalf = 0;                                   // (the compass's window, measured again on the next frame)
   }
 
@@ -415,6 +419,7 @@ export class UI {
       if (live.entry) { live.entry.text = text + ' (×' + live.n + ')'; live.entry.t = Date.now(); }
       return;
     }
+    if (this.selfView) this.selfView.notice(kind);            // (a gift, a death, a discovery: your portrait's face for a moment)
     const badge = h('span', { class: 'count', style: { display: 'none' } });
     const n = h('div', { class: 'note ' + (kind || '') }, icon(kindIcon(kind), 'note-ic'), text, badge);
     this.notes.appendChild(n);
@@ -436,6 +441,7 @@ export class UI {
   }
 
   chat(who, text, cls = '') {
+    if (this.selfView && who && who === this.game.playerName) this.selfView.speak(text);     // (your portrait says it too)
     const line = h('div', { class: 'line ' + cls }, h('span', { class: 'who' }, who + ': '), text);
     this.chatEl.appendChild(line);
     while (this.chatEl.children.length > 9) this.chatEl.firstChild.remove();
@@ -585,6 +591,7 @@ export class UI {
     if (!hud) return;
     this._vitals(hud);
     this._needs(hud);
+    if (this.selfView) this.selfView.update(hud, this._wb ?? 1);
     this._conditions(hud);
     this._wallet(hud.wallet || 0);
     if (clock) this._clock(clock);
@@ -661,6 +668,7 @@ export class UI {
     for (const [v, w] of parts) { sv += clamp(v) * w; sw += w; }
     const wb = sw ? sv / sw : 1;
     this._gauge(this._wbGauge || (this._wbGauge = { fill: this.wellFill, row: this.wellEl }), wb);
+    this._wb = wb;
     const pct = String(Math.round(wb * 100)), word = moodWord(wb);
     if (this.wellNum.dataset.v !== pct) { this.wellNum.dataset.v = pct; clear(this.wellNum).appendChild(document.createTextNode(pct)); this.wellNum.appendChild(h('small', {}, '%')); }
     if (this.wellWord.textContent !== word) this.wellWord.textContent = word;
@@ -793,7 +801,9 @@ export class UI {
       u.bounty > 0 ? h('div', { class: 'st-bounty' }, icon('bounty'), 'Bounty ' + fmtMoney(u.bounty)) : null));
   }
 
-  // your own face in the tray: a still portrait drawn once (again when your clothes or your look change)
+  // your own portrait in the tray, live (selfview.js): made once, its figure built anew when your clothes or your look
+  // change (force: anew in any case). It draws itself while it can be seen - never while the tray is folded away or
+  // left out of a narrow window - and as soon as it can.
   updatePortrait(force) {
     const g = this.game;
     if (!this.portraitCv) return;
@@ -803,26 +813,25 @@ export class UI {
     }
     let app;
     try { app = Object.assign({}, g.playerApp(), { outfit: (g.inv && g.inv.outfit) || {} }); } catch (e) { return; }
-    const key = JSON.stringify([app.sex, app.skin, app.hair, app.hairstyle, app.eye, app.form, app.fat, app.outfit]);
-    if (!force && key === this._portraitKey) return;
-    if (!this.portraitCv.isConnected || !this.portraitCv.clientWidth) {
-      // not on screen: a narrow window's tray leaves it out (it is drawn when there is room again: layout), or the HUD is
-      // not shown yet (in a moment)
-      this._portraitDue = true;
-      clearTimeout(this._portraitWait);
-      if (!this.hud || !this.hud.classList.contains('compact')) this._portraitWait = setTimeout(() => this.updatePortrait(force), 600);
-      return;
+    const key = JSON.stringify([app.sex, app.skin, app.hair, app.hairstyle, app.eye, app.form, app.fat, app.h, app.outfit]);
+    if (!this.selfView) {
+      try {
+        this.selfView = new SelfView(this.portraitCv, g, { root: this.portraitEl, bubble: this.thought, bubbleIcon: this.thoughtIc });
+      } catch (e) { console.error('portrait:', e); return; }
+      if (g.hud) this.selfView.update(g.hud, this._wb ?? 1);
+      force = true;
     }
-    this._portraitDue = false;
+    if (!force && key === this._portraitKey) return;
     this._portraitKey = key;
-    if (this._portrait) { try { this._portrait.dispose(); } catch (e) { /* gone */ } }
-    try {
-      const pt = new Portrait(this.portraitCv, { fov: 20, mode: 'bust' });
-      pt.setApp(app);
-      pt.setState({ anim: 'idle', expr: ['content', 0.35] });
-      this._portrait = pt;
-      setTimeout(() => { pt.dispose(); if (this._portrait === pt) this._portrait = null; }, 900);
-    } catch (e) { /* no picture */ }
+    try { this.selfView.setApp(app); } catch (e) { console.error('portrait:', e); }
+  }
+
+  // the game is over: your portrait stops (its frames, its figure) and the HUD, the tooltip and the drag icon leave the
+  // page (the next game makes its own)
+  dispose() {
+    if (this.selfView) { try { this.selfView.dispose(); } catch (e) { /* gone */ } this.selfView = null; }
+    window.removeEventListener('resize', this._layout);
+    for (const el of [this.hud, this.tooltip, this.dragIcon]) if (el && el.parentNode) el.remove();
   }
 
   updateCompass(yaw) {

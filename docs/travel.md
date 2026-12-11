@@ -138,6 +138,17 @@ home (`"exp:<expedition id>"`) and the map marker (`"marker"`). Town ids stay as
   you stand at least three steps from the leader and from their fire and bedrolls (`avoid`), facing them, and they go
   on with their journey.
 
+### The map's address book (`Travel.set_bookmark`)
+
+`player.bookmarks` (player.json, newest first, at most `BOOKMARKS_MAX` = 40; `player.clean_bookmarks` drops damaged
+entries and repeats) holds `{"id", "kind" (town, site, spot), "name", "x", "z", "sub" (a town's type, a site's kind),
+"at"}`. `{"t": "map_bookmark", "add": <a town id | "site:<id>" | "marker">, "name"}` bookmarks a place: a town on your
+map or a site found (in creative mode, any) - its name and where it is come from the world, never from the message - or
+the marker, kept as a spot (`"spot:<x>,<z>"`) named as the message says (`bookmark_name`: printable, one line, at most 48
+characters) or "Marked spot"; a place bookmarked again moves to the top. `{"t": "map_bookmark", "remove": <id>}` takes one
+out. Every client hears `{"t": "bookmarks", "list"}`; the book is sent on joining (`map_state`) and with `GET /api/travel`,
+is allowed on the road (`TRANSIT_OK`) and kept if sent just before the world stops.
+
 ### The map's view and its marker
 
 `player.map_view` ({"cx", "cz", "scale"}) and `player.marker` ({"x", "z", "y"}, y the ground height by the world map)

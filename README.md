@@ -56,7 +56,10 @@ them, use rougher words and rawer distress; off, they say the plain versions.
 
 Bottom left is your **vitals dial**: three rings for your health, blood and stamina, your health in figures at its heart,
 your purse under it, and on its rim the **mode buttons** - Live, Overseer (F6) and Creative (F4) - lit for the mode you are
-in (with the mouse free, as in the overseer's view, they are buttons). Beside it the **tray**: your portrait, a wellbeing
+in (with the mouse free, as in the overseer's view, they are buttons). Beside it the **tray**: your portrait - live: it
+breathes, blinks and glances the way you turn, its face and body show how you are (hungry, cold, in pain, drunk, tired,
+asleep...) and react to what happens to you (a blow, a meal, a discovery), and a thought bubble shows what troubles you
+most - a wellbeing
 gauge with your mood in a word, and a gauge for each of your six needs - food, water, energy, warmth, hygiene, bladder -
 its name and figure on a brass-bound plate, a glass tube filling red to green, arrows while it rises or falls; over it,
 chips for whatever you are going through (pain, bleeding, out of breath, drunk, soaked, a drawn weapon...). At the top
@@ -67,7 +70,9 @@ them. Every window, button, tab and notice carries its icon. The **world map** i
 been to or seen, the sites of the lost age that have been found, and the explorers out on the land (in creative mode,
 everything). Its **map key** at the bottom left (towns, places, routes, life, realms) shows what each picture means and
 how many of each are on your map - click an entry to show only that kind (more clicks add more, a double-click shows it
-alone, "Show all" brings back the rest); hover one and those places glow.
+alone, "Show all" brings back the rest); hover one and those places glow. Above the key, the **address book** lists the
+places you have bookmarked (the **Bookmark** toggle under a place's name in its panel - a town, a site, or your marker
+kept as a spot): click one and the map takes you to it with its travel panel open.
 
 **Creative mode (F4)** keeps your hunger, thirst, stamina, health and the rest full. In creative mode, look at
 someone and press **J** to draw them into a capsule - it goes into the canister on the right of the screen (up

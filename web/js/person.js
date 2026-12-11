@@ -585,6 +585,8 @@ export class HumanModel {
 
   // ------------------------------------------------------------------ animation
   // s: {anim, pose, expr:[name,i], look:[x,y,z]|['yaw',v]|null, held, crouch, duck, sit, sleep, dead, uncon, speech, speed, yaw}
+  // and, for a portrait (selfview.js), optionally: lids (0..1, the eyelids - closed below 0.3 without lying down),
+  // flinch (0..1: the head jerks back, the shoulders come up), breath ([rate, depth]: panting, the slow breath of sleep)
   update(dt, s, ctx = {}) {
     this.t += dt;
     const B = this.B, S = this.s;
@@ -598,7 +600,11 @@ export class HumanModel {
     const p = {};
     const w = Math.sin(this.phase), wc = Math.cos(this.phase);
     let hipsY = B.legLen, lean = 0, bob = 0, spin = 0;
-    const breathe = Math.sin(this.t * 1.7) * 0.015;
+    // breathing: a phase of its own, so its pace can change (panting, sleep) without a jump - begun from the model's own
+    // clock, which starts somewhere different for everyone (a crowd never breathes in step)
+    const br = s.breath;
+    this.brPh = (this.brPh ?? (this.t - dt) * 1.7) + dt * (br ? br[0] : 1.7);
+    const breathe = Math.sin(this.brPh) * (br ? br[1] : 0.015);
     p.chestX = breathe; p.spineX = 0; p.spineZ = 0; p.chestY = 0; p.chestZ = 0;
     p.shLX = 0.03; p.shLZ = -0.05 - fem * 0.03; p.shRX = 0.03; p.shRZ = 0.05 + fem * 0.03; p.elL = 0.12 + fem * 0.1; p.elR = 0.12 + fem * 0.1; p.wrL = 0; p.wrR = 0;
     p.shLY = 0; p.shRY = 0;
@@ -761,6 +767,12 @@ export class HumanModel {
     // ---- the body shows the feeling: posture, tension and tremble layered over whatever they are doing
     const busyAnim = ['cheer', 'giddy', 'cry', 'despair', 'rage', 'sulk', 'dance', 'sleep', 'down', 'dead', 'faint', 'unconscious', 'fight_stance'].includes(anim);
     if (!lieDown && !busyAnim) this._emotionLayer(p, s, B, moving, (o) => { if (o.lean) lean += o.lean; if (o.dy) hipsY += o.dy; });
+    // ---- a flinch (a blow, a fright): the head jerks back, the shoulders come up and in
+    if (s.flinch > 0.01 && !lieDown) {
+      const f = clamp(s.flinch);
+      p.headX = (p.headX || 0) - 0.3 * f; p.headZ = (p.headZ || 0) + 0.1 * f; p.chestX -= 0.12 * f;
+      p.shLZ += 0.14 * f; p.shRZ -= 0.14 * f; p.elL = Math.max(p.elL, 0.6 * f); p.elR = Math.max(p.elR, 0.6 * f);
+    }
     // ---- held in a Display Stand's field (display_pose.js): the cuffs pose the floating body, the person's own state
     // (struggle, sag, a flinch, dizziness, the mode's head) moves it; out cold or dozing they hang limp, never lie down
     if (s.disp) { const o = displayPose(this, p, s, dt); lieDown = 0; hipsY = o.hipsY; lean = o.lean; }
@@ -846,9 +858,10 @@ export class HumanModel {
     // ---- face: blinking, expression, talking
     const [en, ei] = s.expr || ['neutral', 0];
     // (held in a field, the eyes follow the person's state too: squeezed shut enduring it, half-lidded hanging limp)
-    const lids = s.disp && Number.isFinite(s.disp.ey) ? clamp(s.disp.ey) : 1;
+    // (a portrait sets the lids itself: half-lidded and tired, shut asleep - upright, not lying down)
+    const lids = Number.isFinite(s.lids) ? clamp(s.lids) : s.disp && Number.isFinite(s.disp.ey) ? clamp(s.disp.ey) : 1;
     const shut = lids < 0.3 && !(s.sleep || s.dead || s.uncon);
-    const closed = !!(s.sleep || s.dead || s.uncon || (s.disp && s.disp.ey !== undefined && s.disp.ey < 0.3));
+    const closed = !!(s.sleep || s.dead || s.uncon || lids < 0.3);
     this.blinkT -= dt;
     if (this.blinkT <= 0) { this.blink = 0.16; this.blinkT = 1.8 + Math.random() * 4.5; if (Math.random() < 0.12) this.blinkT = 0.35; }
     this.blink = Math.max(0, this.blink - dt);
@@ -965,6 +978,16 @@ export class HumanModel {
       case 'hands_to_fire': p.shLX = 1.2; p.shRX = 1.2; p.shLY = -0.25; p.shRY = 0.25; p.elL = 0.35; p.elR = 0.35; p.chestX = 0.05; break;
       case 'tend_wound': p.shLX = 1.3; p.shRX = 1.2; p.shLY = -0.4; p.shRY = 0.5; p.elL = 1.0; p.elR = 1.2; p.headX = 0.5; break;
       case 'stretch': { const k = (Math.sin(this.t * 0.8) + 1) / 2; p.shLZ = -2.7 - k * 0.2; p.shRZ = 2.7 + k * 0.2; p.elL = 0.25; p.elR = 0.25; p.chestX = -0.1 * k; p.headX = -0.15; break; }
+      // a portrait's own (selfview.js), close up: a bite - the food to the mouth and down again
+      case 'bite': {
+        const k = Math.pow(Math.max(0, Math.sin(this.t * 2.2)), 0.6);
+        p.shRX = 0.5 + 0.58 * k; p.shRY = 0.15 + 0.5 * k; p.shRZ = 0.05; p.elR = 1.4 + 0.9 * k; p.headX = (p.headX || 0) + 0.06 * k; break;
+      }
+      // ... and a sip - the drink raised, the head tipped back to it
+      case 'sip': {
+        const k = Math.pow(clamp(Math.sin(this.t * 1.5) * 1.3), 0.7);
+        p.shRX = 0.55 + 0.62 * k; p.shRY = 0.1 + 0.45 * k; p.shRZ = 0.08; p.elR = 1.5 + 0.85 * k; p.headX = (p.headX || 0) - 0.24 * k; break;
+      }
       default: break;
     }
   }

@@ -40,6 +40,7 @@ export class Game extends Emitter {
     this.running = false;
     this.underwater = false;
     this.mapInfo = null;
+    this.bookmarks = [];       // the map's address book: [{id, kind (town, site, spot), name, x, z, sub}], newest first
     this.panels = { read: (t, x) => this.openRead(t, x), write: (slot, it) => this.openWrite(slot, it) };
   }
 
@@ -117,6 +118,7 @@ export class Game extends Emitter {
       () => this.debug.shutdown(),
       () => this.admin.disable(true),
       () => { for (const off of this._offs || []) off(); this._offs = []; },
+      () => this.ui.dispose(),                       // (last: your live portrait stops, the HUD leaves the page)
     ];
     for (const fn of steps) { try { fn(); } catch (e) { console.error('stop:', e); } }
   }
@@ -165,7 +167,9 @@ export class Game extends Emitter {
     // the waypoint: where it stands (null: none set) - its marker is drawn through the world while shown (O)
     on('waypoint', (m) => { this.waypoint = m.pos || null; });
     // the world map's view and its marker, kept with the player on the server (map.js, beacon.js)
-    on('map_state', (m) => { this.mapView = m.view || null; this.marker = m.marker || null; });
+    on('map_state', (m) => { this.mapView = m.view || null; this.marker = m.marker || null; this.bookmarks = m.bookmarks || []; });
+    // the map's address book, as the server keeps it (an open map lists it again)
+    on('bookmarks', (m) => { this.bookmarks = m.list || []; const w = this.ui.find('map'); if (w && w.obj && w.obj.onBookmarks) w.obj.onBookmarks(); });
     on('marker', (m) => { this.marker = m.marker || null; const w = this.ui.find('map'); if (w && w.obj && w.obj.onMarker) w.obj.onMarker(); });
     // the NPC Collar: whose chain is in your hand (null: none)
     on('leash', (m) => { this.leash = m.id ? { id: m.id, len: m.len || 4.2 } : null; });
