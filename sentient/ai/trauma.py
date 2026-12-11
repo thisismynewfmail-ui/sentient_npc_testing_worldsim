@@ -1,9 +1,10 @@
-"""The ONE shared trauma model: lasting harm from captivity, fed by the NPC Display Stand AND by the collar, the chain on a
-hook, being locked in and the capsule - read by the brain (avoidance), perception (flashbacks), sleep (nightmares) and
-the persona.
+"""The shared trauma model: lasting harm from captivity, read by the brain (avoidance), perception (flashbacks), sleep
+(nightmares) and the persona.  It is fed ONLY by the NPC Display Stand (sim/display.py: exposure while held, add on
+release); the API is general (kind, by, severity) so other forms of captivity could plug in later, but the collar, the
+chain on a hook, being locked in and the capsule do not feed it, and their speech and behaviour are their own.
 
 STUB (workstream A1): the names and arguments below are the contract the server core (sim/display.py) and the hooks
-call; they do nothing yet.  The model itself (design 4.18) replaces this file:
+call; they do nothing yet.  The model itself (design 4.18, fed by the stand alone) replaces this file:
 
     n.d["trauma"] = {"ev": [{"k", "by", "s", "t", "cue"}] (<= 8, strongest kept), "fl": {by: t}, "nm": t, "av": t, "tl": t}
 """

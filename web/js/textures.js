@@ -1285,6 +1285,11 @@ P.beehive_front = (t) => { P.beehive_side(t); t.rect(11, 14, 20, 19, C('#2a1a0a'
 P.waypoint_top = (t) => { rock(t, R('#3e434e', '#4a505c', '#565c68', '#626874'), { cracks: 0 }); t.ring(16, 16, 12, C('#3f9cff'), 1); t.ring(16, 16, 7, C('#a6dcff'), 0.8); t.disc(16, 16, 2, C('#e8f6ff')); t.border(C('#2a2e38'), 255, 2); return t; };
 P.waypoint_side = (t) => { rock(t, R('#3e434e', '#4a505c', '#565c68', '#626874'), { cracks: 0 }); t.rect(15, 6, 16, 25, C('#3f9cff')); t.rect(10, 11, 21, 12, C('#3f9cff')); t.rect(10, 19, 21, 20, C('#a6dcff')); t.border(C('#2a2e38'), 255, 2); return t; };
 P.waypoint_bottom = (t) => { rock(t, R('#363a44', '#40444e', '#4a4e58'), { cracks: 0 }); t.border(C('#2a2e38'), 255, 2); return t; };
+// -- the NPC Display Stand (sim/display.py): a dark alien alloy plate, its lens and corner studs (stand-ins until the
+// stand's own look is painted: web/js/display.js draws the field and the glow)
+P.display_top = (t) => { rock(t, R('#20242c', '#282d36', '#313741', '#3a414d'), { cracks: 0 }); t.ring(16, 16, 12, C('#3fb8d4'), 0.7); t.ring(16, 16, 8, C('#2a7f96'), 0.6); t.disc(16, 16, 3, C('#bdf4ff')); for (const [x, y] of [[4, 4], [27, 4], [4, 27], [27, 27]]) t.disc(x, y, 1.5, C('#63e6ff')); t.border(C('#15181e'), 255, 2); return t; };
+P.display_side = (t) => { rock(t, R('#20242c', '#282d36', '#313741'), { cracks: 0 }); t.hline(0, S - 1, 26, C('#2a7f96')); t.border(C('#15181e'), 255, 1); return t; };
+P.display_emit = (t) => { rock(t, R('#20242c', '#282d36', '#313741'), { cracks: 0 }); t.disc(16, 16, 3, C('#bdf4ff')); for (const [x, y] of [[4, 4], [27, 4], [4, 27], [27, 27]]) t.disc(x, y, 1.5, C('#63e6ff')); return t; };
 // -- café, construction, camp
 P.coffee_cup = (t) => { t.clearAll(); const c = R('#d8d2c6', '#ece6da', '#fbf8f2'); t.rect(4, 6, 27, 27, c[1]); t.vline(4, 6, 27, c[2]); t.vline(27, 6, 27, c[0]); t.rect(6, 6, 25, 9, C('#4a2a14')); t.rect(9, 7, 20, 8, C('#c69a6a')); t.hline(4, 27, 27, c[0]); return t; };
 P.menu_board = (t) => { t.fill(C('#1e2420')); t.map(fbm(t.r, 4, 2), R('#1a201c', '#202622', '#262c28'), 0.4); t.border(C('#5a4028'), 255, 2); const ch = C('#ece8dc'); for (let y = 6; y < 27; y += 4) { t.hline(5, 5 + t.r.int(8, 16), y, ch); t.hline(23, 26, y, C('#e8c070')); } t.hline(5, 18, 4, C('#e8c070')); return t; };

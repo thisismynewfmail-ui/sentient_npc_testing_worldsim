@@ -4,7 +4,9 @@ The game is rated for adults for violence, injury and death, captivity and restr
 never for sexual content, in any system.  "Mature" means rougher language and rawer distress: it is on when the
 browser that joined acknowledged the 18+ notice (Session.mature_ack, from the join message) AND the gameplay setting
 Strong language is on (Settings > Gameplay, default on) - so a player who accepted the notice can still choose the
-plain lines.  Shared by every line table that has (plain, mature) pairs (ai/display_lines.py first) and by the persona.
+plain lines.  Used by the NPC Display Stand alone: its own (plain, mature) line pairs (ai/display_lines.py: the held person
+and witnesses reacting to a held person) and the held person's persona.  No other NPC system reads it (a later pass
+over the rest could plug its own line tables into choose/mature).
 """
 
 
