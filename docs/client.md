@@ -13,7 +13,7 @@ Files in `web/js/`. three.js r170 is loaded from `web/lib` through an import map
 | `person.js`, `skin.js`, `face.js` | people: the jointed blocky body, its painted skin and clothes, the animated face |
 | `models.js`, `itemmesh.js` | creatures and held items |
 | `ui.js` | the HUD (the vitals dial and its mode buttons, the needs tray, conditions, compass, day wheel and weather, status, notices, hotbar, canister), the window manager, item slots, tooltips |
-| `icons.js` | every interface icon (about two hundred: 24 x 24 vector pictures served as CSS classes `ri ri-<name>`), and which icon goes with a notice kind, a weather, a season |
+| `icons.js` | every interface icon (about 145 pictures under some 210 names - `trade` is `scales`, `money` is `coin`... - each a 24 x 24 vector picture served as a CSS class `ri ri-<name>`), and which icon goes with a notice kind, a weather, a season |
 | `panels.js`, `settings.js`, `admin.js`, `debug.js` | windows, settings, the overseer's view (F6) and its camera flight, diagnostics (F7) and Full NPC Debug (F10) |
 | `map.js`, `mapicons.js`, `travel.js` | the world map (visited towns, sites, the travel panel, explorers away from home, live, the marker, the map key), its pictures (settlement medallions, site plaques, roads by material, rivers...), and the screen while on the road |
 | `signs.js`, `signtext.js`, `signedit.js` | the lettering on signs (an atlas layer per sign, drawn in its people's style), its layout, the sign editor |
